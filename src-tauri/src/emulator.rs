@@ -411,6 +411,41 @@ fn classify_workspace(path: &Path) -> Result<(String, Value, String), String> {
     Ok(("widget".to_owned(), conf, app_id.to_owned()))
 }
 
+/// The argv `uv` starts a workspace of `kind` with. Which file runs is a
+/// decision, so a kind this launcher has no entry point for fails by name
+/// instead of quietly running `main.py`.
+fn launch_args(
+    kind: &str,
+    workspace: &Path,
+    params: &str,
+    shm: &str,
+    data_store: Option<&Path>,
+) -> Result<Vec<String>, String> {
+    match kind {
+        "python" => {
+            let mut args = vec![
+                "run".to_owned(),
+                "--no-sync".to_owned(),
+                "--directory".to_owned(),
+                workspace.to_string_lossy().into_owned(),
+                "main.py".to_owned(),
+                "--params".to_owned(),
+                params.to_owned(),
+                "--shm".to_owned(),
+                shm.to_owned(),
+            ];
+            if let Some(path) = data_store {
+                args.extend([
+                    "--data-store".to_owned(),
+                    path.to_string_lossy().into_owned(),
+                ]);
+            }
+            Ok(args)
+        }
+        other => Err(format!("no launch entry point for project kind {other}")),
+    }
+}
+
 fn dimensions(config: Option<&Value>) -> Result<(usize, usize), String> {
     let Some(size) = config
         .and_then(|value| value.get("size"))
@@ -739,28 +774,20 @@ impl EmulatorCore {
             .clone()
             .ok_or_else(|| "No widget path is configured".to_owned())?;
         self.load_config(&path, self.current_params.clone())?;
+        // Decided before any spawn preparation, so an unknown project kind
+        // fails as itself rather than as a missing main.py.
+        let kind = crate::scratch::project_kind(Some(&path))
+            .ok_or_else(|| "No widget path is configured".to_owned())?;
+        let params = serde_json::to_string(&self.current_params).map_err(|e| e.to_string())?;
+        let args = launch_args(
+            kind,
+            &path,
+            &params,
+            &self.pdi.name,
+            self.data_store_path.as_deref(),
+        )?;
         self.stop_widget().await;
         self.prepare_venv(&path).await?;
-        let params = serde_json::to_string(&self.current_params).map_err(|e| e.to_string())?;
-        let path_arg = path.to_string_lossy().into_owned();
-        let data_store = self
-            .data_store_path
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned());
-        let mut args = vec![
-            "run".to_owned(),
-            "--no-sync".to_owned(),
-            "--directory".to_owned(),
-            path_arg,
-            "main.py".to_owned(),
-            "--params".to_owned(),
-            params,
-            "--shm".to_owned(),
-            self.pdi.name.clone(),
-        ];
-        if let Some(path) = data_store {
-            args.extend(["--data-store".to_owned(), path]);
-        }
         let mut command = Command::new(&self.runtime.uv);
         command
             .args(&args)
@@ -1922,6 +1949,71 @@ mod tests {
         assert_eq!(
             resolve_throw_dart_index(&json!({"index": "next"}), &darts).unwrap_err(),
             "all dart slots are occupied"
+        );
+    }
+
+    #[test]
+    fn python_launch_argv_is_unchanged() {
+        let args = launch_args(
+            "python",
+            Path::new("/ws/game"),
+            r#"{"speed":1}"#,
+            "pdi_0123456789abcdef0123",
+            Some(Path::new("/ws/user/guest/game")),
+        )
+        .unwrap();
+        assert_eq!(
+            args,
+            [
+                "run",
+                "--no-sync",
+                "--directory",
+                "/ws/game",
+                "main.py",
+                "--params",
+                r#"{"speed":1}"#,
+                "--shm",
+                "pdi_0123456789abcdef0123",
+                "--data-store",
+                "/ws/user/guest/game",
+            ]
+        );
+        // Without a data store the flag pair is simply absent; nothing else moves.
+        assert_eq!(
+            launch_args(
+                "python",
+                Path::new("/ws/game"),
+                "{}",
+                "pdi_0123456789abcdef0123",
+                None,
+            )
+            .unwrap(),
+            [
+                "run",
+                "--no-sync",
+                "--directory",
+                "/ws/game",
+                "main.py",
+                "--params",
+                "{}",
+                "--shm",
+                "pdi_0123456789abcdef0123",
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_project_kind_has_no_launch_entry_point() {
+        assert_eq!(
+            launch_args(
+                "scratch",
+                Path::new("/ws/game"),
+                "{}",
+                "pdi_0123456789abcdef0123",
+                None,
+            )
+            .unwrap_err(),
+            "no launch entry point for project kind scratch"
         );
     }
 }
