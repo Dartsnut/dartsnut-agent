@@ -17,7 +17,7 @@ A workspace holding exactly one `.sb3` at its root and nothing of Python — no 
 _Avoid_: sb3 folder, scratch project
 
 **Strip**:
-The one-time rewrite of a Scratch workspace's `.sb3` at open, removing content the engine cannot run after the original has been copied to a backup.
+The one-time rewrite of a Scratch workspace's `.sb3` at open, removing content the engine cannot run, after a backup has been taken.
 _Avoid_: sanitise, clean, migrate, downgrade
 
 **Backup**:
@@ -39,6 +39,10 @@ _Avoid_: block definitions, palette config, opcode list
 **Stage**:
 A Scratch project's 480×360 canvas, origin at its centre, x spanning ±240 and y spanning ±180.
 _Avoid_: screen, canvas, viewport
+
+**Stage unit**:
+One of the stage's 480×360 coordinate units — the space Scratch scripts, sprite positions and hitboxes are written in. The engine samples at 128×96, where one texel spans 3.75 stage units, so a distance quoted in stage units is 3.75 times the same distance in texels.
+_Avoid_: pixel, stage pixel, point
 
 **Stage area**:
 The 128×96 region at the top of the panel that the stage is painted into, a uniform 3.75:1 reduction preserving the 4:3 aspect. It is the engine's render target, so collision and pixel sampling happen at this size.

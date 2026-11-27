@@ -1,0 +1,39 @@
+== agreement on a 2D offset grid (displacement of pair[1], stage units) ==
+pair                                           rule   grid            disagree  false+  false-
+circle(d24)            box(40x40)              loose  +-30  /1.50       20/1681       20       0
+circle(d24)            box(40x40)              loose  +-10  /0.50        0/1681        0       0
+circle(d24)            box(40x40)              strict +-30  /1.50      296/1681        0     296
+circle(d24)            box(40x40)              strict +-10  /0.50        0/1681        0       0
+circle(d24)            L(thick16,reach48)      loose  +-30  /1.50       77/1681       77       0
+circle(d24)            L(thick16,reach48)      loose  +-10  /0.50      115/1681      115       0
+circle(d24)            L(thick16,reach48)      strict +-30  /1.50       64/1681        0      64
+circle(d24)            L(thick16,reach48)      strict +-10  /0.50       93/1681        0      93
+box(40x40)             L(thick16,reach48)      loose  +-30  /1.50       29/1681       29       0
+box(40x40)             L(thick16,reach48)      loose  +-10  /0.50        0/1681        0       0
+box(40x40)             L(thick16,reach48)      strict +-30  /1.50       39/1681        0      39
+box(40x40)             L(thick16,reach48)      strict +-10  /0.50        4/1681        0       4
+
+== probe scan along an axis: 0.05-unit steps, displacement of pair[1] ==
+   phantom = furthest real gap (probe units) at which 128 still reports touching
+   cov     = fraction of offsets with real overlap that the sampler also reports
+pair                                           axis  first480  first128  phantom128  cov480  cov128lo  cov128st
+circle(d24)            box(40x40)              x       -31.50    -35.60        3.65   0.984     1.000     0.879
+circle(d24)            box(40x40)              y       -31.50    -35.60        3.65   0.984     1.000     0.879
+circle(d24)            box(40x40)              xy      -40.30    -45.05        4.80   1.000     1.000     0.856
+circle(d24)            L(thick16,reach48)      x       -48.50    -50.60        3.40   0.989     1.000     0.928
+circle(d24)            L(thick16,reach48)      y       -48.50    -50.60        3.40   0.989     1.000     0.928
+circle(d24)            L(thick16,reach48)      xy       -4.90     -7.95        6.20   0.957     1.000     0.782
+box(40x40)             L(thick16,reach48)      x       -59.50    -61.85        2.90   0.990     1.000     0.938
+box(40x40)             L(thick16,reach48)      y       -59.50    -61.85        2.90   0.990     1.000     0.938
+box(40x40)             L(thick16,reach48)      xy      -16.25    -18.55        5.50   0.975     1.000     0.844
+
+== a vertical bar of width w: texels it owns at 128x96 ==
+ w (units)  w(pixels)   loose  strict
+       0.5       0.13      24       0
+       0.9       0.24      24       0
+       1.4       0.37      24       0
+       1.8       0.48      24       0
+       1.9       0.51      24       0
+       2.6       0.69      24       0
+       3.8       1.01      24      20
+       7.5       2.00      24      20
