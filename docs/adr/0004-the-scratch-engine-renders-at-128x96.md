@@ -1,0 +1,7 @@
+# 0004 — The scratch engine renders at 128×96 natively
+
+The engine rasterises directly at the 128×96 **stage area** — a uniform 3.75:1 reduction of the 480×360 **stage** — rather than rendering the stage at full size and downsampling for the panel. Desktop and device run identical code at identical resolution, there is no second downsample to keep in step, and the cost is 12,288 pixels per frame instead of 172,800.
+
+*Considered options:* render internally at 480×360 and downsample on push, so that `touching color` and `touching sprite` sample at the resolution scratch-vm uses (rejected — a full-size render path whose only consumer is collision sampling, and after the revision it would still need the downsample that 0001's parity rule requires).
+
+*Consequences:* collision is sampled at 1/14th of the area scratch-vm samples, so edges antialias into neighbours and `touching` resolves differently — two sprites a few stage units apart may register as touching where Scratch says they do not, and vice versa. Glyphs, thin strokes and pixel-level colour matching inherit the same limit. This is a known, documented divergence rather than a defect, and the Arcade corpus (dartboard, snake, pong, flappy, breakout) is expected to show it: it is the corpus most sensitive to the change. The oracle compares at 128×96, so trace agreement does not prove Scratch agreement; pixel goldens recorded from scratch-vm must be downsampled the same way before comparison.
