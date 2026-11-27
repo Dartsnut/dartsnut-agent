@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 #[cfg(unix)]
 use std::ffi::CString;
 use std::fs;
+use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -768,25 +769,46 @@ impl EmulatorCore {
         let _ = self.invalidate_frame();
     }
 
+    /// Take the widget slot for a launch: the previous child stops, then the
+    /// argv comes back. Both failure classes — a kind with no entry point, and
+    /// the venv that runs after this — are reported from behind the stop, so a
+    /// launch that cannot start never leaves the old widget painting under the
+    /// new workspace's identity. The stop is passed in rather than called so
+    /// the order can be asserted without spawning a process.
+    async fn stop_previous_child(
+        args: Result<Vec<String>, String>,
+        stop: impl Future<Output = ()>,
+    ) -> Result<Vec<String>, String> {
+        stop.await;
+        args
+    }
+
     async fn start_widget(&mut self) -> Result<(), String> {
         let path = self
             .current_path
             .clone()
             .ok_or_else(|| "No widget path is configured".to_owned())?;
         self.load_config(&path, self.current_params.clone())?;
-        // Decided before any spawn preparation, so an unknown project kind
-        // fails as itself rather than as a missing main.py.
-        let kind = crate::scratch::project_kind(Some(&path))
-            .ok_or_else(|| "No widget path is configured".to_owned())?;
+        // The classification load_config just stored decides the launch kind:
+        // re-scanning would read the archive twice, so only `python` gets an
+        // entry point and a `scratch` workspace is refused by name rather than
+        // by a missing main.py.
+        let kind = match self.state.widget_type.as_deref() {
+            Some("scratch") => "scratch",
+            _ => "python",
+        };
         let params = serde_json::to_string(&self.current_params).map_err(|e| e.to_string())?;
+        // A value, not an early return: the refusal for a kind with no entry
+        // point, and the venv failure that may follow, are both reported from
+        // behind the stop.
         let args = launch_args(
             kind,
             &path,
             &params,
             &self.pdi.name,
             self.data_store_path.as_deref(),
-        )?;
-        self.stop_widget().await;
+        );
+        let args = Self::stop_previous_child(args, self.stop_widget()).await?;
         self.prepare_venv(&path).await?;
         let mut command = Command::new(&self.runtime.uv);
         command
@@ -1954,52 +1976,46 @@ mod tests {
 
     #[test]
     fn python_launch_argv_is_unchanged() {
-        let args = launch_args(
-            "python",
-            Path::new("/ws/game"),
-            r#"{"speed":1}"#,
-            "pdi_0123456789abcdef0123",
-            Some(Path::new("/ws/user/guest/game")),
-        )
-        .unwrap();
-        assert_eq!(
-            args,
-            [
-                "run",
-                "--no-sync",
-                "--directory",
-                "/ws/game",
-                "main.py",
-                "--params",
-                r#"{"speed":1}"#,
-                "--shm",
-                "pdi_0123456789abcdef0123",
-                "--data-store",
-                "/ws/user/guest/game",
-            ]
-        );
-        // Without a data store the flag pair is simply absent; nothing else moves.
-        assert_eq!(
+        let python_argv = |params: &str, data_store: Option<&Path>| {
             launch_args(
                 "python",
                 Path::new("/ws/game"),
-                "{}",
+                params,
                 "pdi_0123456789abcdef0123",
-                None,
+                data_store,
             )
-            .unwrap(),
-            [
-                "run",
-                "--no-sync",
-                "--directory",
-                "/ws/game",
-                "main.py",
-                "--params",
-                "{}",
-                "--shm",
-                "pdi_0123456789abcdef0123",
-            ]
-        );
+        };
+        let prefix = [
+            "run",
+            "--no-sync",
+            "--directory",
+            "/ws/game",
+            "main.py",
+            "--params",
+            r#"{"speed":1}"#,
+            "--shm",
+            "pdi_0123456789abcdef0123",
+        ];
+        let args = python_argv(r#"{"speed":1}"#, Some(Path::new("/ws/user/guest/game"))).unwrap();
+        assert_eq!(args[..9], prefix);
+        assert_eq!(args[9..], ["--data-store", "/ws/user/guest/game"]);
+        // Without a data store the flag pair is simply absent; nothing else moves.
+        assert_eq!(python_argv(r#"{"speed":1}"#, None).unwrap(), prefix);
+    }
+
+    #[tokio::test]
+    async fn a_launch_that_cannot_start_stops_the_previous_child_first() {
+        // Both failure classes are reported from behind the same stop, so a
+        // refused launch never leaves the old widget painting under the new
+        // workspace's identity. No process is spawned: the stop is a future.
+        for args in [
+            Err("no launch entry point for project kind scratch".to_owned()),
+            Ok(vec!["run".to_owned(), "main.py".to_owned()]),
+        ] {
+            let stopped = std::cell::Cell::new(false);
+            let result = EmulatorCore::stop_previous_child(args, async { stopped.set(true) }).await;
+            assert!(stopped.get(), "stop must run before {result:?} is reported");
+        }
     }
 
     #[test]

@@ -76,12 +76,13 @@ pub fn refusal_message(reason: &str) -> &'static str {
     }
 }
 
-/// The project kind reported to the renderer. `None` when there is no workspace.
-pub fn project_kind(root: Option<&Path>) -> Option<&'static str> {
-    root.map(|root| match scan_workspace(root) {
+/// The project kind of a workspace root: `scratch` when it holds one usable
+/// `.sb3`, `python` otherwise. A caller with no root maps it itself.
+pub fn project_kind(root: &Path) -> &'static str {
+    match scan_workspace(root) {
         ScratchWorkspace::Project { .. } => "scratch",
         ScratchWorkspace::Absent | ScratchWorkspace::Refused { .. } => "python",
-    })
+    }
 }
 
 /// Classifies a workspace root, reading the archives it finds.
@@ -432,12 +433,11 @@ mod tests {
     #[test]
     fn project_kind_reports_scratch_only_for_a_usable_payload() {
         let root = temp_root("kind");
-        assert_eq!(project_kind(Some(&root)), Some("python"));
+        assert_eq!(project_kind(&root), "python");
         write_sb3(&root.join("game.sb3"), USABLE);
-        assert_eq!(project_kind(Some(&root)), Some("scratch"));
+        assert_eq!(project_kind(&root), "scratch");
         write_sb3(&root.join("other.sb3"), USABLE);
-        assert_eq!(project_kind(Some(&root)), Some("python"));
-        assert_eq!(project_kind(None), None);
+        assert_eq!(project_kind(&root), "python");
         let _ = fs::remove_dir_all(root);
     }
 

@@ -170,7 +170,7 @@ pub(crate) fn bootstrap_state(state: &AppState) -> BootstrapState {
         .ok()
         .and_then(|value| value.clone());
     BootstrapState {
-        project_kind: crate::scratch::project_kind(workspace_root.as_deref()),
+        project_kind: workspace_root.as_deref().map(crate::scratch::project_kind),
         workspace_root: workspace_root.map(|p| p.to_string_lossy().into_owned()),
         active_project_id,
         active_chat_id,
@@ -1288,13 +1288,10 @@ dependencies = ["Py_DartsNut[extra] >= 1"]
     fn scratch_kind_is_reported_beside_the_python_kind() {
         let python = scratch_root("kind-python");
         fs::write(python.join("pyproject.toml"), PYPROJECT).unwrap();
-        assert_eq!(crate::scratch::project_kind(Some(&python)), Some("python"));
+        assert_eq!(crate::scratch::project_kind(&python), "python");
         let scratch = scratch_root("kind-scratch");
         write_sb3(&scratch.join("game.sb3"), USABLE_SB3);
-        assert_eq!(
-            crate::scratch::project_kind(Some(&scratch)),
-            Some("scratch")
-        );
+        assert_eq!(crate::scratch::project_kind(&scratch), "scratch");
         let _ = fs::remove_dir_all(python);
         let _ = fs::remove_dir_all(scratch);
     }
