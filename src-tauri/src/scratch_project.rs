@@ -126,6 +126,143 @@ pub fn read_scratch_json(app: tauri::AppHandle) -> Value {
     }
 }
 
+/// The archive member a Scratch project's manifest lives in.
+const MANIFEST: &str = "project.json";
+
+/// A manifest the workspace could still open: parsed JSON with targets in it.
+///
+/// The editor serialises, so what arrives is text. Refusing here rather than at
+/// the next open is the difference between a refused save and a workspace that
+/// no longer classifies as a Scratch project.
+fn manifest_bytes(raw: &str) -> Result<Vec<u8>, String> {
+    let parsed: Value = serde_json::from_str(raw).map_err(|error| error.to_string())?;
+    match parsed.get("targets").and_then(Value::as_array) {
+        Some(targets) if !targets.is_empty() => Ok(raw.as_bytes().to_vec()),
+        _ => Err("the manifest holds no targets".to_owned()),
+    }
+}
+
+/// Replace one member of the `.sb3`, copying every other member through.
+///
+/// An edit changes the manifest and nothing else, so costumes and sounds must
+/// reach the file with their bytes intact — the editor never loads them and
+/// could not write them back. Staging then renaming keeps the previous archive
+/// whole if the write is interrupted.
+fn rewrite_manifest(path: &Path, manifest: &[u8]) -> Result<(), String> {
+    let staging = path.with_extension("sb3.saving");
+    let written = (|| -> Result<(), String> {
+        let source = std::fs::File::open(path).map_err(|error| error.to_string())?;
+        let mut archive = zip::ZipArchive::new(source).map_err(|error| error.to_string())?;
+        let out = std::fs::File::create(&staging).map_err(|error| error.to_string())?;
+        let mut writer = zip::ZipWriter::new(out);
+        let mut replaced = false;
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
+            let name = entry.name().to_owned();
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(entry.compression())
+                .unix_permissions(entry.unix_mode().unwrap_or(0o644));
+            if name == MANIFEST {
+                replaced = true;
+                writer
+                    .start_file(name, options)
+                    .map_err(|error| error.to_string())?;
+                std::io::Write::write_all(&mut writer, manifest).map_err(|error| error.to_string())?;
+                continue;
+            }
+            if entry.is_dir() {
+                writer
+                    .add_directory(name, options)
+                    .map_err(|error| error.to_string())?;
+                continue;
+            }
+            writer
+                .start_file(name, options)
+                .map_err(|error| error.to_string())?;
+            std::io::copy(&mut entry, &mut writer).map_err(|error| error.to_string())?;
+        }
+        if !replaced {
+            writer
+                .start_file(MANIFEST, zip::write::SimpleFileOptions::default())
+                .map_err(|error| error.to_string())?;
+            std::io::Write::write_all(&mut writer, manifest).map_err(|error| error.to_string())?;
+        }
+        writer.finish().map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+    if written.is_ok() {
+        if let Err(error) = std::fs::rename(&staging, path) {
+            let _ = std::fs::remove_file(&staging);
+            return Err(error.to_string());
+        }
+        return Ok(());
+    }
+    let _ = std::fs::remove_file(&staging);
+    written
+}
+
+/// Write the editor's manifest back into the workspace's `.sb3`.
+///
+/// Only `project.json` changes: opening is a read, and an edit is one member
+/// rewritten, never a rebuild of an archive whose assets this side has never
+/// seen. The identity checks match `save_scratch_project` for the same reason —
+/// a save that outlived its workspace must not land in the next one's file.
+#[tauri::command]
+pub fn save_scratch_json(app: tauri::AppHandle, payload: Value) -> Value {
+    let Some(root) = workspace_root(&app) else {
+        return json!({"ok": false, "reason": "no_workspace", "message": "no workspace is selected"});
+    };
+    let (relative, absolute) = match resolve_project(&root) {
+        Ok(found) => found,
+        Err((reason, message)) => return json!({"ok": false, "reason": reason, "message": message}),
+    };
+    let active_project = app
+        .state::<crate::commands::AppState>()
+        .active_project_id
+        .lock()
+        .ok()
+        .and_then(|value| value.clone());
+    if let (Some(active), Some(claimed)) = (
+        active_project.as_deref(),
+        payload
+            .get("projectId")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty()),
+    ) {
+        if active != claimed {
+            return json!({
+                "ok": false,
+                "reason": "stale_project",
+                "message": "this save belongs to a project that is no longer open"
+            });
+        }
+    }
+    if let Some(claimed_file) = payload
+        .get("fileName")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+    {
+        if claimed_file != relative {
+            return json!({
+                "ok": false,
+                "reason": "stale_project",
+                "message": "this save belongs to a different project file"
+            });
+        }
+    }
+    let Some(raw) = payload.get("projectJson").and_then(Value::as_str) else {
+        return json!({"ok": false, "reason": "manifest_invalid", "message": "projectJson is required"});
+    };
+    let manifest = match manifest_bytes(raw) {
+        Ok(bytes) => bytes,
+        Err(message) => return json!({"ok": false, "reason": "manifest_invalid", "message": message}),
+    };
+    match rewrite_manifest(&absolute, &manifest) {
+        Ok(()) => json!({"ok": true, "fileName": relative}),
+        Err(message) => json!({"ok": false, "reason": "write_failed", "message": message}),
+    }
+}
+
 /// Write editor bytes back to the workspace's `.sb3`, atomically.
 ///
 /// The write lands in a temporary file inside the same directory and is renamed
@@ -292,5 +429,87 @@ mod tests {
         }
         let _ = fs::remove_dir_all(root);
         let _ = fs::remove_dir_all(outside);
+    }
+
+    fn write_sb3_with_asset(path: &Path, manifest: &str, asset: &[u8]) {
+        let file = fs::File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        writer.start_file("project.json", options).unwrap();
+        writer.write_all(manifest.as_bytes()).unwrap();
+        writer.start_file("stage.svg", options).unwrap();
+        writer.write_all(asset).unwrap();
+        writer.finish().unwrap();
+    }
+
+    fn member(path: &Path, name: &str) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let mut archive = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+        let mut entry = archive.by_name(name).ok()?;
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        Some(bytes)
+    }
+
+    /// The point of the seam: an edit reaches `project.json` and no other member,
+    /// so a costume the editor has never loaded survives the save byte for byte.
+    #[test]
+    fn a_saved_manifest_replaces_only_the_manifest() {
+        let root = temp_workspace("save-members");
+        let project = root.join("game.sb3");
+        let costume = b"<svg xmlns='http://www.w3.org/2000/svg'><rect/></svg>";
+        write_sb3_with_asset(&project, USABLE_SB3, costume);
+        let edited = r#"{"targets":[{"isStage":true,"name":"Stage","blocks":{}}]}"#;
+        rewrite_manifest(&project, edited.as_bytes()).unwrap();
+        assert_eq!(
+            member(&project, "project.json").unwrap(),
+            edited.as_bytes()
+        );
+        assert_eq!(member(&project, "stage.svg").unwrap(), costume);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// An archive missing `project.json` gets one rather than losing the save.
+    #[test]
+    fn an_archive_without_a_manifest_gains_one() {
+        let root = temp_workspace("save-absent");
+        let project = root.join("game.sb3");
+        let file = fs::File::create(&project).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        writer
+            .start_file("stage.svg", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"<svg/>").unwrap();
+        writer.finish().unwrap();
+        rewrite_manifest(&project, USABLE_SB3.as_bytes()).unwrap();
+        assert_eq!(
+            member(&project, "project.json").unwrap(),
+            USABLE_SB3.as_bytes()
+        );
+        assert_eq!(member(&project, "stage.svg").unwrap(), b"<svg/>");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// Refusing a manifest the classifier would reject keeps a save from turning
+    /// a working workspace into one that no longer opens as a Scratch project.
+    #[test]
+    fn a_manifest_the_workspace_could_not_open_is_refused() {
+        assert!(manifest_bytes("not json").is_err());
+        assert!(manifest_bytes("{}").is_err());
+        assert!(manifest_bytes(r#"{"targets":[]}"#).is_err());
+        assert!(manifest_bytes(r#"{"targets":"Stage"}"#).is_err());
+        assert!(manifest_bytes(USABLE_SB3).is_ok());
+    }
+
+    /// A refused save leaves the previous archive untouched.
+    #[test]
+    fn a_refused_rewrite_leaves_no_staging_file() {
+        let root = temp_workspace("save-staging");
+        let broken = root.join("broken.sb3");
+        fs::write(&broken, b"not a zip").unwrap();
+        assert!(rewrite_manifest(&broken, USABLE_SB3.as_bytes()).is_err());
+        assert!(!broken.with_extension("sb3.saving").exists());
+        assert_eq!(fs::read(&broken).unwrap(), b"not a zip");
+        let _ = fs::remove_dir_all(root);
     }
 }

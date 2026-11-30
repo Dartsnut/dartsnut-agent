@@ -1,23 +1,37 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { BlockStack, CATEGORY_ORDER, PaletteBlock, categoryName } from "./BlockView";
+import { applyDrop } from "./drop";
+import { type NewBlock, type ScratchManifest, serialize } from "./edit";
 import { type ScratchJsonResult, type ScratchTarget, orderedTargets, readProject, scriptsOf } from "./project";
 import { blockDefinition, paletteOpcodes } from "./vocabulary";
 
 type LoadState =
   | { status: "loading" }
   | { status: "failed"; message: string }
-  | { status: "ready"; fileName: string; targets: ScratchTarget[] };
+  | { status: "ready"; fileName: string; manifest: ScratchManifest };
+
+type SaveResult = { ok: boolean; reason?: string; message?: string };
 
 /**
- * The app's own block editor, read-only for now (#37).
+ * The app's own block editor (#37, #38).
  *
  * It draws the project the file holds — every sprite, every stack, every block,
  * including the ones the palette would never offer — and marks what the device
  * does not run (ADR-0006). The palette is the restricted half: only what the
  * engine implements, so the editor cannot author a script that silently no-ops.
+ *
+ * Editing happens on the manifest itself, not on the view model it is drawn
+ * from, so a drag changes one block and everything else in the file — costumes,
+ * variables, comments, blocks the canvas marks — survives the save.
  */
-export function ScratchEditor({ readProject: load }: { readProject: () => Promise<ScratchJsonResult> }) {
+export function ScratchEditor({
+  readProject: load,
+  saveProject,
+}: {
+  readProject: () => Promise<ScratchJsonResult>;
+  saveProject?: (payload: { projectJson: string; fileName?: string }) => Promise<SaveResult>;
+}) {
   const [state, setState] = useState<LoadState>({ status: "loading" });
 
   useEffect(() => {
@@ -29,7 +43,7 @@ export function ScratchEditor({ readProject: load }: { readProject: () => Promis
           setState({ status: "failed", message: result.message });
           return;
         }
-        setState({ status: "ready", fileName: result.identity.fileName, targets: orderedTargets(readProject(result.project)) });
+        setState({ status: "ready", fileName: result.identity.fileName, manifest: result.project as ScratchManifest });
       })
       .catch((error: unknown) => {
         if (!cancelled) setState({ status: "failed", message: error instanceof Error ? error.message : String(error) });
@@ -41,19 +55,124 @@ export function ScratchEditor({ readProject: load }: { readProject: () => Promis
 
   if (state.status === "loading") return <div className="sb-editor--message">Loading the project…</div>;
   if (state.status === "failed") return <div className="sb-editor--message">{state.message}</div>;
-  return <ScratchEditorView fileName={state.fileName} targets={state.targets} />;
+  return <ScratchEditorView fileName={state.fileName} manifest={state.manifest} saveProject={saveProject} />;
+}
+
+interface Drag {
+  opcode: string;
+  x: number;
+  y: number;
+  drop: string | null;
 }
 
 /** The loaded project: sprite list, palette and script canvas. */
-export function ScratchEditorView({ fileName, targets }: { fileName: string; targets: ScratchTarget[] }) {
-  const [selectedName, setSelectedName] = useState<string | null>(targets.find((target) => !target.isStage)?.name ?? targets[0]?.name ?? null);
+export function ScratchEditorView({
+  fileName,
+  manifest,
+  saveProject,
+}: {
+  fileName: string;
+  manifest: ScratchManifest;
+  saveProject?: (payload: { projectJson: string; fileName?: string }) => Promise<SaveResult>;
+}) {
+  // Edits mutate the manifest in place, so a revision counter is what tells the
+  // view the project it draws has changed.
+  const [revision, setRevision] = useState(0);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState<"idle" | "saving" | "failed">("idle");
+  const [saveMessage, setSaveMessage] = useState("");
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const dragOpcode = useRef<string | null>(null);
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+
+  const targets = useMemo(() => orderedTargets(readProject(manifest)), [manifest, revision]);
+  const [selectedName, setSelectedName] = useState<string | null>(
+    targets.find((target) => !target.isStage)?.name ?? targets[0]?.name ?? null,
+  );
   const selected = targets.find((target) => target.name === selectedName) ?? targets[0] ?? null;
 
+  const edit = useCallback((change: () => void) => {
+    change();
+    setDirty(true);
+    setSaving("idle");
+    setRevision((value) => value + 1);
+  }, []);
+
+  const dragging = drag !== null;
+  useEffect(() => {
+    if (!dragging || !selected) return;
+    const dropAt = (x: number, y: number): string | null => {
+      const element = document.elementFromPoint(x, y);
+      const holder = element instanceof Element ? element.closest<HTMLElement>("[data-drop]") : null;
+      return holder?.dataset.drop ?? null;
+    };
+    const place = (x: number, y: number) => {
+      const rect = canvasRef.current?.getBoundingClientRect();
+      const at = rect ? { x: Math.round(x - rect.left - 12), y: Math.round(y - rect.top - 6) } : { x: 24, y: 24 };
+      const spec: NewBlock = { opcode: dragOpcode.current ?? "" };
+      if (!spec.opcode) return;
+      edit(() => {
+        applyDrop(manifest, selected.name, spec, dropAt(x, y), at);
+      });
+    };
+    const move = (event: PointerEvent) => {
+      setDrag((current) => (current ? { ...current, x: event.clientX, y: event.clientY, drop: dropAt(event.clientX, event.clientY) } : current));
+    };
+    const up = (event: PointerEvent) => {
+      place(event.clientX, event.clientY);
+      dragOpcode.current = null;
+      setDrag(null);
+    };
+    const cancel = () => {
+      dragOpcode.current = null;
+      setDrag(null);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    return () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+    };
+  }, [dragging, selected, manifest, edit]);
+
+  const startDrag = (opcode: string) => (event: React.PointerEvent) => {
+    event.preventDefault();
+    dragOpcode.current = opcode;
+    setDrag({ opcode, x: event.clientX, y: event.clientY, drop: null });
+  };
+
+  const save = async () => {
+    if (!saveProject) return;
+    setSaving("saving");
+    try {
+      const result = await saveProject({ projectJson: serialize(manifest), fileName });
+      if (result.ok) {
+        setDirty(false);
+        setSaving("idle");
+        setSaveMessage("");
+      } else {
+        setSaving("failed");
+        setSaveMessage(result.message ?? result.reason ?? "the save was refused");
+      }
+    } catch (error: unknown) {
+      setSaving("failed");
+      setSaveMessage(error instanceof Error ? error.message : String(error));
+    }
+  };
+
   return (
-    <div className="sb-editor">
+    <div className={`sb-editor${dragging ? " sb-editor--dragging" : ""}`}>
       <header className="sb-editor__bar">
         <span className="sb-editor__file">{fileName}</span>
-        <span className="sb-editor__note">Read-only — this is the project as the file holds it</span>
+        {saveMessage ? <span className="sb-editor__save-error">{saveMessage}</span> : null}
+        {saveProject ? (
+          <button type="button" className="sb-editor__save" onClick={save} disabled={!dirty || saving === "saving"}>
+            {saving === "saving" ? "Saving…" : dirty ? "Save" : "Saved"}
+          </button>
+        ) : null}
+        <span className="sb-editor__note">Edits stay in the app until you save</span>
       </header>
       <div className="sb-editor__body">
         <aside className="sb-sprites" aria-label="Sprites">
@@ -68,14 +187,19 @@ export function ScratchEditorView({ fileName, targets }: { fileName: string; tar
             </button>
           ))}
         </aside>
-        <Palette />
-        <ScriptCanvas target={selected} />
+        <Palette onDragStart={startDrag} />
+        <ScriptCanvas target={selected} canvasRef={canvasRef} activeDrop={drag?.drop ?? null} />
       </div>
+      {drag ? (
+        <div className="sb-ghost" style={{ left: drag.x + 12, top: drag.y + 12 }} aria-hidden="true">
+          <PaletteBlock opcode={drag.opcode} />
+        </div>
+      ) : null}
     </div>
   );
 }
 
-function Palette() {
+function Palette({ onDragStart }: { onDragStart: (opcode: string) => (event: React.PointerEvent) => void }) {
   const groups = useMemo(() => {
     const byCategory = new Map<string, string[]>();
     for (const opcode of paletteOpcodes()) {
@@ -96,7 +220,9 @@ function Palette() {
           <h2 className="sb-group__title">{categoryName(category)}</h2>
           <div className="sb-group__blocks">
             {opcodes.map((opcode) => (
-              <PaletteBlock key={opcode} opcode={opcode} />
+              <div className="sb-palette__drag" key={opcode} onPointerDown={onDragStart(opcode)}>
+                <PaletteBlock opcode={opcode} />
+              </div>
             ))}
           </div>
         </section>
@@ -110,7 +236,15 @@ function orderOf(category: string): number {
   return index === -1 ? CATEGORY_ORDER.length : index;
 }
 
-function ScriptCanvas({ target }: { target: ScratchTarget | null }) {
+function ScriptCanvas({
+  target,
+  canvasRef,
+  activeDrop,
+}: {
+  target: ScratchTarget | null;
+  canvasRef: React.MutableRefObject<HTMLDivElement | null>;
+  activeDrop: string | null;
+}) {
   const scripts = useMemo(() => (target ? scriptsOf(target) : []), [target]);
   const bounds = useMemo(() => {
     const right = scripts.reduce((widest, script) => Math.max(widest, script.x + 460), 800);
@@ -122,10 +256,10 @@ function ScriptCanvas({ target }: { target: ScratchTarget | null }) {
 
   return (
     <main className="sb-canvas-wrap" aria-label={`Scripts for ${target.name}`}>
-      <div className="sb-canvas" style={{ width: bounds.width, height: bounds.height }}>
+      <div className="sb-canvas" ref={canvasRef} style={{ width: bounds.width, height: bounds.height }}>
         {scripts.map((script) => (
           <div className="sb-script" key={script.id} style={{ left: script.x, top: script.y }}>
-            <BlockStack target={target} headId={script.id} />
+            <BlockStack target={target} headId={script.id} activeDrop={activeDrop} />
           </div>
         ))}
         {scripts.length === 0 ? (

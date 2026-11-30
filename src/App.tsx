@@ -3469,7 +3469,7 @@ export function App() {
         </section>
       ) : showScratchEditor ? (
         <section className="col-start-1 relative min-w-0 min-h-0 h-full overflow-hidden border-r border-edge bg-[var(--color-editor-bg)]">
-          <ScratchEditor readProject={api.readScratchJson} />
+          <ScratchEditor readProject={api.readScratchJson} saveProject={api.saveScratchJson} />
           {emulatorSplitter}
         </section>
       ) : screen === "main" ? (

@@ -176,6 +176,7 @@ pub fn run() {
             scratch_project::read_scratch_project,
             scratch_project::read_scratch_json,
             scratch_project::save_scratch_project,
+            scratch_project::save_scratch_json,
             desktop_commands::copy_startup_diagnostics,
             desktop_commands::reset_renderer_state,
             desktop_commands::restart_app,

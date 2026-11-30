@@ -71,6 +71,47 @@
   border-color: var(--accent, #4c97ff);
 }
 
+.sb-editor__save {
+  border: 1px solid var(--edge, #1e293b);
+  border-radius: 4px;
+  padding: 2px 10px;
+  background: var(--surface, #0f172a);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.sb-editor__save:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.sb-editor__save-error {
+  color: var(--error, #f87171);
+  font-size: 11px;
+}
+
+/* Dragging from the palette (#38). The pointer is tracked on the window, so the
+   palette entry must not start a text selection or a scroll on the way out. */
+.sb-palette__drag {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.sb-editor--dragging .sb-palette__drag {
+  cursor: grabbing;
+}
+.sb-ghost {
+  position: fixed;
+  z-index: 40;
+  pointer-events: none;
+  opacity: 0.9;
+}
+
+/* The connection a drag is over. A filter, not an outline: a bar is clipped to
+   its own silhouette, so anything painted on its edges is clipped away with it. */
+.sb-drop--active {
+  filter: brightness(1.35);
+}
+
 .sb-palette {
   width: 224px;
   flex: none;

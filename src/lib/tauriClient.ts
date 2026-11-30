@@ -150,6 +150,7 @@ export function createTauriClient() {
     readScratchProject: () => invoke<ScratchProjectFileResult>("read_scratch_project"),
     readScratchJson: () => invoke<ScratchJsonResult>("read_scratch_json"),
     saveScratchProject: (payload: { bytesBase64: string; projectId?: string; fileName?: string }) => invoke<{ ok: boolean; fileName?: string; reason?: string; message?: string }>("save_scratch_project", payload),
+    saveScratchJson: (payload: { projectJson: string; projectId?: string; fileName?: string }) => invoke<{ ok: boolean; fileName?: string; reason?: string; message?: string }>("save_scratch_json", payload),
     copyStartupDiagnostics: () => invoke<void>("copy_startup_diagnostics"),
     resetRendererState: () => invoke<void>("reset_renderer_state"),
     restartApp: () => invoke<void>("restart_app"),

@@ -36,12 +36,33 @@ function colourStyle(colour: CategoryColour): React.CSSProperties {
   return { "--sb-fill": colour.primary, "--sb-edge": colour.secondary } as React.CSSProperties;
 }
 
-/** One stack of blocks, head first. */
-export function BlockStack({ target, headId }: { target: ScratchTarget; headId: string }) {
+/**
+ * One stack of blocks, head first.
+ *
+ * `activeDrop` is the connection a drag is currently over, so the stack it would
+ * attach to can say so.
+ */
+export function BlockStack({
+  target,
+  headId,
+  activeDrop,
+}: {
+  target: ScratchTarget;
+  headId: string;
+  activeDrop?: string | null;
+}) {
   return (
     <div className="sb-stack">
       {stackFrom(target, headId).map((id) => (
-        <BlockSurface key={id} opcode={target.blocks[id].opcode} target={target} block={target.blocks[id]} inline={false} />
+        <BlockSurface
+          key={id}
+          id={id}
+          opcode={target.blocks[id].opcode}
+          target={target}
+          block={target.blocks[id]}
+          inline={false}
+          activeDrop={activeDrop}
+        />
       ))}
     </div>
   );
@@ -60,15 +81,19 @@ export function BlockStack({ target, headId }: { target: ScratchTarget; headId: 
  * joined by a spine down the left, with the workspace showing between them.
  */
 function BlockSurface({
+  id,
   opcode,
   target,
   block,
   inline,
+  activeDrop,
 }: {
+  id?: string | null;
   opcode: string;
   target: ScratchTarget | null;
   block: ScratchBlock | null;
   inline: boolean;
+  activeDrop?: string | null;
 }) {
   const definition = blockDefinition(opcode);
   const custom = block ? proccodeOf(block) : "";
@@ -96,10 +121,20 @@ function BlockSurface({
     <div className={className} style={colourStyle(colour)} title={noop ? NOOP_REASON : undefined} data-opcode={opcode}>
       {lines.map((line, index) => {
         if (line.kind === "mouth") {
-          const childId = target && block ? substack(target, block, line.arg.name ?? "") : null;
+          const inputName = line.arg.name ?? "";
+          const childId = target && block ? substack(target, block, inputName) : null;
+          const drop = id ? `mouth:${id}:${inputName}` : undefined;
           return (
-            <div className="sb-mouth" key={index}>
-              {target && childId ? <BlockStack target={target} headId={childId} /> : <div className="sb-mouth__empty" />}
+            <div
+              className={`sb-mouth${drop && drop === activeDrop ? " sb-drop--active" : ""}`}
+              key={index}
+              data-drop={drop}
+            >
+              {target && childId ? (
+                <BlockStack target={target} headId={childId} activeDrop={activeDrop} />
+              ) : (
+                <div className="sb-mouth__empty" />
+              )}
             </div>
           );
         }
@@ -116,8 +151,17 @@ function BlockSurface({
             }
           : null;
         const tabX = cBlock ? mouthTab : shape === "stack" || shape === "hat" ? NOTCH_X : null;
+        // Only a block that can hold a `next` accepts a stack beneath it; a
+        // reporter's bar is part of its parent's row, not a place to hang one.
+        const drop = joined && id ? `after:${id}` : undefined;
         return (
-          <div className="sb-bar" key={index} data-tab={tabX === null ? undefined : ""} style={barStyle(outline, tabX)}>
+          <div
+            className={`sb-bar${drop && drop === activeDrop ? " sb-drop--active" : ""}`}
+            key={index}
+            data-drop={drop}
+            data-tab={tabX === null ? undefined : ""}
+            style={barStyle(outline, tabX)}
+          >
             {line.segments.map((segment, position) => (
               <SegmentView key={position} segment={segment} target={target} block={block} />
             ))}

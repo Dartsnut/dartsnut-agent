@@ -1,0 +1,206 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  appendBlock,
+  deleteBlock,
+  insertIntoMouth,
+  insertTopLevel,
+  serialize,
+  setField,
+  setInputValue,
+  type ScratchBlockRecord,
+  type ScratchManifest,
+} from "./edit";
+import { readProject } from "./project";
+
+/**
+ * A sprite with one stack — hat, move, turn — and an `if/else` holding a mouth,
+ * so every attachment an edit can meet is present: a head, a `next`, and a
+ * statement input.
+ */
+function fixture(): ScratchManifest {
+  return {
+    targets: [
+      { isStage: true, name: "Stage", blocks: {} },
+      {
+        isStage: false,
+        name: "Cat",
+        blocks: {
+          hat: { opcode: "event_whenflagclicked", next: "move", parent: null, inputs: {}, fields: {}, topLevel: true, x: 24, y: 24 },
+          move: { opcode: "motion_movesteps", next: "turn", parent: "hat", inputs: { STEPS: [1, [4, "10"]] }, fields: {}, topLevel: false },
+          turn: { opcode: "motion_turnright", next: null, parent: "move", inputs: { DEGREES: [1, [4, "15"]] }, fields: {} },
+          ifelse: {
+            opcode: "control_if_else",
+            next: null,
+            parent: null,
+            topLevel: true,
+            x: 400,
+            y: 24,
+            inputs: { CONDITION: [2, "lt"], SUBSTACK: [2, "show"], SUBSTACK2: [2, "hide"] },
+            fields: {},
+          },
+          lt: { opcode: "operator_lt", next: null, parent: "ifelse", inputs: {}, fields: {} },
+          show: { opcode: "looks_show", next: null, parent: "ifelse", inputs: {}, fields: {} },
+          hide: { opcode: "looks_hide", next: null, parent: "ifelse", inputs: {}, fields: {} },
+        },
+      },
+    ],
+    meta: { semver: "3.0.0" },
+  };
+}
+
+interface FixtureTarget {
+  name: string;
+  blocks: Record<string, ScratchBlockRecord>;
+}
+
+const blocksOf = (manifest: ScratchManifest, name = "Cat"): Record<string, ScratchBlockRecord> =>
+  (manifest.targets as FixtureTarget[]).find((target) => target.name === name)!.blocks;
+
+describe("appendBlock", () => {
+  it("hangs a block beneath the one it is dropped on and takes over what followed", () => {
+    const manifest = fixture();
+    const id = appendBlock(manifest, "Cat", "move", { opcode: "looks_say" })!;
+    const blocks = blocksOf(manifest);
+    expect(blocks[id].parent).toBe("move");
+    expect(blocks[id].next).toBe("turn");
+    expect(blocks.move.next).toBe(id);
+    expect(blocks.turn.parent).toBe(id);
+    // the stack reads hat → move → new → turn, and the view agrees
+    expect(Object.keys(readProject(manifest).targets[1].blocks)).toContain(id);
+  });
+
+  it("appends at the end of a stack, leaving a null next", () => {
+    const manifest = fixture();
+    const id = appendBlock(manifest, "Cat", "turn", { opcode: "looks_say" })!;
+    expect(blocksOf(manifest)[id].next).toBeNull();
+    expect(blocksOf(manifest).turn.next).toBe(id);
+  });
+
+  it("refuses a block that is not in the target", () => {
+    expect(appendBlock(fixture(), "Cat", "nope", { opcode: "looks_say" })).toBeNull();
+  });
+});
+
+describe("insertTopLevel", () => {
+  it("makes a head of its own at the drop position", () => {
+    const manifest = fixture();
+    const id = insertTopLevel(manifest, "Cat", { opcode: "event_whenkeypressed" }, 120, 300)!;
+    const block = blocksOf(manifest)[id];
+    expect(block.parent).toBeNull();
+    expect(block.topLevel).toBe(true);
+    expect(block.x).toBe(120);
+    expect(block.y).toBe(300);
+  });
+});
+
+describe("insertIntoMouth", () => {
+  it("puts the new block at the mouth's head with the old head beneath it", () => {
+    const manifest = fixture();
+    const id = insertIntoMouth(manifest, "Cat", "ifelse", "SUBSTACK", { opcode: "looks_say" })!;
+    const blocks = blocksOf(manifest);
+    expect(blocks.ifelse.inputs.SUBSTACK).toEqual([2, id]);
+    expect(blocks[id].parent).toBe("ifelse");
+    expect(blocks[id].next).toBe("show");
+    expect(blocks.show.parent).toBe(id);
+  });
+
+  it("fills an empty mouth", () => {
+    const manifest = fixture();
+    delete blocksOf(manifest).ifelse.inputs.SUBSTACK2;
+    const id = insertIntoMouth(manifest, "Cat", "ifelse", "SUBSTACK2", { opcode: "looks_say" })!;
+    expect(blocksOf(manifest).ifelse.inputs.SUBSTACK2).toEqual([2, id]);
+    expect(blocksOf(manifest)[id].next).toBeNull();
+  });
+});
+
+describe("deleteBlock", () => {
+  it("rejoins the halves when the block sat between two", () => {
+    const manifest = fixture();
+    deleteBlock(manifest, "Cat", "move");
+    const blocks = blocksOf(manifest);
+    expect(blocks.hat.next).toBe("turn");
+    expect(blocks.turn.parent).toBe("hat");
+    expect(blocks.move).toBeUndefined();
+  });
+
+  it("promotes the rest of the stack when the head is deleted", () => {
+    const manifest = fixture();
+    deleteBlock(manifest, "Cat", "hat");
+    const blocks = blocksOf(manifest);
+    expect(blocks.move.parent).toBeNull();
+    expect(blocks.move.topLevel).toBe(true);
+    expect(blocks.move.x).toBe(24);
+    expect(blocks.move.y).toBe(24);
+    expect(blocks.hat).toBeUndefined();
+  });
+
+  it("hands the mouth to the block beneath, when there is one", () => {
+    const manifest = fixture();
+    // a mouth head with a sibling below it: show → say
+    const say = appendBlock(manifest, "Cat", "show", { opcode: "looks_say" })!;
+    deleteBlock(manifest, "Cat", "show");
+    const blocks = blocksOf(manifest);
+    expect(blocks.ifelse.inputs.SUBSTACK).toEqual([2, say]);
+    expect(blocks[say].parent).toBe("ifelse");
+    expect(blocks.show).toBeUndefined();
+  });
+
+  it("empties the mouth when nothing was beneath", () => {
+    const manifest = fixture();
+    deleteBlock(manifest, "Cat", "show");
+    expect(blocksOf(manifest).ifelse.inputs.SUBSTACK).toBeUndefined();
+  });
+
+  it("takes what the block held with it", () => {
+    const manifest = fixture();
+    deleteBlock(manifest, "Cat", "ifelse");
+    const blocks = blocksOf(manifest);
+    expect(blocks.ifelse).toBeUndefined();
+    expect(blocks.show).toBeUndefined();
+    expect(blocks.hide).toBeUndefined();
+    expect(blocks.lt).toBeUndefined();
+  });
+});
+
+describe("setInputValue", () => {
+  it("keeps a number a number", () => {
+    const manifest = fixture();
+    setInputValue(manifest, "Cat", "move", "STEPS", "42");
+    expect(blocksOf(manifest).move.inputs.STEPS).toEqual([1, [4, "42"]]);
+  });
+
+  it("keeps a text input text", () => {
+    const manifest = fixture();
+    setInputValue(manifest, "Cat", "move", "STEPS", "hello");
+    expect(blocksOf(manifest).move.inputs.STEPS).toEqual([1, [10, "hello"]]);
+  });
+
+  it("replaces a reporter the user typed over", () => {
+    const manifest = fixture();
+    const blocks = blocksOf(manifest);
+    blocks.move.inputs.STEPS = [3, "lt", [4, "10"]];
+    setInputValue(manifest, "Cat", "move", "STEPS", "7");
+    expect(blocks.move.inputs.STEPS).toEqual([1, [4, "7"]]);
+  });
+});
+
+describe("setField", () => {
+  it("keeps the id a variable field carries beside its name", () => {
+    const manifest = fixture();
+    const blocks = blocksOf(manifest);
+    blocks.turn.fields.DIRECTION = ["left-right", "menu-id"];
+    setField(manifest, "Cat", "turn", "DIRECTION", "all around");
+    expect(blocks.turn.fields.DIRECTION).toEqual(["all around", "menu-id"]);
+  });
+});
+
+describe("serialize", () => {
+  it("writes back everything the editor does not draw", () => {
+    const manifest = fixture();
+    appendBlock(manifest, "Cat", "turn", { opcode: "looks_say" });
+    const written = JSON.parse(serialize(manifest)) as ScratchManifest;
+    expect(written.meta).toEqual({ semver: "3.0.0" });
+    expect(Object.keys(blocksOf(written))).toHaveLength(8);
+  });
+});
