@@ -131,7 +131,9 @@
   width: fit-content;
   max-width: 420px;
   color: #fff;
-  font: 500 12px/1.45 "Helvetica Neue", Arial, system-ui, sans-serif;
+  /* An integer line box keeps every bar a whole number of pixels tall, so the
+     notch of one block lands on the tab of the one above with no hairline. */
+  font: 500 12px/18px "Helvetica Neue", Arial, system-ui, sans-serif;
 }
 
 .sb-block--reporter,
