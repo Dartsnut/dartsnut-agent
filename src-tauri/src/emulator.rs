@@ -548,6 +548,12 @@ fn needs_workspace_venv(kind: &str) -> bool {
     kind != "scratch"
 }
 
+/// True when launching a workspace of `kind` hands the running process its
+/// green flag and stop through the control file (ADR-0005).
+fn drives_control_file(kind: &str) -> bool {
+    kind == "scratch"
+}
+
 fn dimensions(config: Option<&Value>) -> Result<(usize, usize), String> {
     let Some(size) = config
         .and_then(|value| value.get("size"))
@@ -914,7 +920,7 @@ impl EmulatorCore {
         // re-scanning would read the archive twice, so only `python` gets an
         // entry point and a `scratch` workspace is refused by name rather than
         // by a missing main.py.
-        let kind = match self.state.widget_type.as_deref() {
+        let kind: &'static str = match self.state.widget_type.as_deref() {
             Some("scratch") => "scratch",
             _ => "python",
         };
@@ -1006,6 +1012,15 @@ impl EmulatorCore {
         self.spawn_reader(stderr, "stderr");
         let pid = child.id();
         self.child = Some(child);
+        // The engine boots with its project loaded and its hats silent; the flag
+        // is what runs them, so a start raises it once the process exists.
+        if drives_control_file(kind) {
+            if let Some(control) = self.control.as_mut() {
+                if let Err(error) = control.green_flag() {
+                    self.queue_log(format!("green flag failed: {error}"), "stderr");
+                }
+            }
+        }
         self.state.running = true;
         self.state.status.clear();
         self.state.last_error = None;
@@ -1093,7 +1108,9 @@ impl EmulatorCore {
                 // A *running* engine is reset in place, not restarted (ADR-0005);
                 // with no child yet there is nothing to reset, so the first
                 // reload is still the launch.
-                if self.state.widget_type.as_deref() == Some("scratch") && self.child.is_some() {
+                if drives_control_file(self.state.widget_type.as_deref().unwrap_or(""))
+                    && self.child.is_some()
+                {
                     let result = self
                         .control
                         .as_mut()
@@ -2189,6 +2206,12 @@ mod tests {
     fn only_a_python_workspace_prepares_a_workspace_venv() {
         assert!(needs_workspace_venv("python"));
         assert!(!needs_workspace_venv("scratch"));
+    }
+
+    #[test]
+    fn only_a_scratch_workspace_is_driven_by_the_control_file() {
+        assert!(drives_control_file("scratch"));
+        assert!(!drives_control_file("python"));
     }
 
     #[test]
