@@ -777,6 +777,22 @@ export function EmulatorPanel({
     };
   }, []);
 
+  /**
+   * A control the backend refuses must not look like a dead button: the
+   * emulator answers `{ok:false,...}` for a command it does not accept, and the
+   * panel's own log is the place that shows up.
+   */
+  function sendRunControl(type: "green_flag" | "stop") {
+    void tauriClient.sendEmulatorCommand({ type }).then(
+      (reply) => {
+        if ((reply as { ok?: boolean } | undefined)?.ok === false) {
+          console.error(`emulator refused ${type}`, reply);
+        }
+      },
+      (error) => console.error(`emulator refused ${type}`, error),
+    );
+  }
+
   async function applyWidgetPathAndReload(nextPath: string) {
     setEmulatorLogs([]);
     await tauriClient.sendEmulatorCommand({ type: "set_path", path: nextPath });
@@ -1057,7 +1073,7 @@ export function EmulatorPanel({
                 type="button"
                 className={cn(emuToolbarIconBtn, "h-6 w-6")}
                 disabled={!canControlRun}
-                onClick={() => void tauriClient.sendEmulatorCommand({ type: "green_flag" })}
+                onClick={() => sendRunControl("green_flag")}
                 aria-label="Green flag"
                 data-analytics-id="emulator_green_flag"
                 data-analytics-area="emulator"
@@ -1069,7 +1085,7 @@ export function EmulatorPanel({
                 type="button"
                 className={cn(emuToolbarIconBtn, "h-6 w-6")}
                 disabled={!canControlRun}
-                onClick={() => void tauriClient.sendEmulatorCommand({ type: "stop" })}
+                onClick={() => sendRunControl("stop")}
                 aria-label="Stop"
                 data-analytics-id="emulator_stop"
                 data-analytics-area="emulator"

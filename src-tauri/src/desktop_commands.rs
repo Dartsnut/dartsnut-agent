@@ -870,22 +870,7 @@ pub async fn emulator_command(
     let Some(kind) = command.get("type").and_then(Value::as_str) else {
         return Ok(json!({"ok":false,"error":"command type is required"}));
     };
-    let supported = [
-        "set_path",
-        "set_params",
-        "stop_widget",
-        "shutdown",
-        "reload_widget",
-        "set_audio_muted",
-        "set_button",
-        "throw_dart",
-        "remove_dart_at",
-        "clear_darts",
-        "capture_screenshot",
-        "start_gif_recording",
-        "stop_gif_recording",
-    ];
-    if !supported.contains(&kind) {
+    if !crate::emulator::supports_command(kind) {
         return Ok(unsupported("emulator_command"));
     }
     let workspace = state

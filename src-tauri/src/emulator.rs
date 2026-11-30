@@ -570,6 +570,32 @@ fn run_control(
     .map(|_| ())
 }
 
+/// Every command the renderer may send. The protocol type in
+/// `packages/emulator-protocol` is the source of truth; this list exists because
+/// the payload arrives as arbitrary JSON, and a command missing here is refused
+/// before it reaches the engine — silently, from the caller's point of view.
+pub const EMULATOR_COMMANDS: [&str; 15] = [
+    "set_path",
+    "set_params",
+    "stop_widget",
+    "shutdown",
+    "reload_widget",
+    "green_flag",
+    "stop",
+    "set_audio_muted",
+    "set_button",
+    "throw_dart",
+    "remove_dart_at",
+    "clear_darts",
+    "capture_screenshot",
+    "start_gif_recording",
+    "stop_gif_recording",
+];
+
+pub fn supports_command(kind: &str) -> bool {
+    EMULATOR_COMMANDS.contains(&kind)
+}
+
 fn drives_control_file(kind: &str) -> bool {
     kind == "scratch"
 }
@@ -2112,6 +2138,36 @@ impl EmulatorRuntime {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// The renderer's `EmulatorCommand` union is the source of truth; this test
+    /// exists because a command that the engine handles but this list refuses is
+    /// dropped before it arrives, and the button just looks dead.
+    #[test]
+    fn every_command_the_panel_sends_is_allowed_through() {
+        for kind in [
+            "set_path",
+            "set_params",
+            "stop_widget",
+            "shutdown",
+            "reload_widget",
+            "green_flag",
+            "stop",
+            "set_audio_muted",
+            "set_button",
+            "throw_dart",
+            "remove_dart_at",
+            "clear_darts",
+            "capture_screenshot",
+            "start_gif_recording",
+            "stop_gif_recording",
+        ] {
+            assert!(
+                supports_command(kind),
+                "{kind} is refused before the engine"
+            );
+        }
+        assert!(!supports_command("not-a-command"));
+    }
 
     #[test]
     fn flag_and_stop_reach_the_control_file_only_for_scratch() {
