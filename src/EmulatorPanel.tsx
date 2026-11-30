@@ -119,6 +119,8 @@ export type EmulatorPanelProps = {
   widgetValuesByConfig: WidgetValueStore;
   onWidgetValuesChange: (configKey: string, values: WidgetFieldValues) => void;
   onEmulatorConfigChange: (snapshot: WidgetConfigSnapshot) => void;
+  /** The block editor is mid-drag: the flag would start a run of a script still being written. */
+  scratchDragging?: boolean;
 };
 
 export function EmulatorPanel({
@@ -132,6 +134,7 @@ export function EmulatorPanel({
   widgetValuesByConfig,
   onWidgetValuesChange,
   onEmulatorConfigChange,
+  scratchDragging = false,
 }: EmulatorPanelProps) {
   const CANVAS_BASE_WIDTH = 588;
   const CANVAS_BASE_HEIGHT = 800;
@@ -231,6 +234,7 @@ export function EmulatorPanel({
   // selected workspace is the fix for a foreign-workspace panel.
   const canStartEmulator = canStartOrReloadEmulator(workspacePath, { workspaceFaulted });
   const canControlRun = canControlScratchRun(activeProjectType, state.running, Boolean(frameSize));
+  const canGreenFlag = canControlRun && !scratchDragging;
   // Reloading back to the *selected* workspace is the fix for a panel pinned to
   // a foreign one, so that control must not inherit the fault gate.
   const canReloadCurrentWorkspace = canStartOrReloadEmulator(workspacePath);
@@ -1073,7 +1077,7 @@ export function EmulatorPanel({
               <button
                 type="button"
                 className={cn(emuToolbarIconBtn, "h-6 w-6")}
-                disabled={!canControlRun}
+                disabled={!canGreenFlag}
                 onClick={() => sendRunControl("green_flag")}
                 aria-label="Green flag"
                 data-analytics-id="emulator_green_flag"

@@ -1012,6 +1012,9 @@ export function App() {
     document.documentElement.dataset.platform = platform;
   }, []);
 
+  // A block mid-drag means the script being written is not the script a run
+  // would execute, so the flag waits for the drag to settle (#38).
+  const [scratchDragging, setScratchDragging] = useState(false);
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
   const [projectTree, setProjectTree] = useState<ProjectTree>({ projects: [], chats: [] });
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
@@ -3176,6 +3179,7 @@ export function App() {
       widgetValuesByConfig={widgetValuesByConfig}
       onWidgetValuesChange={updateWidgetValues}
       onEmulatorConfigChange={acceptWidgetConfig}
+      scratchDragging={scratchDragging}
     />
   );
 
@@ -3469,7 +3473,11 @@ export function App() {
         </section>
       ) : showScratchEditor ? (
         <section className="col-start-1 relative min-w-0 min-h-0 h-full overflow-hidden border-r border-edge bg-[var(--color-editor-bg)]">
-          <ScratchEditor readProject={api.readScratchJson} saveProject={api.saveScratchJson} />
+          <ScratchEditor
+            readProject={api.readScratchJson}
+            saveProject={api.saveScratchJson}
+            onDraggingChange={setScratchDragging}
+          />
           {emulatorSplitter}
         </section>
       ) : screen === "main" ? (

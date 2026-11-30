@@ -28,9 +28,12 @@ type SaveResult = { ok: boolean; reason?: string; message?: string };
 export function ScratchEditor({
   readProject: load,
   saveProject,
+  onDraggingChange,
 }: {
   readProject: () => Promise<ScratchJsonResult>;
   saveProject?: (payload: { projectJson: string; fileName?: string }) => Promise<SaveResult>;
+  /** Told when a palette drag starts and settles, so the run controls can wait. */
+  onDraggingChange?: (dragging: boolean) => void;
 }) {
   const [state, setState] = useState<LoadState>({ status: "loading" });
 
@@ -55,7 +58,14 @@ export function ScratchEditor({
 
   if (state.status === "loading") return <div className="sb-editor--message">Loading the project…</div>;
   if (state.status === "failed") return <div className="sb-editor--message">{state.message}</div>;
-  return <ScratchEditorView fileName={state.fileName} manifest={state.manifest} saveProject={saveProject} />;
+  return (
+    <ScratchEditorView
+      fileName={state.fileName}
+      manifest={state.manifest}
+      saveProject={saveProject}
+      onDraggingChange={onDraggingChange}
+    />
+  );
 }
 
 interface Drag {
@@ -70,10 +80,12 @@ export function ScratchEditorView({
   fileName,
   manifest,
   saveProject,
+  onDraggingChange,
 }: {
   fileName: string;
   manifest: ScratchManifest;
   saveProject?: (payload: { projectJson: string; fileName?: string }) => Promise<SaveResult>;
+  onDraggingChange?: (dragging: boolean) => void;
 }) {
   // Edits mutate the manifest in place, so a revision counter is what tells the
   // view the project it draws has changed.
@@ -114,6 +126,12 @@ export function ScratchEditorView({
   );
 
   const dragging = drag !== null;
+  useEffect(() => {
+    onDraggingChange?.(dragging);
+  }, [dragging, onDraggingChange]);
+  // A drag cannot outlive the surface it started on, so an unmount settles it.
+  useEffect(() => () => onDraggingChange?.(false), [onDraggingChange]);
+
   useEffect(() => {
     if (!dragging || !selected) return;
     const dropAt = (x: number, y: number): string | null => {
