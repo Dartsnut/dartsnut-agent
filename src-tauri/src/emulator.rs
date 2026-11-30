@@ -336,19 +336,33 @@ fn normalize_distribution(value: &str) -> String {
         .collect()
 }
 
-fn classify_workspace(path: &Path) -> Result<(String, Value, String), String> {
+/// What a workspace folder turns out to be, and which file it runs.
+#[derive(Debug)]
+struct Classification {
+    kind: String,
+    config: Value,
+    app_id: String,
+    /// The `.sb3` a Scratch workspace runs, kept from the scan that decided the
+    /// kind so a launch never reads the archive a second time.
+    payload: Option<PathBuf>,
+}
+
+fn classify_workspace(path: &Path) -> Result<Classification, String> {
     // Scratch runs first, for the same reason it does in the eligibility
     // classifier: a folder holding an `.sb3` is answering a different question
     // than "where is pyproject.toml", and failing hard here is the message this
     // project kind exists to stop.
-    if let crate::scratch::ScratchWorkspace::Project { app_id, .. } =
-        crate::scratch::scan_workspace(path)
+    if let crate::scratch::ScratchWorkspace::Project {
+        path: payload,
+        app_id,
+    } = crate::scratch::scan_workspace(path)
     {
-        return Ok((
-            "scratch".to_owned(),
-            Value::Object(Default::default()),
+        return Ok(Classification {
+            kind: "scratch".to_owned(),
+            config: Value::Object(Default::default()),
             app_id,
-        ));
+            payload: Some(payload),
+        });
     }
     let body = fs::read_to_string(path.join("pyproject.toml"))
         .map_err(|_| "pyproject.toml was not found".to_owned())?;
@@ -388,11 +402,12 @@ fn classify_workspace(path: &Path) -> Result<(String, Value, String), String> {
     }
     let conf_path = path.join("conf.json");
     if !conf_path.exists() {
-        return Ok((
-            "game".to_owned(),
-            Value::Object(Default::default()),
-            app_id.to_owned(),
-        ));
+        return Ok(Classification {
+            kind: "game".to_owned(),
+            config: Value::Object(Default::default()),
+            app_id: app_id.to_owned(),
+            payload: None,
+        });
     }
     let conf: Value = serde_json::from_str(
         &fs::read_to_string(conf_path)
@@ -400,16 +415,22 @@ fn classify_workspace(path: &Path) -> Result<(String, Value, String), String> {
     )
     .map_err(|error| format!("Broken widget conf.json: {error}"))?;
     if conf.get("type").and_then(Value::as_str) == Some("game") {
-        return Ok((
-            "game".to_owned(),
-            Value::Object(Default::default()),
-            app_id.to_owned(),
-        ));
+        return Ok(Classification {
+            kind: "game".to_owned(),
+            config: Value::Object(Default::default()),
+            app_id: app_id.to_owned(),
+            payload: None,
+        });
     }
     if !conf.is_object() || conf.get("size").is_none() || conf.get("fields").is_none() {
         return Err("Broken widget conf.json: size and fields are required".to_owned());
     }
-    Ok(("widget".to_owned(), conf, app_id.to_owned()))
+    Ok(Classification {
+        kind: "widget".to_owned(),
+        config: conf,
+        app_id: app_id.to_owned(),
+        payload: None,
+    })
 }
 
 /// The argv `uv` starts a workspace of `kind` with. Which file runs is a
@@ -445,6 +466,86 @@ fn launch_args(
         }
         other => Err(format!("no launch entry point for project kind {other}")),
     }
+}
+
+/// The environment variable a developer points at a local engine checkout's
+/// virtualenv. Unset means the packaged resolution, which #29 owns.
+pub const SCRATCH_ENGINE_DEV: &str = "DARTSNUT_SCRATCH_ENGINE_DEV";
+
+/// The interpreter inside an engine environment, wherever the platform puts it.
+fn engine_python(venv: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        venv.join("Scripts").join("python.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        venv.join("bin").join("python")
+    }
+}
+
+/// What starts a Scratch workspace: a program and its argv.
+///
+/// Not a `uv run` of a workspace file — a Scratch workspace has no entry point
+/// of its own (ADR-0001). The program is the engine environment's interpreter,
+/// resolved from the developer override; every refusal names the variable so a
+/// developer reads the fix instead of the symptom.
+fn scratch_launch(
+    payload: Option<&Path>,
+    shm: &str,
+    data_store: Option<&Path>,
+    engine_override: Option<&Path>,
+    seed: Option<&str>,
+) -> Result<(PathBuf, Vec<String>), String> {
+    let engine = engine_override
+        .filter(|path| !path.as_os_str().is_empty())
+        .ok_or_else(|| {
+            format!(
+                "no launch entry point for project kind scratch: set {SCRATCH_ENGINE_DEV} to a \
+             local pydartsnut-scratch environment"
+            )
+        })?;
+    let python = engine_python(engine);
+    if !python.is_file() {
+        return Err(format!(
+            "{SCRATCH_ENGINE_DEV} has no interpreter at {}",
+            python.display()
+        ));
+    }
+    let payload = payload.ok_or_else(|| "a scratch workspace has no .sb3 to run".to_owned())?;
+    let mut args = vec![
+        "-m".to_owned(),
+        "pydartsnut_scratch".to_owned(),
+        "--sb3".to_owned(),
+        payload.to_string_lossy().into_owned(),
+        "--shm".to_owned(),
+        shm.to_owned(),
+    ];
+    if let Some(path) = data_store {
+        args.extend([
+            "--data-store".to_owned(),
+            path.to_string_lossy().into_owned(),
+        ]);
+    }
+    if let Some(seed) = seed.filter(|value| !value.trim().is_empty()) {
+        args.extend(["--seed".to_owned(), seed.trim().to_owned()]);
+    }
+    Ok((python, args))
+}
+
+/// The environment override, read once at launch so a test can drive the
+/// decision without touching the process environment.
+fn engine_override() -> Option<PathBuf> {
+    std::env::var_os(SCRATCH_ENGINE_DEV)
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+}
+
+/// True when launching a workspace of `kind` needs the workspace's own `.venv`.
+/// A Scratch workspace has no `pyproject.toml` to sync, so asking for one would
+/// recreate the fault this project kind exists to end (ADR-0001).
+fn needs_workspace_venv(kind: &str) -> bool {
+    kind != "scratch"
 }
 
 fn dimensions(config: Option<&Value>) -> Result<(usize, usize), String> {
@@ -555,6 +656,10 @@ struct EmulatorCore {
     current_path: Option<PathBuf>,
     current_params: Value,
     config: Option<Value>,
+    /// The `.sb3` this workspace runs, when its kind runs one.
+    payload_path: Option<PathBuf>,
+    /// The control file the engine polls, for the kinds that run one.
+    control: Option<crate::control_file::ControlFile>,
     data_store_path: Option<PathBuf>,
     child: Option<Child>,
     pdi: SharedMemory,
@@ -598,6 +703,8 @@ impl EmulatorCore {
             current_path: None,
             current_params: Value::Object(Default::default()),
             config: None,
+            payload_path: None,
+            control: None,
             data_store_path: None,
             child: None,
             pdi,
@@ -688,18 +795,32 @@ impl EmulatorCore {
         if !path.is_dir() {
             return Err("widget path is not a directory".to_owned());
         }
-        let (app_type, config, app_id) = classify_workspace(&path)?;
+        let classification = classify_workspace(&path)?;
         self.current_path = Some(path.clone());
         self.current_params = params;
-        self.data_store_path = Some(self.workspace_root.join("user").join("guest").join(&app_id));
+        self.payload_path = classification.payload;
+        self.data_store_path = Some(
+            self.workspace_root
+                .join("user")
+                .join("guest")
+                .join(&classification.app_id),
+        );
         if let Some(path) = self.data_store_path.as_ref() {
             fs::create_dir_all(path).map_err(|e| e.to_string())?;
         }
-        self.config = Some(config.clone());
+        self.control = if classification.kind == "scratch" {
+            self.data_store_path
+                .as_ref()
+                .map(crate::control_file::ControlFile::new)
+        } else {
+            None
+        };
+        self.config = Some(classification.config.clone());
         self.state.widget_path = Some(path.to_string_lossy().into_owned());
-        self.state.widget_id = Some(app_id);
-        self.state.widget_type = Some(app_type);
-        self.capture_base_name = config
+        self.state.widget_id = Some(classification.app_id);
+        self.state.widget_type = Some(classification.kind);
+        self.capture_base_name = classification
+            .config
             .get("name")
             .and_then(Value::as_str)
             .map(|value| {
@@ -775,12 +896,12 @@ impl EmulatorCore {
     /// launch that cannot start never leaves the old widget painting under the
     /// new workspace's identity. The stop is passed in rather than called so
     /// the order can be asserted without spawning a process.
-    async fn stop_previous_child(
-        args: Result<Vec<String>, String>,
+    async fn stop_previous_child<T>(
+        launch: Result<T, String>,
         stop: impl Future<Output = ()>,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<T, String> {
         stop.await;
-        args
+        launch
     }
 
     async fn start_widget(&mut self) -> Result<(), String> {
@@ -798,25 +919,47 @@ impl EmulatorCore {
             _ => "python",
         };
         let params = serde_json::to_string(&self.current_params).map_err(|e| e.to_string())?;
+        let seed = std::env::var("DARTSNUT_SCRATCH_SEED").ok();
         // A value, not an early return: the refusal for a kind with no entry
         // point, and the venv failure that may follow, are both reported from
         // behind the stop.
-        let args = launch_args(
-            kind,
-            &path,
-            &params,
-            &self.pdi.name,
-            self.data_store_path.as_deref(),
-        );
-        let args = Self::stop_previous_child(args, self.stop_widget()).await?;
-        self.prepare_venv(&path).await?;
-        let mut command = Command::new(&self.runtime.uv);
+        let launch: Result<(PathBuf, Vec<String>), String> = if kind == "scratch" {
+            scratch_launch(
+                self.payload_path.as_deref(),
+                &self.pdi.name,
+                self.data_store_path.as_deref(),
+                engine_override().as_deref(),
+                seed.as_deref(),
+            )
+        } else {
+            launch_args(
+                kind,
+                &path,
+                &params,
+                &self.pdi.name,
+                self.data_store_path.as_deref(),
+            )
+            .map(|args| (self.runtime.uv.clone(), args))
+        };
+        let (program, args) = Self::stop_previous_child(launch, self.stop_widget()).await?;
+        // A Scratch workspace has no environment of its own to sync: the engine
+        // runs from its own virtualenv (ADR-0001).
+        if needs_workspace_venv(kind) {
+            self.prepare_venv(&path).await?;
+        }
+        let mut command = Command::new(&program);
         command
             .args(&args)
             .current_dir(&path)
             .env_clear()
             .envs(launch_env(&self.runtime))
             .env("SDL_VIDEODRIVER", "dummy");
+        if let Some(data_store) = self.data_store_path.as_deref() {
+            command.env("DARTSNUT_DATA_STORE", data_store);
+        }
+        if let Some(seed) = seed.as_deref().filter(|value| !value.trim().is_empty()) {
+            command.env("DARTSNUT_SCRATCH_SEED", seed.trim());
+        }
         if self.state.audio_muted {
             command.env("SDL_AUDIODRIVER", "dummy");
         } else {
@@ -935,6 +1078,8 @@ impl EmulatorCore {
                 let muted = self.state.audio_muted;
                 self.current_path = None;
                 self.config = None;
+                self.payload_path = None;
+                self.control = None;
                 self.data_store_path = None;
                 self.current_params = Value::Object(Default::default());
                 self.state = EmulatorState {
@@ -945,6 +1090,22 @@ impl EmulatorCore {
             }
             "reload_widget" => {
                 self.state.last_error = None;
+                // A running engine is reset in place, not restarted (ADR-0005).
+                if self.state.widget_type.as_deref() == Some("scratch") {
+                    let result = self
+                        .control
+                        .as_mut()
+                        .ok_or_else(|| "no control file for this workspace".to_owned())
+                        .and_then(|control| control.green_flag());
+                    match result {
+                        Ok(seq) => {
+                            self.state.status = "Green flag".to_owned();
+                            self.queue_log(format!("green flag seq={seq}"), "stdout");
+                        }
+                        Err(error) => self.fail(action, &error),
+                    }
+                    return;
+                }
                 self.queue_log(
                     format!(
                         "reload_widget requested for {}",
@@ -1928,10 +2089,14 @@ mod tests {
             .unwrap();
         writer.finish().unwrap();
 
-        let (app_type, config, app_id) = classify_workspace(&root).unwrap();
-        assert_eq!(app_type, "scratch");
-        assert_eq!(app_id, "game");
-        assert!(config.is_object());
+        let classified = classify_workspace(&root).unwrap();
+        assert_eq!(classified.kind, "scratch");
+        assert_eq!(classified.app_id, "game");
+        assert!(classified.config.is_object());
+        assert_eq!(
+            classified.payload.as_deref(),
+            Some(root.join("game.sb3").as_path())
+        );
 
         // A folder with no project file at all still reports the pyproject fault.
         let empty = root.join("empty");
@@ -2019,17 +2184,85 @@ mod tests {
     }
 
     #[test]
-    fn unknown_project_kind_has_no_launch_entry_point() {
+    fn only_a_python_workspace_prepares_a_workspace_venv() {
+        assert!(needs_workspace_venv("python"));
+        assert!(!needs_workspace_venv("scratch"));
+    }
+
+    #[test]
+    fn a_kind_without_an_entry_point_is_refused_by_name() {
         assert_eq!(
             launch_args(
-                "scratch",
+                "rust",
                 Path::new("/ws/game"),
                 "{}",
                 "pdi_0123456789abcdef0123",
                 None,
             )
             .unwrap_err(),
-            "no launch entry point for project kind scratch"
+            "no launch entry point for project kind rust"
         );
+    }
+
+    #[test]
+    fn a_local_engine_runs_the_module_with_the_payload_and_the_shm() {
+        let engine = std::env::temp_dir().join(format!("dartsnut-engine-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(engine.join(engine_python(Path::new("")).parent().unwrap())).unwrap();
+        fs::write(engine_python(&engine), b"").unwrap();
+        let (program, args) = scratch_launch(
+            Some(Path::new("/ws/tracer/game.sb3")),
+            "pdi_0123456789abcdef0123",
+            Some(Path::new("/ws/user/guest/game")),
+            Some(&engine),
+            Some("7"),
+        )
+        .unwrap();
+        assert_eq!(program, engine_python(&engine));
+        assert_eq!(
+            args,
+            [
+                "-m",
+                "pydartsnut_scratch",
+                "--sb3",
+                "/ws/tracer/game.sb3",
+                "--shm",
+                "pdi_0123456789abcdef0123",
+                "--data-store",
+                "/ws/user/guest/game",
+                "--seed",
+                "7",
+            ]
+        );
+        let _ = fs::remove_dir_all(engine);
+    }
+
+    #[test]
+    fn a_scratch_launch_without_the_override_names_the_variable() {
+        let error = scratch_launch(
+            Some(Path::new("/ws/tracer/game.sb3")),
+            "pdi_0123456789abcdef0123",
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains(SCRATCH_ENGINE_DEV), "{error}");
+    }
+
+    #[test]
+    fn an_engine_directory_without_an_interpreter_is_named() {
+        let engine =
+            std::env::temp_dir().join(format!("dartsnut-engine-empty-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&engine).unwrap();
+        let error = scratch_launch(
+            Some(Path::new("/ws/tracer/game.sb3")),
+            "pdi_0123456789abcdef0123",
+            None,
+            Some(&engine),
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("no interpreter"), "{error}");
+        let _ = fs::remove_dir_all(engine);
     }
 }
