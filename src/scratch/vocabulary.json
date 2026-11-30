@@ -456,7 +456,7 @@
   },
   "control_forever": {
    "category": "control",
-   "label": "forever\n%1",
+   "label": "forever\n%1\n%1",
    "shape": "cap",
    "args": [
     {
@@ -504,7 +504,7 @@
   },
   "control_if_else": {
    "category": "control",
-   "label": "if %1 then\n%1",
+   "label": "if %1 then\n%1\nelse\n%1",
    "shape": "stack",
    "args": [
     {
@@ -537,7 +537,7 @@
   },
   "control_repeat": {
    "category": "control",
-   "label": "repeat %1\n%1",
+   "label": "repeat %1\n%1\n%1",
    "shape": "stack",
    "args": [
     {
@@ -562,7 +562,7 @@
   },
   "control_repeat_until": {
    "category": "control",
-   "label": "repeat until %1\n%1",
+   "label": "repeat until %1\n%1\n%1",
    "shape": "stack",
    "args": [
     {
@@ -640,7 +640,7 @@
   },
   "control_while": {
    "category": "control",
-   "label": "while %1\n%1",
+   "label": "while %1\n%1\n%1",
    "shape": "stack",
    "args": [
     {

@@ -1,55 +1,52 @@
 import type { BlockArgument, BlockDefinition } from "./vocabulary";
 
 /**
- * Splitting a block's label into text and arguments.
+ * A block's own lines, in the order scratch-blocks writes them.
  *
- * scratch-blocks writes a label as `message0`…`message3`, one per row, with `%N`
- * marking where the Nth argument of that row goes; `%1` in `message1` is
- * `args1[0]`, not `args0[0]`. A C-block therefore has its mouth on its second
- * row, which is exactly what the renderer needs to draw.
+ * scratch-blocks writes a label as `message0`…`messageN`, one per row, with `%N`
+ * marking where that row's Nth argument goes; `%1` in `message1` is `args1[0]`,
+ * not `args0[0]`. A statement input takes the rest of the line it appears on and
+ * then a row of its own, which is the mouth: `define %1` is a line of text with
+ * a mouth under it, and `if/else` is a line, a mouth, a line, another mouth.
  */
 export type Segment =
   | { kind: "text"; text: string }
   | { kind: "arg"; arg: BlockArgument };
 
-export function labelLines(definition: BlockDefinition): Segment[][] {
-  const bySlot = new Map<number, BlockArgument[]>();
-  for (const arg of definition.args) {
-    const slot = bySlot.get(arg.slot) ?? [];
-    slot.push(arg);
-    bySlot.set(arg.slot, slot);
-  }
+export type BlockLine = { kind: "row"; segments: Segment[] } | { kind: "mouth"; arg: BlockArgument };
 
-  const lines = definition.label.split("\n");
-  return lines.map((line, index) => {
-    const args = bySlot.get(index) ?? [];
-    const segments: Segment[] = [];
-    for (const part of line.split(/(%\d)/)) {
+export function blockLayout(definition: BlockDefinition): BlockLine[] {
+  const lines: BlockLine[] = [];
+  // An empty message is still a row position, so slots are read off the label
+  // rather than off the arguments' own numbering.
+  definition.label.split("\n").forEach((message, slot) => {
+    const args = definition.args.filter((arg) => arg.slot === slot);
+    let row: Segment[] = [];
+    const flush = () => {
+      if (row.length) lines.push({ kind: "row", segments: row });
+      row = [];
+    };
+    for (const part of message.split(/(%\d)/)) {
       if (!part) continue;
       const placeholder = /^%(\d)$/.exec(part);
       if (placeholder) {
         const arg = args[Number(placeholder[1]) - 1];
         if (arg) {
-          segments.push({ kind: "arg", arg });
+          if (arg.type === "input_statement") {
+            flush();
+            lines.push({ kind: "mouth", arg });
+          } else if (!arg.icon) {
+            // An icon is an image scratch-blocks draws in its media folder; the
+            // editor has no copy of it yet, so the slot stays empty.
+            row.push({ kind: "arg", arg });
+          }
           continue;
         }
       }
       // The row is a flex line with its own gap, so surrounding spaces are noise.
-      segments.push({ kind: "text", text: part.trim() });
+      if (part.trim()) row.push({ kind: "text", text: part.trim() });
     }
-    return segments.filter((segment) => segment.kind !== "text" || segment.text.trim() !== "");
+    flush();
   });
-}
-
-/** Whether a row is the block's own line rather than a mouth. */
-export function isStatementRow(segments: Segment[]): boolean {
-  return segments.some((segment) => segment.kind === "arg" && segment.arg.type === "input_statement");
-}
-
-/** The argument a mouth is drawn for, or null when the row is a plain line. */
-export function statementArgument(segments: Segment[]): BlockArgument | null {
-  for (const segment of segments) {
-    if (segment.kind === "arg" && segment.arg.type === "input_statement") return segment.arg;
-  }
-  return null;
+  return lines;
 }

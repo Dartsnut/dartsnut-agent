@@ -1,8 +1,10 @@
 import type { ReactNode } from "react";
 
-import { labelLines, type Segment, statementArgument } from "./blockLabel";
+import { blockLayout, type BlockLine, type Segment } from "./blockLabel";
+import { blockOutline, MOUTH_INDENT, NOTCH_X, type BlockEdge } from "./blockShape";
 import { fieldText, inputValue, proccodeOf, stackFrom, substack, type ScratchBlock, type ScratchTarget } from "./project";
-import { type BlockArgument, type CategoryColour, blockDefinition, categoryColour, isNoop } from "./vocabulary";
+import type { BlockArgument, CategoryColour } from "./vocabulary";
+import { blockDefinition, categoryColour, isNoop } from "./vocabulary";
 import "./scratchEditor.css";
 
 /** The colour a category is drawn in, and the name its group carries in the palette. */
@@ -18,6 +20,7 @@ const CATEGORY_NAMES: Record<string, string> = {
   data: "Variables",
   procedures: "My Blocks",
   argument: "My Blocks",
+  more: "More",
 };
 
 /** Palette group order: the order a Scratch user looks for a block in. */
@@ -51,6 +54,10 @@ export function BlockStack({ target, headId }: { target: ScratchTarget; headId: 
  * so its fields and inputs render empty, which is the honest picture of a block
  * that has not been filled in. An opcode the vocabulary has never heard of is
  * still drawn, marked, so a ported script keeps its shape.
+ *
+ * A block is drawn as one bar per line. A block with a mouth is not one filled
+ * shape with blocks inside it — it is a C: the bars above and below the mouth,
+ * joined by a spine down the left, with the workspace showing between them.
  */
 function BlockSurface({
   opcode,
@@ -68,34 +75,73 @@ function BlockSurface({
   const noop = isNoop(opcode);
   const colour = categoryColour(definition?.category ?? "more");
   const shape = definition?.shape ?? "stack";
-  const rows: Segment[][] = definition && !custom ? labelLines(definition) : [[{ kind: "text", text: custom || opcode }]];
-  const className = ["sb-block", `sb-block--${shape}`, inline ? "sb-block--inline" : "", noop ? "sb-block--noop" : ""]
+  const lines: BlockLine[] =
+    definition && !custom ? blockLayout(definition) : [{ kind: "row", segments: [{ kind: "text", text: custom || opcode }] }];
+  const cBlock = lines.some((line) => line.kind === "mouth");
+  const joined = cBlock || shape === "stack" || shape === "hat" || shape === "cap";
+  const headEdge: BlockEdge = shape === "hat" ? { kind: "hat" } : { kind: "notch", x: NOTCH_X };
+  const mouthTab = MOUTH_INDENT + NOTCH_X;
+  const className = [
+    "sb-block",
+    `sb-block--${shape}`,
+    cBlock ? "sb-block--c" : "",
+    inline ? "sb-block--inline" : "",
+    noop ? "sb-block--noop" : "",
+  ]
     .filter(Boolean)
     .join(" ");
 
+  let firstRow = true;
   return (
     <div className={className} style={colourStyle(colour)} title={noop ? NOOP_REASON : undefined} data-opcode={opcode}>
-      {rows.map((row, index) => {
-        const mouth = statementArgument(row);
-        if (mouth) {
-          const childId = target && block ? substack(target, block, mouth.name ?? "") : null;
+      {lines.map((line, index) => {
+        if (line.kind === "mouth") {
+          const childId = target && block ? substack(target, block, line.arg.name ?? "") : null;
           return (
             <div className="sb-mouth" key={index}>
               {target && childId ? <BlockStack target={target} headId={childId} /> : <div className="sb-mouth__empty" />}
             </div>
           );
         }
+        const head = firstRow;
+        firstRow = false;
+        // Reporters, booleans and menus have no notch and no tab: they are pills
+        // and hexagons, drawn by their class rather than by a polygon.
+        const outline = joined
+          ? {
+              top: head ? headEdge : ({ kind: "notch", x: cBlock ? mouthTab : NOTCH_X } as BlockEdge),
+              bottom: { kind: "flat" } as BlockEdge,
+              roundTop: head && shape !== "hat" ? undefined : 0,
+              roundBottom: cBlock ? 0 : undefined,
+            }
+          : null;
+        const tabX = cBlock ? mouthTab : shape === "stack" || shape === "hat" ? NOTCH_X : null;
         return (
-          <div className="sb-row" key={index}>
-            {row.map((segment, position) => (
+          <div className="sb-bar" key={index} data-tab={tabX === null ? undefined : ""} style={barStyle(outline, tabX)}>
+            {line.segments.map((segment, position) => (
               <SegmentView key={position} segment={segment} target={target} block={block} />
             ))}
-            {index === 0 && noop ? <span className="sb-noop">noop</span> : null}
+            {head && noop ? <span className="sb-noop">noop</span> : null}
           </div>
         );
       })}
+      {cBlock ? (
+        <div
+          className="sb-bar sb-bar--foot"
+          data-tab=""
+          style={barStyle({ top: { kind: "notch", x: mouthTab }, bottom: { kind: "flat" }, roundTop: 0 }, NOTCH_X)}
+        />
+      ) : null}
     </div>
   );
+}
+
+/** A bar's skin: the silhouette it is clipped to, and where its tab hangs. */
+function barStyle(outline: Parameters<typeof blockOutline>[0] | null, tabX: number | null): React.CSSProperties {
+  const style: Record<string, string> = {};
+  if (outline) style["--sb-outline"] = blockOutline(outline);
+  if (tabX !== null) style["--sb-tab-x"] = `${tabX}px`;
+  return style as React.CSSProperties;
 }
 
 function SegmentView({ segment, target, block }: { segment: Segment; target: ScratchTarget | null; block: ScratchBlock | null }) {

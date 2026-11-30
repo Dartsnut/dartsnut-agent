@@ -168,8 +168,10 @@ function runDefinition(type, definition) {
     failure = error.message;
   }
 
+  // Every message is kept, empty ones included: a block\u2019s rows are addressed by
+  // slot number, so dropping a blank line would shift every row\u2019s arguments.
   const messages = [];
-  for (let slot = 0; slot < 4; slot += 1) {
+  for (let slot = 0; slot < 10; slot += 1) {
     const message = raw[`message${slot}`];
     messages.push(typeof message === "string" ? message : null);
   }
@@ -179,7 +181,7 @@ function runDefinition(type, definition) {
   }
 
   const args = [];
-  for (let slot = 0; slot < 4; slot += 1) {
+  for (let slot = 0; slot < 10; slot += 1) {
     const slotArgs = raw[`args${slot}`];
     if (!Array.isArray(slotArgs)) continue;
     for (const arg of slotArgs) {
@@ -203,7 +205,7 @@ function runDefinition(type, definition) {
   return {
     type,
     category: COLOUR_BY_PREFIX[prefix] ? prefix : prefix,
-    label: [messages[0], messages[1]].filter(Boolean).join("\n"),
+    label: messages.join("\n").replace(/\n+$/, ""),
     shape,
     args,
     ...(failure ? { error: failure } : {}),

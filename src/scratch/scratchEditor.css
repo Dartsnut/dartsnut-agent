@@ -111,46 +111,41 @@
   position: absolute;
 }
 
-/* ---- blocks ---- */
+/* ---- blocks ----
+
+   A block is a bar: a row of text and inputs over a skin. The skin is a
+   pseudo-element carrying the fill and a `clip-path` whose polygon cuts the
+   notch as a real hole, so the tab of the block above shows through it and two
+   blocks read as joined. The 1px darker edge is the skin's own drop shadow
+   rather than a box-shadow, because a box-shadow is drawn as a rectangle and
+   would close across the notch. */
 
 .sb-block {
   --sb-fill: #4c97ff;
   --sb-edge: #3373cc;
+  --sb-radius: 3px;
+  --sb-outline: none;
   position: relative;
+  z-index: 0;
   display: block;
   width: fit-content;
   max-width: 420px;
-  background: var(--sb-fill);
   color: #fff;
-  border-radius: 5px;
-  box-shadow: inset 0 0 0 1px var(--sb-edge);
   font: 500 12px/1.45 "Helvetica Neue", Arial, system-ui, sans-serif;
 }
-.sb-block--hat {
-  border-top-left-radius: 18px;
-  border-top-right-radius: 18px;
-}
-.sb-block--cap {
-  border-bottom-left-radius: 5px;
-}
-.sb-block--reporter,
-.sb-block--boolean,
-.sb-block--menu {
-  display: inline-flex;
-  align-items: center;
-  vertical-align: middle;
-  max-width: 320px;
-}
+
 .sb-block--reporter,
 .sb-block--menu {
-  border-radius: 999px;
+  --sb-radius: 999px;
 }
 .sb-block--boolean {
-  border-radius: 0;
-  clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 10px 100%, 0 50%);
+  --sb-radius: 0;
+  --sb-outline: polygon(10px 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 10px 100%, 0 50%);
 }
 
-.sb-row {
+.sb-bar {
+  position: relative;
+  z-index: 0;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -158,23 +153,99 @@
   padding: 3px 10px;
   min-height: 22px;
 }
+.sb-bar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--sb-fill);
+  border-radius: var(--sb-radius);
+  clip-path: var(--sb-outline);
+  filter: drop-shadow(1px 0 0 var(--sb-edge)) drop-shadow(-1px 0 0 var(--sb-edge)) drop-shadow(0 1px 0 var(--sb-edge))
+    drop-shadow(0 -1px 0 var(--sb-edge));
+}
+
+/* The tab: a bump of the bar's own fill, hanging into the notch of the block
+   below, which is cut out of that block's skin so the two read as joined. It
+   overlaps the bar's last pixel so the edge along the bar's bottom does not run
+   across its mouth; the block below outlines it, as it does in scratch-blocks.
+   It is an element of the bar rather than part of the clipped skin because paint
+   outside an element's own box does not survive every engine. */
+.sb-bar::after {
+  content: "";
+  display: none;
+  position: absolute;
+  left: var(--sb-tab-x, 12px);
+  top: calc(100% - 1px);
+  width: 20px;
+  height: 5px;
+  background: var(--sb-fill);
+  clip-path: polygon(0 0, 20px 0, 15px 5px, 5px 5px);
+}
+.sb-bar[data-tab]::after {
+  display: block;
+}
+
+.sb-block--reporter .sb-bar,
+.sb-block--menu .sb-bar {
+  padding: 2px 10px;
+}
+.sb-block--inline .sb-bar {
+  padding: 1px 8px;
+}
+
 .sb-text {
   white-space: pre;
 }
-.sb-stack > .sb-block + .sb-block {
-  margin-top: 0;
+.sb-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
 }
 
-/* A C-block's mouth: the parent's colour is the gutter on the left. */
+/* ---- C-blocks ----
+
+   A C-block is not one filled shape: the workspace shows between the bar above
+   the mouth and the bar below it, joined by a spine down the left. Each bar
+   carries its own tab or notch at the mouth's indent, which is where the block
+   inside the mouth plugs in. */
+
+.sb-block--c {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
 .sb-mouth {
-  padding: 0 0 6px 14px;
+  /* A stacking context so the spine can sit above the edges of the bars it joins
+     while staying under the blocks it holds. */
+  position: relative;
+  z-index: 0;
+  min-height: 14px;
+  padding-left: 16px;
+}
+.sb-mouth::before {
+  /* The spine: the left edge of the C, one pixel into the bar above and below
+     so their own edges do not draw a seam across it. */
+  content: "";
+  position: absolute;
+  left: 0;
+  top: -1px;
+  bottom: -1px;
+  width: 16px;
+  z-index: -1;
+  background: var(--sb-fill);
+  border-right: 1px solid var(--sb-edge);
 }
 .sb-mouth__empty {
   min-height: 14px;
-  min-width: 60px;
+  min-width: 80px;
 }
-.sb-mouth > .sb-stack {
-  padding-right: 6px;
+.sb-bar--foot {
+  /* Below the mouth, so the spine covers its top edge instead of drawing a seam. */
+  z-index: -1;
+  min-height: 8px;
+  padding: 0;
 }
 
 /* ---- values ---- */
@@ -223,7 +294,7 @@
   position: absolute;
   inset: 0;
   border: 1px dashed rgba(255, 255, 255, 0.85);
-  border-radius: inherit;
+  border-radius: 5px;
   pointer-events: none;
 }
 .sb-noop {
@@ -240,7 +311,7 @@
   pointer-events: none;
   white-space: nowrap;
 }
-.sb-block--noop > .sb-row {
+.sb-block--noop .sb-bar {
   padding-right: 6px;
 }
 
