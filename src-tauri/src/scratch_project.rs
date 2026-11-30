@@ -98,6 +98,34 @@ pub fn read_scratch_project(app: tauri::AppHandle) -> Value {
     })
 }
 
+/// Read the workspace's `.sb3` as its parsed manifest, for the block editor.
+///
+/// The editor draws from `targets`, so it takes the JSON rather than the
+/// archive: the other members are assets it names and never loads, and the
+/// renderer has no zip reader.
+#[tauri::command]
+pub fn read_scratch_json(app: tauri::AppHandle) -> Value {
+    let Some(root) = workspace_root(&app) else {
+        return json!({"ok": false, "reason": "no_workspace", "message": "no workspace is selected"});
+    };
+    let (relative, absolute) = match resolve_project(&root) {
+        Ok(found) => found,
+        Err((reason, message)) => return json!({"ok": false, "reason": reason, "message": message}),
+    };
+    match crate::scratch::project_json(&absolute) {
+        Some(project) => json!({
+            "ok": true,
+            "identity": {"fileName": relative},
+            "project": project
+        }),
+        None => json!({
+            "ok": false,
+            "reason": crate::scratch::UNPARSEABLE,
+            "message": crate::scratch::refusal_message(crate::scratch::UNPARSEABLE)
+        }),
+    }
+}
+
 /// Write editor bytes back to the workspace's `.sb3`, atomically.
 ///
 /// The write lands in a temporary file inside the same directory and is renamed

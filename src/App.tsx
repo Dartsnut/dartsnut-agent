@@ -109,6 +109,7 @@ import {
 } from "./DeployAuthGate";
 import { DeployPanel } from "./DeployPanel";
 import { EmulatorPanel } from "./EmulatorPanel";
+import { ScratchEditor } from "./scratch/ScratchEditor";
 import { resolveWorkspaceSurface } from "./workspaceSurface";
 import { MyGamesPanel } from "./MyGamesPanel";
 import {
@@ -3446,7 +3447,12 @@ export function App() {
         </section>
       ) : showScratchEmulator ? (
         <section className="scratch-workspace-main col-span-full min-h-0 h-full overflow-hidden bg-[var(--color-emulator-bg)]">
-          <div className="flex min-h-0 h-full flex-col">{emulatorPane}</div>
+          <div className="sb-workspace">
+            <div className="sb-workspace__editor">
+              <ScratchEditor readProject={api.readScratchJson} />
+            </div>
+            <div className="sb-workspace__stage">{emulatorPane}</div>
+          </div>
         </section>
       ) : screen === "main" ? (
         <section

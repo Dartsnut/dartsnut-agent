@@ -184,6 +184,24 @@ fn archive_problem_for(read: impl FnOnce() -> std::io::Result<Vec<u8>>) -> Optio
 /// side those are one fault, and the copy names both. Separating them would add
 /// a reason code nobody can act on differently.
 fn project_json_targets(reader: impl Read + std::io::Seek) -> Result<(), ()> {
+    let manifest = read_project_json(reader)?;
+    match manifest.get("targets").and_then(Value::as_array) {
+        Some(targets) if !targets.is_empty() => Ok(()),
+        _ => Err(()),
+    }
+}
+
+/// The workspace's `.sb3` manifest as JSON, for the block editor.
+///
+/// The renderer draws from `targets`, so it takes the manifest itself: the
+/// archive's other members are assets it only ever names, and it has no zip
+/// reader of its own.
+pub fn project_json(path: &Path) -> Option<Value> {
+    let bytes = fs::read(path).ok()?;
+    read_project_json(std::io::Cursor::new(bytes)).ok()
+}
+
+fn read_project_json(reader: impl Read + std::io::Seek) -> Result<Value, ()> {
     let mut archive = zip::ZipArchive::new(reader).map_err(|_| ())?;
     let mut manifest = None;
     for index in 0..archive.len() {
@@ -198,11 +216,7 @@ fn project_json_targets(reader: impl Read + std::io::Seek) -> Result<(), ()> {
     let mut file = archive.by_index(manifest).map_err(|_| ())?;
     let mut body = String::new();
     file.read_to_string(&mut body).map_err(|_| ())?;
-    let manifest: Value = serde_json::from_str(&body).map_err(|_| ())?;
-    match manifest.get("targets").and_then(Value::as_array) {
-        Some(targets) if !targets.is_empty() => Ok(()),
-        _ => Err(()),
-    }
+    serde_json::from_str(&body).map_err(|_| ())
 }
 
 /// The app id a `.sb3` file names its project.
@@ -468,5 +482,24 @@ mod tests {
         write_sb3(&root.join("game.sb3"), USABLE);
         assert_eq!(workspace_candidates(&root), vec![root.join("game.sb3")]);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_manifest_reaches_the_editor_with_its_targets() {
+        // The editor draws `targets` and never opens the archive: the other
+        // members of a .sb3 are assets it names and does not load.
+        let root = temp_root("manifest");
+        let path = root.join("game.sb3");
+        write_sb3(
+            &path,
+            r#"{"targets":[{"isStage":true,"name":"Stage","blocks":{"a":{"opcode":"event_whenflagclicked"}}}]}"#,
+        );
+        let manifest = project_json(&path).expect("the manifest parses");
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(
+            manifest["targets"][0]["blocks"]["a"]["opcode"],
+            "event_whenflagclicked"
+        );
     }
 }

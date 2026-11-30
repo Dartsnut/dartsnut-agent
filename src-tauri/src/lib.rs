@@ -174,6 +174,7 @@ pub fn run() {
             desktop_commands::open_workspace_folder,
             commands::scratch_flush_ack,
             scratch_project::read_scratch_project,
+            scratch_project::read_scratch_json,
             scratch_project::save_scratch_project,
             desktop_commands::copy_startup_diagnostics,
             desktop_commands::reset_renderer_state,

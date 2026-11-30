@@ -1,0 +1,286 @@
+/* The Scratch editor surface: block shapes are CSS, not canvas, so text stays selectable and
+   the noop mark is a real element rather than a pixel filter. Colours come from the generated
+   palette; nothing here hard-codes a category colour. */
+
+.sb-editor {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--color-editor-bg, #0f172a);
+  color: var(--color-editor-fg, #e2e8f0);
+  font: 500 12px/1.5 "Helvetica Neue", Arial, system-ui, sans-serif;
+}
+
+.sb-editor__bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--edge, #1e293b);
+  font-size: 12px;
+}
+.sb-editor__file {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-editor__note {
+  margin-left: auto;
+  color: var(--muted, #94a3b8);
+  font-size: 11px;
+}
+
+.sb-editor__body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+}
+
+.sb-sprites {
+  width: 116px;
+  flex: none;
+  overflow-y: auto;
+  border-right: 1px solid var(--edge, #1e293b);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sb-sprite {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-sprite:hover {
+  background: var(--surface, #1e293b);
+}
+.sb-sprite--active {
+  background: var(--surface, #1e293b);
+  border-color: var(--accent, #4c97ff);
+}
+
+.sb-palette {
+  width: 224px;
+  flex: none;
+  overflow-y: auto;
+  border-right: 1px solid var(--edge, #1e293b);
+  padding: 8px 10px 24px;
+}
+.sb-group {
+  margin-bottom: 14px;
+}
+.sb-group__title {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted, #94a3b8);
+  margin-bottom: 6px;
+}
+.sb-group__blocks {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+
+.sb-canvas-wrap {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  background-image: radial-gradient(var(--edge, #1e293b) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+.sb-canvas {
+  position: relative;
+  min-width: 100%;
+  min-height: 100%;
+}
+.sb-script {
+  position: absolute;
+}
+
+/* ---- blocks ---- */
+
+.sb-block {
+  --sb-fill: #4c97ff;
+  --sb-edge: #3373cc;
+  position: relative;
+  display: block;
+  width: fit-content;
+  max-width: 420px;
+  background: var(--sb-fill);
+  color: #fff;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px var(--sb-edge);
+  font: 500 12px/1.45 "Helvetica Neue", Arial, system-ui, sans-serif;
+}
+.sb-block--hat {
+  border-top-left-radius: 18px;
+  border-top-right-radius: 18px;
+}
+.sb-block--cap {
+  border-bottom-left-radius: 5px;
+}
+.sb-block--reporter,
+.sb-block--boolean,
+.sb-block--menu {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  max-width: 320px;
+}
+.sb-block--reporter,
+.sb-block--menu {
+  border-radius: 999px;
+}
+.sb-block--boolean {
+  border-radius: 0;
+  clip-path: polygon(10px 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 10px 100%, 0 50%);
+}
+
+.sb-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  min-height: 22px;
+}
+.sb-text {
+  white-space: pre;
+}
+.sb-stack > .sb-block + .sb-block {
+  margin-top: 0;
+}
+
+/* A C-block's mouth: the parent's colour is the gutter on the left. */
+.sb-mouth {
+  padding: 0 0 6px 14px;
+}
+.sb-mouth__empty {
+  min-height: 14px;
+  min-width: 60px;
+}
+.sb-mouth > .sb-stack {
+  padding-right: 6px;
+}
+
+/* ---- values ---- */
+
+.sb-field {
+  display: inline-flex;
+  align-items: center;
+  background: #fff;
+  color: #575e75;
+  border-radius: 999px;
+  padding: 0 8px;
+  min-height: 18px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.sb-field--menu::after {
+  content: "";
+  margin-left: 5px;
+  border-left: 3px solid transparent;
+  border-right: 3px solid transparent;
+  border-top: 4px solid #575e75;
+}
+.sb-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 18px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.28);
+  color: #fff;
+  font-size: 11px;
+}
+.sb-slot--empty {
+  min-width: 32px;
+}
+
+/* ---- the noop mark (ADR-0006) ---- */
+
+.sb-block--noop {
+  filter: saturate(0.35) brightness(0.8);
+}
+.sb-block--noop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px dashed rgba(255, 255, 255, 0.85);
+  border-radius: inherit;
+  pointer-events: none;
+}
+.sb-noop {
+  margin-left: auto;
+  align-self: center;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #0f172a;
+  color: #fbbf24;
+  border: 1px solid #fbbf24;
+  font: 700 8px/1 system-ui, sans-serif;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.sb-block--noop > .sb-row {
+  padding-right: 6px;
+}
+
+.sb-unknown {
+  font-family: ui-monospace, monospace;
+}
+
+/* ---- the emulator beside the editor ---- */
+
+.sb-workspace {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+}
+.sb-workspace__editor {
+  flex: 1;
+  min-width: 0;
+}
+.sb-workspace__stage {
+  width: 400px;
+  flex: none;
+  min-height: 0;
+  border-left: 1px solid var(--edge, #1e293b);
+  overflow: hidden;
+}
+
+.sb-editor--message {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--muted, #94a3b8);
+  font-size: 13px;
+  padding: 24px;
+  text-align: center;
+}
+.sb-canvas__empty {
+  position: absolute;
+  top: 24px;
+  left: 24px;
+  color: var(--muted, #94a3b8);
+  font-size: 12px;
+}

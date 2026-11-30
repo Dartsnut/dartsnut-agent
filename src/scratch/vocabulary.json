@@ -7,7 +7,17 @@
   "scratch-vm": {
    "tag": "v4.2.0",
    "extensions": {
-    "pen": "ebc0719b68db9345367046a624d094e14f24277b475f787324dca1f65872e7c8"
+    "boost": "91e017d80c78dd9bccc19efc5f8cf9ad28331958e78da756331985ce4d29f2c2",
+    "ev3": "b3905e0dd113cac99f234ec779806e5da3cb8054f33c2c3b046ac3341abd2898",
+    "gdxfor": "bb625f061ebe85b561cf180d826d5ce73d088d487d28e159fedc0db163abd9e2",
+    "makeymakey": "60581f99ca20023417aa44dff237d386ba4ba51a9ba4f3df7f97e4f1003e3b8d",
+    "microbit": "4218e2c2380f215debfd2936fa3de1898037c32608b2d69afca06d756fb9daa9",
+    "music": "961bfe22ac42f19b4788a48d801ea72171d70ce0a683114242040c55a4d2111a",
+    "pen": "ebc0719b68db9345367046a624d094e14f24277b475f787324dca1f65872e7c8",
+    "text2speech": "f3135b5293c3e03cb948b54d7d0dc6a0ccacfa7bbc374a708d91e8f429d09e0f",
+    "translate": "85538af23ee5564e6b9c6857bdf43d3c542314bc551b0b0e80a32a2b937f39b5",
+    "videoSensing": "ff8642d52d53d7579aaa37e6461f73146e4bb13afa6cf873ae075685b32a1d01",
+    "wedo2": "75f7c547cfb91dba474d0a1e944254cc6f39e18aa1a206a3753c0ddfc1a911c8"
    }
   },
   "engine": {
@@ -125,6 +135,222 @@
    ],
    "supported": true,
    "implemented": true
+  },
+  "boost_getMotorPosition": {
+   "category": "boost",
+   "label": "motor %1 position",
+   "shape": "reporter",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "MOTOR_REPORTER_ID",
+     "menu": "MOTOR_REPORTER_ID",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "boost_getTiltAngle": {
+   "category": "boost",
+   "label": "tilt angle %1",
+   "shape": "reporter",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "TILT_DIRECTION",
+     "menu": "TILT_DIRECTION",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "boost_motorOff": {
+   "category": "boost",
+   "label": "turn motor %1 off",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "MOTOR_ID",
+     "menu": "MOTOR_ID",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "boost_motorOn": {
+   "category": "boost",
+   "label": "turn motor %1 on",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "MOTOR_ID",
+     "menu": "MOTOR_ID",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "boost_motorOnFor": {
+   "category": "boost",
+   "label": "turn motor %1 for %2 seconds",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "MOTOR_ID",
+     "menu": "MOTOR_ID",
+     "default": ""
+    },
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "DURATION",
+     "default": "1"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "boost_motorOnForRotation": {
+   "category": "boost",
+   "label": "turn motor %1 for %2 rotations",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "MOTOR_ID",
+     "menu": "MOTOR_ID",
+     "default": ""
+    },
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "ROTATION",
+     "default": "1"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "boost_seeingColor": {
+   "category": "boost",
+   "label": "seeing %1 brick?",
+   "shape": "boolean",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "COLOR",
+     "menu": "COLOR",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "boost_setLightHue": {
+   "category": "boost",
+   "label": "set light color to %1",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "HUE",
+     "default": "50"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "boost_setMotorDirection": {
+   "category": "boost",
+   "label": "set motor %1 direction %2",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "MOTOR_ID",
+     "menu": "MOTOR_ID",
+     "default": ""
+    },
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "MOTOR_DIRECTION",
+     "menu": "MOTOR_DIRECTION",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "boost_setMotorPower": {
+   "category": "boost",
+   "label": "set motor %1 speed to %2 %",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "MOTOR_ID",
+     "menu": "MOTOR_ID",
+     "default": ""
+    },
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "POWER",
+     "default": "100"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "boost_whenColor": {
+   "category": "boost",
+   "label": "when %1 brick seen",
+   "shape": "hat",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "COLOR",
+     "menu": "COLOR",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "boost_whenTilted": {
+   "category": "boost",
+   "label": "when tilted %1",
+   "shape": "hat",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "TILT_DIRECTION_ANY",
+     "menu": "TILT_DIRECTION_ANY",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
   },
   "colour_picker": {
    "category": "colour",
@@ -787,6 +1013,187 @@
    "supported": true,
    "implemented": true
   },
+  "ev3_beep": {
+   "category": "ev3",
+   "label": "beep note %1 for %2 secs",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "NOTE",
+     "name": "NOTE",
+     "default": "60"
+    },
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "TIME",
+     "default": "0.5"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "ev3_buttonPressed": {
+   "category": "ev3",
+   "label": "button %1 pressed?",
+   "shape": "boolean",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "PORT",
+     "menu": "sensorPorts",
+     "default": "0"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "ev3_getBrightness": {
+   "category": "ev3",
+   "label": "brightness",
+   "shape": "reporter",
+   "args": [],
+   "supported": false,
+   "implemented": false
+  },
+  "ev3_getDistance": {
+   "category": "ev3",
+   "label": "distance",
+   "shape": "reporter",
+   "args": [],
+   "supported": false,
+   "implemented": false
+  },
+  "ev3_getMotorPosition": {
+   "category": "ev3",
+   "label": "motor %1 position",
+   "shape": "reporter",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "PORT",
+     "menu": "motorPorts",
+     "default": "0"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "ev3_motorSetPower": {
+   "category": "ev3",
+   "label": "motor %1 set power %2 %",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "PORT",
+     "menu": "motorPorts",
+     "default": "0"
+    },
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "POWER",
+     "default": "100"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "ev3_motorTurnClockwise": {
+   "category": "ev3",
+   "label": "motor %1 turn this way for %2 seconds",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "PORT",
+     "menu": "motorPorts",
+     "default": "0"
+    },
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "TIME",
+     "default": "1"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "ev3_motorTurnCounterClockwise": {
+   "category": "ev3",
+   "label": "motor %1 turn that way for %2 seconds",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "PORT",
+     "menu": "motorPorts",
+     "default": "0"
+    },
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "TIME",
+     "default": "1"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "ev3_whenBrightnessLessThan": {
+   "category": "ev3",
+   "label": "when brightness < %1",
+   "shape": "hat",
+   "args": [
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "DISTANCE",
+     "default": "50"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "ev3_whenButtonPressed": {
+   "category": "ev3",
+   "label": "when button %1 pressed",
+   "shape": "hat",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "PORT",
+     "menu": "sensorPorts",
+     "default": "0"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "ev3_whenDistanceLessThan": {
+   "category": "ev3",
+   "label": "when distance < %1",
+   "shape": "hat",
+   "args": [
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "DISTANCE",
+     "default": "5"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
   "event_broadcast": {
    "category": "event",
    "label": "broadcast %1",
@@ -1388,6 +1795,134 @@
    "supported": false,
    "implemented": false
   },
+  "gdxfor_getAcceleration": {
+   "category": "gdxfor",
+   "label": "acceleration %1",
+   "shape": "reporter",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "DIRECTION",
+     "menu": "axisOptions",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "gdxfor_getForce": {
+   "category": "gdxfor",
+   "label": "force",
+   "shape": "reporter",
+   "args": [],
+   "supported": false,
+   "implemented": false
+  },
+  "gdxfor_getSpinSpeed": {
+   "category": "gdxfor",
+   "label": "spin speed %1",
+   "shape": "reporter",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "DIRECTION",
+     "menu": "axisOptions",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "gdxfor_getTilt": {
+   "category": "gdxfor",
+   "label": "tilt angle %1",
+   "shape": "reporter",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "TILT",
+     "menu": "tiltOptions",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "gdxfor_isFreeFalling": {
+   "category": "gdxfor",
+   "label": "falling?",
+   "shape": "boolean",
+   "args": [],
+   "supported": false,
+   "implemented": false
+  },
+  "gdxfor_isTilted": {
+   "category": "gdxfor",
+   "label": "tilted %1?",
+   "shape": "boolean",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "TILT",
+     "menu": "tiltAnyOptions",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "gdxfor_whenForcePushedOrPulled": {
+   "category": "gdxfor",
+   "label": "when force sensor %1",
+   "shape": "hat",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "PUSH_PULL",
+     "menu": "pushPullOptions",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "gdxfor_whenGesture": {
+   "category": "gdxfor",
+   "label": "when %1",
+   "shape": "hat",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "GESTURE",
+     "menu": "gestureOptions",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "gdxfor_whenTilted": {
+   "category": "gdxfor",
+   "label": "when tilted %1",
+   "shape": "hat",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "TILT",
+     "menu": "tiltAnyOptions",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
   "looks_backdropnumbername": {
    "category": "looks",
    "label": "backdrop %1",
@@ -1851,6 +2386,38 @@
    "supported": true,
    "implemented": true
   },
+  "makeymakey_whenCodePressed": {
+   "category": "makeymakey",
+   "label": "when %1 pressed in order",
+   "shape": "hat",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "SEQUENCE",
+     "menu": "SEQUENCE",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "makeymakey_whenMakeyKeyPressed": {
+   "category": "makeymakey",
+   "label": "when %1 key pressed",
+   "shape": "hat",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "KEY",
+     "menu": "KEY",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
   "math_angle": {
    "category": "math",
    "label": "%1",
@@ -1916,6 +2483,156 @@
      "slot": 0,
      "type": "field_number",
      "name": "NUM"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "microbit_displayClear": {
+   "category": "microbit",
+   "label": "clear display",
+   "shape": "stack",
+   "args": [],
+   "supported": false,
+   "implemented": false
+  },
+  "microbit_displaySymbol": {
+   "category": "microbit",
+   "label": "display %1",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "MATRIX",
+     "name": "MATRIX",
+     "default": "0101010101100010101000100"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "microbit_displayText": {
+   "category": "microbit",
+   "label": "display text %1",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "STRING",
+     "name": "TEXT",
+     "default": "Hello!"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "microbit_getTiltAngle": {
+   "category": "microbit",
+   "label": "tilt angle %1",
+   "shape": "reporter",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "DIRECTION",
+     "menu": "tiltDirection",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "microbit_isButtonPressed": {
+   "category": "microbit",
+   "label": "%1 button pressed?",
+   "shape": "boolean",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "BTN",
+     "menu": "buttons",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "microbit_isTilted": {
+   "category": "microbit",
+   "label": "tilted %1?",
+   "shape": "boolean",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "DIRECTION",
+     "menu": "tiltDirectionAny",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "microbit_whenButtonPressed": {
+   "category": "microbit",
+   "label": "when %1 button pressed",
+   "shape": "hat",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "BTN",
+     "menu": "buttons",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "microbit_whenGesture": {
+   "category": "microbit",
+   "label": "when %1",
+   "shape": "hat",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "GESTURE",
+     "menu": "gestures",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "microbit_whenPinConnected": {
+   "category": "microbit",
+   "label": "when pin %1 connected",
+   "shape": "hat",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "PIN",
+     "menu": "touchPins",
+     "default": "0"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "microbit_whenTilted": {
+   "category": "microbit",
+   "label": "when tilted %1",
+   "shape": "hat",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "DIRECTION",
+     "menu": "tiltDirectionAny",
+     "default": ""
     }
    ],
    "supported": false,
@@ -2347,6 +3064,155 @@
    "supported": false,
    "implemented": false
   },
+  "music_changeTempo": {
+   "category": "music",
+   "label": "change tempo by %1",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "TEMPO",
+     "default": "20"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "music_getTempo": {
+   "category": "music",
+   "label": "tempo",
+   "shape": "reporter",
+   "args": [],
+   "supported": false,
+   "implemented": false
+  },
+  "music_midiPlayDrumForBeats": {
+   "category": "music",
+   "label": "play drum %1 for %2 beats",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "DRUM",
+     "menu": "DRUM",
+     "default": "1"
+    },
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "BEATS",
+     "default": "0.25"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "music_midiSetInstrument": {
+   "category": "music",
+   "label": "set instrument to %1",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "INSTRUMENT",
+     "default": "1"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "music_playDrumForBeats": {
+   "category": "music",
+   "label": "play drum %1 for %2 beats",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "DRUM",
+     "menu": "DRUM",
+     "default": "1"
+    },
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "BEATS",
+     "default": "0.25"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "music_playNoteForBeats": {
+   "category": "music",
+   "label": "play note %1 for %2 beats",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "NOTE",
+     "name": "NOTE",
+     "default": "60"
+    },
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "BEATS",
+     "default": "0.25"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "music_restForBeats": {
+   "category": "music",
+   "label": "rest for %1 beats",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "BEATS",
+     "default": "0.25"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "music_setInstrument": {
+   "category": "music",
+   "label": "set instrument to %1",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "INSTRUMENT",
+     "menu": "INSTRUMENT",
+     "default": "1"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "music_setTempo": {
+   "category": "music",
+   "label": "set tempo to %1",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "TEMPO",
+     "default": "60"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
   "note": {
    "category": "note",
    "label": "%1",
@@ -2753,33 +3619,68 @@
   },
   "pen_changePenColorParamBy": {
    "category": "pen",
-   "label": "change pen [COLOR_PARAM] by [VALUE]",
+   "label": "change pen %1 by %2",
    "shape": "stack",
-   "args": [],
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "COLOR_PARAM",
+     "menu": "colorParam",
+     "default": ""
+    },
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "VALUE",
+     "default": "10"
+    }
+   ],
    "supported": true,
    "implemented": true
   },
   "pen_changePenHueBy": {
    "category": "pen",
-   "label": "change pen color by [HUE]",
+   "label": "change pen color by %1",
    "shape": "stack",
-   "args": [],
+   "args": [
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "HUE",
+     "default": "1"
+    }
+   ],
    "supported": true,
    "implemented": true
   },
   "pen_changePenShadeBy": {
    "category": "pen",
-   "label": "change pen shade by [SHADE]",
+   "label": "change pen shade by %1",
    "shape": "stack",
-   "args": [],
+   "args": [
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "SHADE",
+     "default": "1"
+    }
+   ],
    "supported": true,
    "implemented": true
   },
   "pen_changePenSizeBy": {
    "category": "pen",
-   "label": "change pen size by [SIZE]",
+   "label": "change pen size by %1",
    "shape": "stack",
-   "args": [],
+   "args": [
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "SIZE",
+     "default": "1"
+    }
+   ],
    "supported": true,
    "implemented": true
   },
@@ -2817,41 +3718,82 @@
   },
   "pen_setPenColorParamTo": {
    "category": "pen",
-   "label": "set pen [COLOR_PARAM] to [VALUE]",
+   "label": "set pen %1 to %2",
    "shape": "stack",
-   "args": [],
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "COLOR_PARAM",
+     "menu": "colorParam",
+     "default": ""
+    },
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "VALUE",
+     "default": "50"
+    }
+   ],
    "supported": true,
    "implemented": true
   },
   "pen_setPenColorToColor": {
    "category": "pen",
-   "label": "set pen color to [COLOR]",
+   "label": "set pen color to %1",
    "shape": "stack",
-   "args": [],
+   "args": [
+    {
+     "slot": 0,
+     "type": "COLOR",
+     "name": "COLOR"
+    }
+   ],
    "supported": true,
    "implemented": true
   },
   "pen_setPenHueToNumber": {
    "category": "pen",
-   "label": "set pen color to [HUE]",
+   "label": "set pen color to %1",
    "shape": "stack",
-   "args": [],
+   "args": [
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "HUE",
+     "default": "1"
+    }
+   ],
    "supported": true,
    "implemented": true
   },
   "pen_setPenShadeToNumber": {
    "category": "pen",
-   "label": "set pen shade to [SHADE]",
+   "label": "set pen shade to %1",
    "shape": "stack",
-   "args": [],
+   "args": [
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "SHADE",
+     "default": "1"
+    }
+   ],
    "supported": true,
    "implemented": true
   },
   "pen_setPenSizeTo": {
    "category": "pen",
-   "label": "set pen size to [SIZE]",
+   "label": "set pen size to %1",
    "shape": "stack",
-   "args": [],
+   "args": [
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "SIZE",
+     "default": "1"
+    }
+   ],
    "supported": true,
    "implemented": true
   },
@@ -3678,6 +4620,365 @@
      "slot": 0,
      "type": "field_input",
      "name": "TEXT"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "text2speech_setLanguage": {
+   "category": "text2speech",
+   "label": "set language to %1",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "LANGUAGE",
+     "menu": "languages",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "text2speech_setVoice": {
+   "category": "text2speech",
+   "label": "set voice to %1",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "VOICE",
+     "menu": "voices",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "text2speech_speakAndWait": {
+   "category": "text2speech",
+   "label": "speak %1",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "STRING",
+     "name": "WORDS",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "translate_getTranslate": {
+   "category": "translate",
+   "label": "translate %1 to %2",
+   "shape": "reporter",
+   "args": [
+    {
+     "slot": 0,
+     "type": "STRING",
+     "name": "WORDS",
+     "default": "hello"
+    },
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "LANGUAGE",
+     "menu": "languages",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "translate_getViewerLanguage": {
+   "category": "translate",
+   "label": "language",
+   "shape": "reporter",
+   "args": [],
+   "supported": false,
+   "implemented": false
+  },
+  "videoSensing_setVideoTransparency": {
+   "category": "videoSensing",
+   "label": "set video transparency to %1",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "TRANSPARENCY",
+     "default": "50"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "videoSensing_videoOn": {
+   "category": "videoSensing",
+   "label": "video %1 on %2",
+   "shape": "reporter",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "ATTRIBUTE",
+     "menu": "ATTRIBUTE",
+     "default": ""
+    },
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "SUBJECT",
+     "menu": "SUBJECT",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "videoSensing_videoToggle": {
+   "category": "videoSensing",
+   "label": "turn video %1",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "VIDEO_STATE",
+     "menu": "VIDEO_STATE",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "videoSensing_whenMotionGreaterThan": {
+   "category": "videoSensing",
+   "label": "when video motion > %1",
+   "shape": "hat",
+   "args": [
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "REFERENCE",
+     "default": "10"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "wedo2_getDistance": {
+   "category": "wedo2",
+   "label": "distance",
+   "shape": "reporter",
+   "args": [],
+   "supported": false,
+   "implemented": false
+  },
+  "wedo2_getTiltAngle": {
+   "category": "wedo2",
+   "label": "tilt angle %1",
+   "shape": "reporter",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "TILT_DIRECTION",
+     "menu": "TILT_DIRECTION",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "wedo2_isTilted": {
+   "category": "wedo2",
+   "label": "tilted %1?",
+   "shape": "boolean",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "TILT_DIRECTION_ANY",
+     "menu": "TILT_DIRECTION_ANY",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "wedo2_motorOff": {
+   "category": "wedo2",
+   "label": "turn %1 off",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "MOTOR_ID",
+     "menu": "MOTOR_ID",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "wedo2_motorOn": {
+   "category": "wedo2",
+   "label": "turn %1 on",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "MOTOR_ID",
+     "menu": "MOTOR_ID",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "wedo2_motorOnFor": {
+   "category": "wedo2",
+   "label": "turn %1 on for %2 seconds",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "MOTOR_ID",
+     "menu": "MOTOR_ID",
+     "default": ""
+    },
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "DURATION",
+     "default": "1"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "wedo2_playNoteFor": {
+   "category": "wedo2",
+   "label": "play note %1 for %2 seconds",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "NOTE",
+     "default": "60"
+    },
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "DURATION",
+     "default": "0.5"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "wedo2_setLightHue": {
+   "category": "wedo2",
+   "label": "set light color to %1",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "HUE",
+     "default": "50"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "wedo2_setMotorDirection": {
+   "category": "wedo2",
+   "label": "set %1 direction to %2",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "MOTOR_ID",
+     "menu": "MOTOR_ID",
+     "default": ""
+    },
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "MOTOR_DIRECTION",
+     "menu": "MOTOR_DIRECTION",
+     "default": ""
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "wedo2_startMotorPower": {
+   "category": "wedo2",
+   "label": "set %1 power to %2",
+   "shape": "stack",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "MOTOR_ID",
+     "menu": "MOTOR_ID",
+     "default": ""
+    },
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "POWER",
+     "default": "100"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "wedo2_whenDistance": {
+   "category": "wedo2",
+   "label": "when distance %1 %2",
+   "shape": "hat",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "OP",
+     "menu": "OP",
+     "default": "<"
+    },
+    {
+     "slot": 0,
+     "type": "NUMBER",
+     "name": "REFERENCE",
+     "default": "50"
+    }
+   ],
+   "supported": false,
+   "implemented": false
+  },
+  "wedo2_whenTilted": {
+   "category": "wedo2",
+   "label": "when tilted %1",
+   "shape": "hat",
+   "args": [
+    {
+     "slot": 0,
+     "type": "input_value",
+     "name": "TILT_DIRECTION_ANY",
+     "menu": "TILT_DIRECTION_ANY",
+     "default": ""
     }
    ],
    "supported": false,

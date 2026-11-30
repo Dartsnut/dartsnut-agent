@@ -14,6 +14,13 @@ describe("the generated block vocabulary", () => {
     expect(isNoop("some_extension_nobody_shipped")).toBe(true);
   });
 
+  it("gives a block from an extension the device does not carry a label and slots to draw", () => {
+    const drum = blockDefinition("music_playDrumForBeats");
+    expect(drum?.label).toBe("play drum %1 for %2 beats");
+    expect(drum?.args.map((arg) => arg.name)).toEqual(["DRUM", "BEATS"]);
+    expect(isNoop("music_playDrumForBeats")).toBe(true);
+  });
+
   it("carries the shapes the renderer draws a silhouette from", () => {
     expect(blockDefinition("event_whenflagclicked")?.shape).toBe("hat");
     expect(blockDefinition("operator_and")?.shape).toBe("boolean");

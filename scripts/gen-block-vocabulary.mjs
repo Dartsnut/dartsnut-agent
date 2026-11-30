@@ -45,7 +45,19 @@ const BLOCK_FILES = [
 ];
 
 /** The pen extension is the one whose blocks live in scratch-vm, not scratch-blocks. */
-const EXTENSIONS = [{ id: "pen", path: "src/extensions/scratch3_pen/index.js" }];
+const EXTENSIONS = [
+  { id: "boost", path: "src/extensions/scratch3_boost/index.js" },
+  { id: "ev3", path: "src/extensions/scratch3_ev3/index.js" },
+  { id: "gdxfor", path: "src/extensions/scratch3_gdx_for/index.js" },
+  { id: "makeymakey", path: "src/extensions/scratch3_makeymakey/index.js" },
+  { id: "microbit", path: "src/extensions/scratch3_microbit/index.js" },
+  { id: "music", path: "src/extensions/scratch3_music/index.js" },
+  { id: "pen", path: "src/extensions/scratch3_pen/index.js" },
+  { id: "text2speech", path: "src/extensions/scratch3_text2speech/index.js" },
+  { id: "translate", path: "src/extensions/scratch3_translate/index.js" },
+  { id: "videoSensing", path: "src/extensions/scratch3_video_sensing/index.js" },
+  { id: "wedo2", path: "src/extensions/scratch3_wedo2/index.js" },
+];
 
 /** A shape extension, or `output_boolean`, decides a block's silhouette. */
 const SHAPE_BY_EXTENSION = {
@@ -250,25 +262,34 @@ function extractExtensionBlocks(tag, extension) {
       get: (target, key) => (typeof key === "symbol" ? undefined : key in target ? target[key] : namespaceStub()),
     },
   );
-  const declared = new Function("scope", `with (scope) { return [${arrayText}]; }`)(scope);
+  // `this` is a stub too: a few extensions default a field from a class constant.
+  const declared = new Function("scope", `with (scope) { return [${arrayText}]; }`).call(namespaceStub(), scope);
 
   const blocks = {};
   for (const block of declared) {
     if (!block || typeof block.opcode !== "string") continue;
     const type = `${extension.id}_${block.opcode}`;
+    // Extensions write placeholders as [NAME] and their arguments as an object
+    // keyed by name; scratch-blocks writes %N and an ordered array. One form
+    // reaches the renderer, so an extension block slots like any other.
+    let placeholder = 0;
+    const label = String(block.text ?? "").replace(/\[[A-Z0-9_]+\]/g, () => `%${(placeholder += 1)}`);
+    const declaredArgs = Array.isArray(block.arguments)
+      ? block.arguments.map((arg) => [String(arg.name), arg])
+      : Object.entries(block.arguments ?? {});
     const shape =
       block.blockType === "HAT" ? "hat" : block.blockType === "BOOLEAN" ? "boolean" : block.blockType === "REPORTER" ? "reporter" : "stack";
     blocks[type] = {
       type,
       category: extension.id,
-      label: String(block.text ?? ""),
+      label,
       shape,
-      args: (Array.isArray(block.arguments) ? block.arguments : []).map((arg) => ({
+      args: declaredArgs.map(([name, arg]) => ({
         slot: 0,
         type: arg.menu ? "input_value" : String(arg.type),
-        name: String(arg.name),
+        name,
         ...(arg.menu ? { menu: arg.menu } : {}),
-        ...(arg.default !== undefined ? { default: String(arg.default) } : {}),
+        ...(arg.defaultValue !== undefined ? { default: String(arg.defaultValue) } : {}),
       })),
     };
   }
