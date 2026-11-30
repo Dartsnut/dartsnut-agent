@@ -3,12 +3,11 @@ import type { BootstrapState, ProjectKind } from "@dartsnut/desktop-contracts";
 /**
  * Which surface a workspace calls for, decided from the backend's project kind.
  *
- * A Scratch project has no chat: no composer, no persona, no agent. It shows the
- * running project instead — the emulator, at full body width. The vendored block
- * editor that used to live here is being deleted (#36); until the in-app editor
- * lands, opening a Scratch workspace means watching it run.
+ * A Scratch project has no chat: no composer, no persona, no agent. The block
+ * editor takes the chat rail's column and the emulator keeps its own pane, so
+ * the two sit side by side (ADR-0006, #37).
  */
-export type WorkspaceSurface = "scratch-emulator" | "chat" | "none";
+export type WorkspaceSurface = "scratch-editor" | "chat" | "none";
 
 type ProjectKindSource = Pick<BootstrapState, "projectKind">;
 
@@ -31,17 +30,7 @@ export function resolveWorkspaceSurface(
 ): WorkspaceSurface {
   const kind = workspaceProjectKind(bootstrap);
   if (kind === null) return "none";
-  return kind === "scratch" ? "scratch-emulator" : "chat";
-}
-
-/**
- * The Scratch surface owns the whole body, so the chat rail's column constraint
- * must not apply to it.
- */
-export function shouldUseFullBodyWidth(
-  bootstrap: ProjectKindSource | null | undefined,
-): boolean {
-  return isScratchWorkspace(bootstrap);
+  return kind === "scratch" ? "scratch-editor" : "chat";
 }
 
 /** No chat exists for a Scratch project, so no persona can be offered for one. */
@@ -53,15 +42,14 @@ export function shouldShowPersonaPicker(
 }
 
 /**
- * The side emulator pane is for Python projects, where the chat rail owns the
- * body. A Scratch project's body *is* the emulator, so mounting the aside as
- * well would render the same project twice.
+ * The emulator pane is shown for every workspace with a root, Scratch included:
+ * the editor took the chat rail's column, so the stage belongs to the pane, and
+ * mounting it anywhere else would render the project twice.
  */
 export function shouldShowEmulatorPane(
   bootstrap: Pick<BootstrapState, "projectKind" | "workspaceRoot"> | null | undefined,
   options: { runtimeSetupVisible: boolean },
 ): boolean {
   if (options.runtimeSetupVisible) return false;
-  if (!bootstrap?.workspaceRoot) return false;
-  return !isScratchWorkspace(bootstrap);
+  return Boolean(bootstrap?.workspaceRoot);
 }

@@ -110,7 +110,7 @@ import {
 import { DeployPanel } from "./DeployPanel";
 import { EmulatorPanel } from "./EmulatorPanel";
 import { ScratchEditor } from "./scratch/ScratchEditor";
-import { resolveWorkspaceSurface } from "./workspaceSurface";
+import { resolveWorkspaceSurface, shouldShowEmulatorPane } from "./workspaceSurface";
 import { MyGamesPanel } from "./MyGamesPanel";
 import {
   agentEventTimelineRole,
@@ -1187,12 +1187,12 @@ export function App() {
   // stricter gate and its toggle explains the block instead of hiding.
   const hasSelectedWorkspace = Boolean(bootstrap?.workspaceRoot);
   const showRuntimeSetup = pythonRuntimeProgress.running || Boolean(pythonRuntimeProgress.error);
-  // A Scratch project shows the block editor in place of the chat rail and the
-  // emulator: one VM, one render, and the editor stage is the surface the user
-  // trusts. Deploy keeps its own gate and is unaffected.
+  // A Scratch project swaps the chat rail for the block editor; the emulator
+  // keeps its own pane, so the editor and the stage are side by side rather
+  // than one replacing the other. Deploy keeps its gate and is unaffected.
   const workspaceSurface = resolveWorkspaceSurface(bootstrap);
-  const showScratchEmulator = screen === "main" && workspaceSurface === "scratch-emulator" && !showRuntimeSetup;
-  const showEmulatorPane = screen === "main" && hasSelectedWorkspace && !showRuntimeSetup;
+  const showScratchEditor = screen === "main" && workspaceSurface === "scratch-editor" && !showRuntimeSetup;
+  const showEmulatorPane = screen === "main" && shouldShowEmulatorPane(bootstrap, { runtimeSetupVisible: showRuntimeSetup });
   const showDeployDrawer = screen === "main" && validProject && !showRuntimeSetup;
   const showDeployToggle = screen === "main" && hasSelectedWorkspace && !showRuntimeSetup;
   const [widgetConfigs, setWidgetConfigs] = useState<Record<WidgetConfigScope, WidgetConfigSnapshot>>(EMPTY_WIDGET_CONFIGS);
@@ -3445,14 +3445,9 @@ export function App() {
             </div>
           </div>
         </section>
-      ) : showScratchEmulator ? (
-        <section className="scratch-workspace-main col-span-full min-h-0 h-full overflow-hidden bg-[var(--color-emulator-bg)]">
-          <div className="sb-workspace">
-            <div className="sb-workspace__editor">
-              <ScratchEditor readProject={api.readScratchJson} />
-            </div>
-            <div className="sb-workspace__stage">{emulatorPane}</div>
-          </div>
+      ) : showScratchEditor ? (
+        <section className="col-start-1 relative min-w-0 min-h-0 h-full overflow-hidden border-r border-edge bg-[var(--color-editor-bg)]">
+          <ScratchEditor readProject={api.readScratchJson} />
         </section>
       ) : screen === "main" ? (
         <section
