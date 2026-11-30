@@ -106,10 +106,12 @@
   opacity: 0.9;
 }
 
-/* The connection a drag is over. A filter, not an outline: a bar is clipped to
-   its own silhouette, so anything painted on its edges is clipped away with it. */
-.sb-drop--active {
-  filter: brightness(1.35);
+/* The gap a drop opens. The marker is a real block in the flow, so everything
+   beneath it moves by exactly its height, the way scratch-blocks' insertion
+   marker does. */
+.sb-marker {
+  opacity: 0.38;
+  pointer-events: none;
 }
 
 .sb-palette {

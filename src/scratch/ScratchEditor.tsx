@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { BlockStack, CATEGORY_ORDER, type BlockEditor, EditorContext, PaletteBlock, categoryName } from "./BlockView";
 import { applyDrop } from "./drop";
+import { MOUTH_INDENT } from "./blockShape";
+import { type Connection, nearestConnection } from "./snap";
 import { type NewBlock, type ScratchManifest, deleteBlock, serialize, setField, setInputValue } from "./edit";
 import { type ScratchJsonResult, type ScratchTarget, orderedTargets, readProject, scriptsOf } from "./project";
 import { blockDefinition, paletteOpcodes } from "./vocabulary";
@@ -12,6 +14,46 @@ type LoadState =
   | { status: "ready"; fileName: string; manifest: ScratchManifest };
 
 type SaveResult = { ok: boolean; reason?: string; message?: string };
+
+/**
+ * Where the dragged block is drawn relative to the pointer.
+ *
+ * The horizontal nudge is what makes the carried block read as *held*; the
+ * vertical one is zero on purpose. Which side of a bar the drop lands on is
+ * decided by the pointer's own height, and a grab offset there would put the
+ * halfway line of every bar out of reach of the pointer that is aiming at it.
+ */
+const GHOST_OFFSET = { x: 12, y: 12 };
+const PROBE_OFFSET = { x: GHOST_OFFSET.x, y: 0 };
+
+/**
+ * Every connection the canvas is offering, in the layout as it stands.
+ *
+ * Read once when a drag starts, before any gap exists: scratch-blocks measures
+ * the blocks' model positions and draws the gap over them, and measuring the
+ * drawn layout instead would feed the gap back into what it is measuring.
+ */
+function connectionsIn(root: Element | null): Connection[] {
+  if (!root) return [];
+  const found: Connection[] = [];
+  for (const element of root.querySelectorAll<HTMLElement>("[data-drop]")) {
+    const key = element.dataset.drop;
+    if (!key) continue;
+    const rect = element.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) continue;
+    found.push(
+      key.startsWith("mouth:")
+        ? { key, x: rect.left + MOUTH_INDENT, y: rect.top }
+        : { key, x: rect.left, y: rect.bottom },
+    );
+  }
+  return found;
+}
+
+/** A hat has no notch above it and a reporter is not a statement: neither hangs off a stack. */
+function canAttach(opcode: string): boolean {
+  return blockDefinition(opcode)?.shape === "stack";
+}
 
 /**
  * The app's own block editor (#37, #38).
@@ -95,6 +137,7 @@ export function ScratchEditorView({
   const [saveMessage, setSaveMessage] = useState("");
   const [drag, setDrag] = useState<Drag | null>(null);
   const dragOpcode = useRef<string | null>(null);
+  const dragConnections = useRef<Connection[]>([]);
   const canvasRef = useRef<HTMLDivElement | null>(null);
 
   const targets = useMemo(() => orderedTargets(readProject(manifest)), [manifest, revision]);
@@ -134,22 +177,29 @@ export function ScratchEditorView({
 
   useEffect(() => {
     if (!dragging || !selected) return;
-    const dropAt = (x: number, y: number): string | null => {
-      const element = document.elementFromPoint(x, y);
-      const holder = element instanceof Element ? element.closest<HTMLElement>("[data-drop]") : null;
-      return holder?.dataset.drop ?? null;
+    const snapTo = (x: number, y: number): string | null => {
+      if (!dragOpcode.current || !canAttach(dragOpcode.current)) return null;
+      const connection = nearestConnection(dragConnections.current, {
+        x: x + PROBE_OFFSET.x,
+        y: y + PROBE_OFFSET.y,
+      });
+      return connection?.key ?? null;
     };
     const place = (x: number, y: number) => {
       const rect = canvasRef.current?.getBoundingClientRect();
-      const at = rect ? { x: Math.round(x - rect.left - 12), y: Math.round(y - rect.top - 6) } : { x: 24, y: 24 };
+      const at = rect
+        ? { x: Math.round(x - rect.left - GHOST_OFFSET.x), y: Math.round(y - rect.top - GHOST_OFFSET.y) }
+        : { x: 24, y: 24 };
       const spec: NewBlock = { opcode: dragOpcode.current ?? "" };
       if (!spec.opcode) return;
       edit(() => {
-        applyDrop(manifest, selected.name, spec, dropAt(x, y), at);
+        applyDrop(manifest, selected.name, spec, snapTo(x, y), at);
       });
     };
     const move = (event: PointerEvent) => {
-      setDrag((current) => (current ? { ...current, x: event.clientX, y: event.clientY, drop: dropAt(event.clientX, event.clientY) } : current));
+      setDrag((current) =>
+        current ? { ...current, x: event.clientX, y: event.clientY, drop: snapTo(event.clientX, event.clientY) } : current,
+      );
     };
     const up = (event: PointerEvent) => {
       place(event.clientX, event.clientY);
@@ -173,6 +223,7 @@ export function ScratchEditorView({
   const startDrag = (opcode: string) => (event: React.PointerEvent) => {
     event.preventDefault();
     dragOpcode.current = opcode;
+    dragConnections.current = connectionsIn(canvasRef.current);
     setDrag({ opcode, x: event.clientX, y: event.clientY, drop: null });
   };
 
@@ -222,7 +273,12 @@ export function ScratchEditorView({
         </aside>
         <Palette onDragStart={startDrag} />
         <EditorContext.Provider value={editor}>
-          <ScriptCanvas target={selected} canvasRef={canvasRef} activeDrop={drag?.drop ?? null} />
+          <ScriptCanvas
+            target={selected}
+            canvasRef={canvasRef}
+            activeDrop={drag?.drop ?? null}
+            markerOpcode={drag?.opcode ?? null}
+          />
         </EditorContext.Provider>
       </div>
       {drag ? (
@@ -275,10 +331,12 @@ function ScriptCanvas({
   target,
   canvasRef,
   activeDrop,
+  markerOpcode,
 }: {
   target: ScratchTarget | null;
   canvasRef: React.MutableRefObject<HTMLDivElement | null>;
   activeDrop: string | null;
+  markerOpcode: string | null;
 }) {
   const scripts = useMemo(() => (target ? scriptsOf(target) : []), [target]);
   const bounds = useMemo(() => {
@@ -294,7 +352,12 @@ function ScriptCanvas({
       <div className="sb-canvas" ref={canvasRef} style={{ width: bounds.width, height: bounds.height }}>
         {scripts.map((script) => (
           <div className="sb-script" key={script.id} style={{ left: script.x, top: script.y }}>
-            <BlockStack target={target} headId={script.id} activeDrop={activeDrop} />
+            <BlockStack
+              target={target}
+              headId={script.id}
+              activeDrop={activeDrop}
+              markerOpcode={markerOpcode}
+            />
           </div>
         ))}
         {scripts.length === 0 ? (

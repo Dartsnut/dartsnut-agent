@@ -49,6 +49,38 @@ describe("drawing a stack", () => {
   });
 });
 
+describe("opening a gap for a drop", () => {
+  const target = readProject(manifest).targets[0];
+
+  it("puts the marker between the block above and the block below", () => {
+    const markup = renderToStaticMarkup(
+      <BlockStack target={target} headId="hat" activeDrop="after:hat" markerOpcode="looks_say" />,
+    );
+    const marker = markup.indexOf("sb-marker");
+    // The gap is after the hat and before the block it would push down.
+    expect(marker).toBeGreaterThan(markup.indexOf(`data-opcode="event_whenflagclicked"`));
+    expect(marker).toBeLessThan(markup.indexOf(`data-opcode="looks_show"`));
+  });
+
+  it("draws nothing when the drag is not over this stack", () => {
+    const markup = renderToStaticMarkup(
+      <BlockStack target={target} headId="hat" activeDrop="after:somewhere-else" markerOpcode="looks_say" />,
+    );
+    expect(markup).not.toContain("sb-marker");
+  });
+
+  it("fills an empty mouth with the gap rather than an empty slot", () => {
+    const empty = readProject({
+      targets: [{ name: "Specimen", blocks: { iff: { opcode: "control_if", next: null, parent: null, topLevel: true, x: 0, y: 0, inputs: {}, fields: {} } } }],
+    }).targets[0];
+    const markup = renderToStaticMarkup(
+      <BlockStack target={empty} headId="iff" activeDrop="mouth:iff:SUBSTACK" markerOpcode="looks_say" />,
+    );
+    expect(markup).toContain("sb-marker");
+    expect(markup).not.toContain("sb-mouth__empty");
+  });
+});
+
 describe("drawing a palette entry", () => {
   it("shows a supported block with its real label and an empty slot", () => {
     const markup = renderToStaticMarkup(<PaletteBlock opcode="motion_movesteps" />);

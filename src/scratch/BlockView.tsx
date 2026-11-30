@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useContext, useState } from "react";
+import { Fragment, createContext, type ReactNode, useContext, useState } from "react";
 
 import { blockLayout, type BlockLine, type Segment } from "./blockLabel";
 import { blockOutline, MOUTH_INDENT, NOTCH_X, type BlockEdge } from "./blockShape";
@@ -62,24 +62,43 @@ export function BlockStack({
   target,
   headId,
   activeDrop,
+  markerOpcode,
 }: {
   target: ScratchTarget;
   headId: string;
   activeDrop?: string | null;
+  /** The block a drag is carrying, drawn as the gap it will leave. */
+  markerOpcode?: string | null;
 }) {
   return (
     <div className="sb-stack">
       {stackFrom(target, headId).map((id) => (
-        <BlockSurface
-          key={id}
-          id={id}
-          opcode={target.blocks[id].opcode}
-          target={target}
-          block={target.blocks[id]}
-          inline={false}
-          activeDrop={activeDrop}
-        />
+        <Fragment key={id}>
+          <BlockSurface
+            id={id}
+            opcode={target.blocks[id].opcode}
+            target={target}
+            block={target.blocks[id]}
+            inline={false}
+            activeDrop={activeDrop}
+            markerOpcode={markerOpcode}
+          />
+          {markerOpcode && activeDrop === `after:${id}` ? <InsertMarker opcode={markerOpcode} /> : null}
+        </Fragment>
       ))}
+    </div>
+  );
+}
+
+/**
+ * The gap a drop would open: the dragged block, drawn faintly where it would
+ * land. It sits in the layout rather than over it, so the blocks beneath move
+ * down by exactly its height — scratch-blocks' insertion marker.
+ */
+function InsertMarker({ opcode }: { opcode: string }) {
+  return (
+    <div className="sb-marker" aria-hidden="true">
+      <BlockSurface opcode={opcode} target={null} block={null} inline={false} />
     </div>
   );
 }
@@ -103,6 +122,7 @@ function BlockSurface({
   block,
   inline,
   activeDrop,
+  markerOpcode,
 }: {
   id?: string | null;
   opcode: string;
@@ -110,6 +130,7 @@ function BlockSurface({
   block: ScratchBlock | null;
   inline: boolean;
   activeDrop?: string | null;
+  markerOpcode?: string | null;
 }) {
   const editor = useContext(EditorContext);
   const definition = blockDefinition(opcode);
@@ -141,15 +162,13 @@ function BlockSurface({
           const inputName = line.arg.name ?? "";
           const childId = target && block ? substack(target, block, inputName) : null;
           const drop = id ? `mouth:${id}:${inputName}` : undefined;
+          const markerHere = Boolean(markerOpcode && drop && drop === activeDrop);
           return (
-            <div
-              className={`sb-mouth${drop && drop === activeDrop ? " sb-drop--active" : ""}`}
-              key={index}
-              data-drop={drop}
-            >
+            <div className="sb-mouth" key={index} data-drop={drop}>
+              {markerHere && markerOpcode ? <InsertMarker opcode={markerOpcode} /> : null}
               {target && childId ? (
-                <BlockStack target={target} headId={childId} activeDrop={activeDrop} />
-              ) : (
+                <BlockStack target={target} headId={childId} activeDrop={activeDrop} markerOpcode={markerOpcode} />
+              ) : markerHere ? null : (
                 <div className="sb-mouth__empty" />
               )}
             </div>
@@ -173,7 +192,7 @@ function BlockSurface({
         const drop = joined && id ? `after:${id}` : undefined;
         return (
           <div
-            className={`sb-bar${drop && drop === activeDrop ? " sb-drop--active" : ""}`}
+            className="sb-bar"
             key={index}
             data-drop={drop}
             data-tab={tabX === null ? undefined : ""}
