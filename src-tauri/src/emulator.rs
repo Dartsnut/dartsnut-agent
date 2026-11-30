@@ -596,6 +596,18 @@ pub fn supports_command(kind: &str) -> bool {
     EMULATOR_COMMANDS.contains(&kind)
 }
 
+/// Darts whose moment has come: removed from the queue and returned in order.
+fn take_due_darts(pending: &mut Vec<(Instant, usize)>, now: Instant) -> Vec<usize> {
+    let (due, later): (Vec<_>, Vec<_>) = pending.drain(..).partition(|(when, _)| *when <= now);
+    *pending = later;
+    due.into_iter().map(|(_, index)| index).collect()
+}
+
+/// How long a Scratch "dart" stays written before its slot is cleared. Long
+/// enough for the engine to poll it, short enough that a second throw of the
+/// same index is a second click.
+const TRANSIENT_DART: Duration = Duration::from_millis(120);
+
 fn drives_control_file(kind: &str) -> bool {
     kind == "scratch"
 }
@@ -713,6 +725,10 @@ struct EmulatorCore {
     /// The control file the engine polls, for the kinds that run one.
     control: Option<crate::control_file::ControlFile>,
     data_store_path: Option<PathBuf>,
+    /// Scratch darts that have been seen and must now be cleared: a click there
+    /// is an impact, not a dart left on a board, so the same slot can be thrown
+    /// again once the engine has had a frame to read it.
+    transient_darts: Vec<(Instant, usize)>,
     child: Option<Child>,
     pdi: SharedMemory,
     pdo: SharedMemory,
@@ -758,6 +774,7 @@ impl EmulatorCore {
             payload_path: None,
             control: None,
             data_store_path: None,
+            transient_darts: Vec::new(),
             child: None,
             pdi,
             pdo,
@@ -813,6 +830,17 @@ impl EmulatorCore {
 
     fn write_button_state(&self) -> Result<(), String> {
         self.pdo.write_byte(0, self.button_state)
+    }
+
+    fn expire_transient_darts(&mut self) {
+        let due = take_due_darts(&mut self.transient_darts, Instant::now());
+        if due.is_empty() {
+            return;
+        }
+        for index in due {
+            self.darts[index] = (-1, -1);
+        }
+        let _ = self.write_darts();
     }
 
     fn write_darts(&self) -> Result<(), String> {
@@ -1256,6 +1284,10 @@ impl EmulatorCore {
                     hardware_dart_coord(json_i32(command.get("x"), -1)),
                     hardware_dart_coord(json_i32(command.get("y"), -1)),
                 );
+                if drives_control_file(self.state.widget_type.as_deref().unwrap_or("")) {
+                    self.transient_darts
+                        .push((Instant::now() + TRANSIENT_DART, index));
+                }
                 self.write_darts()
                     .map(|_| self.state.status = format!("Dart {} placed", index + 1))
             }
@@ -1580,6 +1612,7 @@ impl EmulatorCore {
         } else {
             self.stall_started = None;
         }
+        self.expire_transient_darts();
         self.update_gif();
         self.poll_gif_save();
         while let Some(log) = self.pending_logs.pop_front() {
@@ -2167,6 +2200,25 @@ mod tests {
             );
         }
         assert!(!supports_command("not-a-command"));
+    }
+
+    #[test]
+    fn a_transient_dart_is_due_once_its_moment_passes() {
+        let now = Instant::now();
+        let mut pending = vec![
+            (now - Duration::from_millis(1), 3),
+            (now + TRANSIENT_DART, 7),
+        ];
+        assert_eq!(take_due_darts(&mut pending, now), vec![3]);
+        assert_eq!(pending.len(), 1, "the later dart stays queued");
+        assert_eq!(
+            take_due_darts(
+                &mut pending,
+                now + TRANSIENT_DART + Duration::from_millis(1)
+            ),
+            vec![7]
+        );
+        assert!(pending.is_empty());
     }
 
     #[test]
