@@ -1,0 +1,41 @@
+import { describe, expect, it } from "vitest";
+
+import { blockDefinition, categoryColour, isNoop, palette, paletteOpcodes } from "./vocabulary";
+
+describe("the generated block vocabulary", () => {
+  it("draws an opcode the engine runs as working code", () => {
+    expect(isNoop("motion_movesteps")).toBe(false);
+    expect(blockDefinition("motion_movesteps")?.label).toBe("move %1 steps");
+    expect(blockDefinition("motion_movesteps")?.shape).toBe("stack");
+  });
+
+  it("marks a block the engine does not run, and one it has never heard of", () => {
+    expect(isNoop("music_playDrumForBeats")).toBe(true);
+    expect(isNoop("some_extension_nobody_shipped")).toBe(true);
+  });
+
+  it("carries the shapes the renderer draws a silhouette from", () => {
+    expect(blockDefinition("event_whenflagclicked")?.shape).toBe("hat");
+    expect(blockDefinition("operator_and")?.shape).toBe("boolean");
+    expect(blockDefinition("looks_costumenumbername")?.shape).toBe("reporter");
+    // `forever` takes no block beneath it, and its mouth is the statement input.
+    expect(blockDefinition("control_forever")?.shape).toBe("cap");
+    expect(blockDefinition("control_forever")?.args).toContainEqual(expect.objectContaining({ type: "input_statement", slot: 1 }));
+  });
+
+  it("gives every block the engine runs a colour to be drawn in", () => {
+    const uncoloured = paletteOpcodes().filter((opcode) => !categoryColour(blockDefinition(opcode)!.category)?.primary);
+    expect(uncoloured).toEqual([]);
+  });
+
+  it("offers the palette only what the device can run", () => {
+    expect(paletteOpcodes()).toContain("pen_stamp");
+    expect(paletteOpcodes()).not.toContain("music_playDrumForBeats");
+    expect(paletteOpcodes().length).toBeGreaterThan(0);
+  });
+
+  it("falls back to the custom-block colour for a category it has no colour for", () => {
+    expect(categoryColour("nonexistent")).toBe(palette.more);
+    expect(categoryColour("motion").primary).toMatch(/^#[0-9A-Fa-f]{6}$/);
+  });
+});

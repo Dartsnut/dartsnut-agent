@@ -16,13 +16,13 @@ _Avoid_: project type (that is the eligibility taxonomy: game, widget, scratch)
 A workspace holding exactly one `.sb3` at its root and nothing of Python — no `main.py`, no `pyproject.toml`, no `conf.json`. The device, not the app, writes launch scaffolding at install.
 _Avoid_: sb3 folder, scratch project
 
-**Strip**:
-The one-time rewrite of a Scratch workspace's `.sb3` at open, removing content the engine cannot run, after a backup has been taken.
-_Avoid_: sanitise, clean, migrate, downgrade
+**Unsupported block**:
+A block in the **block vocabulary** the engine does not implement. It stays in the project, is drawn in the editor with a **noop mark**, and does nothing at run time.
+_Avoid_: dead block, stripped block, removed block, disabled block
 
-**Backup**:
-The copy of a Scratch workspace's `.sb3` taken immediately before a strip, held in the workspace's `.dartsnut/backups/` and never deployed to a device.
-_Avoid_: snapshot, original, archive
+**Noop mark**:
+The warning tint and one-line reason drawn on an **unsupported block**. It states what the device will do, not that the editor cannot display the block.
+_Avoid_: highlight, error, greyed out
 
 **Scratch engine**:
 The Python implementation that loads a Scratch workspace's `.sb3`, executes it, and paints its stage area. One engine, pinned to one version, shared by the desktop app and the device firmware.
@@ -33,7 +33,7 @@ The app's own block editor for a Scratch workspace: what the vendored `scratch-g
 _Avoid_: scratch-ui, scratch-gui, iframe editor, blockly
 
 **Block vocabulary**:
-The single table of Scratch opcodes — shape, label, argument spec, whether the engine implements it, and which input it needs — that both the editor and the engine are generated from.
+The single table of Scratch opcodes — shape, label, argument spec, whether the engine implements it, and which input it needs — that the engine's dispatch, the editor's palette and its **noop marks** are all generated from.
 _Avoid_: block definitions, palette config, opcode list
 
 **Stage**:

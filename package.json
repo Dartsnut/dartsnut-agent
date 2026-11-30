@@ -32,6 +32,7 @@
     "test:e2e": "npm --prefix ../dartsnut-community-api run test:e2e && pnpm run test:e2e:agent",
     "build:editor": "node scripts/build-editor-bundle.mjs",
     "check:editor": "node scripts/build-editor-bundle.mjs --check",
+    "gen:vocabulary": "node scripts/gen-block-vocabulary.mjs",
     "test:editor-bundle": "node --test scripts/build-editor-bundle.test.mjs"
   },
   "dependencies": {

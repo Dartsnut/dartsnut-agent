@@ -1,4 +1,5 @@
 # 0003 — Unsupported Scratch content is stripped at open, behind a backup
+**Superseded by 0006.** Kept for the reasoning, not the decision.
 
 Third-party `.sb3` projects routinely carry blocks the engine cannot run: extension opcodes, key hats whose key the device does not have, microphone and loudness hats. Rather than refuse them or carry them inert, the guarded open path takes a backup of the workspace `.sb3` in `.dartsnut/backups/` and rewrites the workspace `.sb3` without that content: an unsupported hat takes its whole script with it, an unsupported stack block is removed and its neighbours spliced, an unsupported reporter leaves its input at the block's default. A notice then names the backup and the counts. If the backup cannot be written, the workspace does not open.
 

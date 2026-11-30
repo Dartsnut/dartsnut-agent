@@ -1,0 +1,7 @@
+# 0007 — A dart hit is the pointer
+
+The device has no mouse, so nothing in the app tracks one. The only pointer event is a dart landing: at the tick it lands it sets the pointer's stage position and `mouse down?` for that one poll, and every block that reads the pointer resolves against where the dart struck — `mouse x`, `mouse y`, `touching (mouse-pointer)?`, `distance to (mouse-pointer)`, `go to (mouse-pointer)`, `point towards (mouse-pointer)`, `glide to (mouse-pointer)`. `when this sprite clicked` fires from a hit whose point is inside the sprite, and the `dart` broadcast fires from the same hit. Drag mode is stored and has no gesture; it is the one mouse block that noops.
+
+*Considered options:* a live pointer fed by the app's own cursor (rejected — a preview that tracks a mouse shows projects working that can never work on hardware); noop every pointer reader (rejected — a coordinate hit test is precisely what a board project needs, and beerpong gates its throw on `mouse x`); a bespoke "when dart hits" hat instead of `when this sprite clicked` (rejected — it forks the block set for no gain, since a hit is a click).
+
+*Consequences:* the pointer is momentary, so `mouse down?` is a click rather than a hold and a script that waits on a held button will not see one — the same on the device, so the preview does not lie. Coordinates arrive in stage units through the same mapping a click already used (#31 owns the decision under test), and the hit is the only thing that makes `mouse down?` true, so a stopped or starting engine reports no pointer at all.
