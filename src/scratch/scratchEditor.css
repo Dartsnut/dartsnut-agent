@@ -136,6 +136,15 @@
   font: 500 12px/18px "Helvetica Neue", Arial, system-ui, sans-serif;
 }
 
+.sb-block--hat {
+  /* The dome the top edge is drawn with; a narrow hat stops at its own corner. */
+  --sb-hat-w: min(56px, 100%);
+}
+.sb-block--hat .sb-bar {
+  /* Headroom for the dome, which the row's text must clear. */
+  padding-top: 12px;
+}
+
 .sb-block--reporter,
 .sb-block--menu {
   --sb-radius: 999px;

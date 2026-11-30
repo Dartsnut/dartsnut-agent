@@ -17,6 +17,24 @@ export type BlockEdge =
   | { kind: "notch"; x: number };
 
 export const NOTCH_X = 12;
+/** The hat's dome, before it flattens into the top edge. */
+export const HAT_WIDTH = 56;
+export const HAT_HEIGHT = 10;
+/**
+ * Half of scratch-blocks' hat curve (`START_HAT_PATH`, a cubic 96 wide and 16
+ * tall), sampled and scaled to this row: x as a fraction of the dome's width,
+ * y in px down from its peak. Four samples are enough at 12px text; the ramp a
+ * single pair of points gave was the one thing that did not read as a hat.
+ */
+const HAT_CURVE: Array<[number, number]> = [
+  [0, HAT_HEIGHT],
+  [0.102, 7.65],
+  [0.214, 5.6],
+  [0.459, 2.5],
+  [0.59, 1.41],
+  [0.725, 0.63],
+  [1, 0],
+];
 export const NOTCH_SPAN = 20;
 export const NOTCH_DEPTH = 4;
 export const NOTCH_RUN = 5;
@@ -43,11 +61,10 @@ export function blockOutline({
 
   // Down the left edge and across the top, left to right.
   if (top.kind === "hat") {
-    at("0px", px(10));
-    at(px(6), px(6));
-    at(px(14), px(2));
-    at(px(26), "0px");
-    at(px(48), "0px");
+    // The dome's width is a custom property so a narrow block's dome stops at
+    // its own corner instead of running past it.
+    const dome = (fraction: number) => (fraction === 0 ? "0px" : `calc(var(--sb-hat-w) * ${fraction})`);
+    for (const [fraction, y] of HAT_CURVE) at(dome(fraction), px(y));
   } else {
     if (roundTop > 0) {
       at("0px", px(roundTop));
