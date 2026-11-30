@@ -6,6 +6,7 @@ use tauri_plugin_window_state::StateFlags;
 pub mod agent;
 pub mod api_format;
 pub mod commands;
+pub mod control_file;
 pub mod deploy;
 pub mod desktop_commands;
 pub mod emulator;
