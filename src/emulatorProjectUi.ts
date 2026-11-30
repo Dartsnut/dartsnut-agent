@@ -7,7 +7,9 @@ export function shouldShowWidgetParams(
 ): boolean {
   const normalizedProjectType = projectType?.toLowerCase() ?? null;
   if (normalizedProjectType === "widget") return true;
-  if (normalizedProjectType === "game") return false;
+  // A game's inputs come from the panel's own controls; so do a Scratch
+  // project's, which has no `conf.json` to describe params for.
+  if (normalizedProjectType === "game" || normalizedProjectType === "scratch") return false;
   return configStatus === "ready";
 }
 
@@ -53,13 +55,16 @@ export function resolveEmulatorProjectType(
   workspacePath: string | null | undefined,
 ): ProjectType | null {
   const normalizedProcessType = processType?.toLowerCase();
-  const knownProcessType = normalizedProcessType === "game" || normalizedProcessType === "widget"
-    ? normalizedProcessType
-    : null;
+  const knownProcessType =
+    normalizedProcessType === "game" ||
+    normalizedProcessType === "widget" ||
+    normalizedProcessType === "scratch"
+      ? normalizedProcessType
+      : null;
   if (processRunning && knownProcessType) {
     return knownProcessType;
   }
-  if (workspaceType === "game" || workspaceType === "widget") {
+  if (workspaceType === "game" || workspaceType === "widget" || workspaceType === "scratch") {
     return workspaceType;
   }
   if (processPath && isResolvedEmulatorWorkspace(processPath, workspacePath) && knownProcessType) {

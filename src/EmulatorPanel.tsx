@@ -179,14 +179,21 @@ export function EmulatorPanel({
     widgetConfig.status === "ready" &&
     configIsRelevant &&
     shouldShowWidgetParams(activeProjectType, widgetConfig.status);
-  const showDartLegend = activeProjectType === "game";
+  // A Scratch project takes darts too: on device they stand in for the pointer.
+  const showDartLegend = activeProjectType === "game" || activeProjectType === "scratch";
   const runningProcessWorkspaceMismatch = isRunningProcessWorkspaceMismatch(
     state.running,
     state.widgetPath,
     workspacePath,
   );
   const projectKindLabel =
-    activeProjectType === "widget" ? "Widget" : activeProjectType === "game" ? "Game" : "Unknown";
+    activeProjectType === "widget"
+      ? "Widget"
+      : activeProjectType === "game"
+        ? "Game"
+        : activeProjectType === "scratch"
+          ? "Scratch"
+          : "Unknown";
   const stoppedWithError = isEmulatorStoppedWithError(state);
   const venvPreparing = venvPrepDisplay.visible;
   const venvPrepMessage = venvPrepDisplay.message;

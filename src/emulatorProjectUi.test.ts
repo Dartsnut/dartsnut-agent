@@ -12,6 +12,7 @@ describe("emulator project UI", () => {
   });
 
   it("uses config readiness only until project type resolves", () => {
+    expect(shouldShowWidgetParams("scratch", "ready")).toBe(false);
     expect(shouldShowWidgetParams(null, "ready")).toBe(true);
     expect(shouldShowWidgetParams(null, "not_widget")).toBe(false);
   });
@@ -34,6 +35,10 @@ describe("emulator project UI", () => {
   it("keeps running process type authoritative for card selection", () => {
     expect(resolveEmulatorProjectType("game", true, "/projects/old", "widget", "/projects/new")).toBe("game");
     expect(resolveEmulatorProjectType("widget", true, "/projects/old", "game", "/projects/new")).toBe("widget");
+    // A Scratch project is a known kind: the panel shows it as Scratch and
+    // offers the dart controls it accepts on device.
+    expect(resolveEmulatorProjectType(null, false, null, "scratch", "/projects/demo")).toBe("scratch");
+    expect(resolveEmulatorProjectType("scratch", true, "/projects/demo", null, "/projects/demo")).toBe("scratch");
     expect(resolveEmulatorProjectType("game", false, "/projects/old", "widget", "/projects/new")).toBe("widget");
   });
 
