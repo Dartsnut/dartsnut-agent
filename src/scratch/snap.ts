@@ -12,7 +12,9 @@
 export interface Connection {
   /** The `data-drop` key the connection was read from. */
   key: string;
-  x: number;
+  /** The row the connection belongs to, from its left edge to its right. */
+  left: number;
+  right: number;
   y: number;
 }
 
@@ -34,13 +36,16 @@ export function nearestConnection(connections: Connection[], point: Point, radiu
   let best: Connection | null = null;
   let bestDistance = Number.POSITIVE_INFINITY;
   for (const connection of connections) {
-    const distance = Math.hypot(connection.x - point.x, connection.y - point.y);
+    // Distance to the row, not to a corner: a foot can be two hundred pixels
+    // wide, and aiming at the middle of it must count as aiming at it.
+    const across = point.x < connection.left ? connection.left - point.x : point.x > connection.right ? point.x - connection.right : 0;
+    const distance = Math.hypot(across, connection.y - point.y);
     if (distance > radius) continue;
     const better =
       distance < bestDistance - 0.001 ||
       (Math.abs(distance - bestDistance) <= 0.001 &&
         best !== null &&
-        (connection.y < best.y || (connection.y === best.y && connection.x < best.x)));
+        (connection.y < best.y || (connection.y === best.y && connection.left < best.left)));
     if (better) {
       best = connection;
       bestDistance = distance;

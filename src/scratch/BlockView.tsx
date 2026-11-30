@@ -189,7 +189,9 @@ function BlockSurface({
         const tabX = cBlock ? mouthTab : shape === "stack" || shape === "hat" ? NOTCH_X : null;
         // Only a block that can hold a `next` accepts a stack beneath it; a
         // reporter's bar is part of its parent's row, not a place to hang one.
-        const drop = joined && id ? `after:${id}` : undefined;
+        // A C block's connection is under its foot: its rows are the head, the
+        // `else` and the mouth, and none of those has a stack hanging off it.
+        const drop = joined && id && !cBlock ? `after:${id}` : undefined;
         return (
           <div
             className="sb-bar"
@@ -219,6 +221,7 @@ function BlockSurface({
       {cBlock ? (
         <div
           className="sb-bar sb-bar--foot"
+          data-drop={id ? `after:${id}` : undefined}
           data-tab=""
           style={barStyle({ top: { kind: "notch", x: mouthTab }, bottom: { kind: "flat" }, roundTop: 0 }, NOTCH_X)}
         />

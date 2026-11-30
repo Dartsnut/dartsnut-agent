@@ -43,8 +43,8 @@ function connectionsIn(root: Element | null): Connection[] {
     if (rect.width === 0 || rect.height === 0) continue;
     found.push(
       key.startsWith("mouth:")
-        ? { key, x: rect.left + MOUTH_INDENT, y: rect.top }
-        : { key, x: rect.left, y: rect.bottom },
+        ? { key, left: rect.left + MOUTH_INDENT, right: rect.right, y: rect.top }
+        : { key, left: rect.left, right: rect.right, y: rect.bottom },
     );
   }
   return found;

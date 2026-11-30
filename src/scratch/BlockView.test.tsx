@@ -81,6 +81,38 @@ describe("opening a gap for a drop", () => {
   });
 });
 
+describe("where a C block offers a connection", () => {
+  const target = readProject({
+    targets: [
+      {
+        name: "Specimen",
+        blocks: {
+          hat: { opcode: "event_whenflagclicked", next: "iff", parent: null, topLevel: true, x: 0, y: 0, inputs: {}, fields: {} },
+          iff: { opcode: "control_if", next: "show", parent: "hat", inputs: { SUBSTACK: [2, "inner"] }, fields: {} },
+          inner: { opcode: "looks_hide", next: null, parent: "iff", inputs: {}, fields: {} },
+          show: { opcode: "looks_show", next: null, parent: "iff", inputs: {}, fields: {} },
+        },
+      },
+    ],
+  }).targets[0];
+
+  it("hangs a stack off its foot, not off its head row or its mouth's last block", () => {
+    const markup = renderToStaticMarkup(<BlockStack target={target} headId="hat" />);
+    // The foot is the only place a block can land below the whole C.
+    expect(markup).toContain('sb-bar--foot" data-drop="after:iff"');
+    // A block inside the mouth cannot have a stack hung off it in the C's name.
+    expect(markup).not.toMatch(/sb-bar"[^>]*data-drop="after:iff"/);
+  });
+
+  it("opens the gap below the whole C when that is the connection", () => {
+    const markup = renderToStaticMarkup(
+      <BlockStack target={target} headId="hat" activeDrop="after:iff" markerOpcode="looks_say" />,
+    );
+    expect(markup.indexOf("sb-marker")).toBeGreaterThan(markup.indexOf("sb-bar--foot"));
+    expect(markup.indexOf("sb-marker")).toBeLessThan(markup.indexOf(`data-opcode="looks_show"`));
+  });
+});
+
 describe("drawing a palette entry", () => {
   it("shows a supported block with its real label and an empty slot", () => {
     const markup = renderToStaticMarkup(<PaletteBlock opcode="motion_movesteps" />);
