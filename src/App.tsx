@@ -109,7 +109,6 @@ import {
 } from "./DeployAuthGate";
 import { DeployPanel } from "./DeployPanel";
 import { EmulatorPanel } from "./EmulatorPanel";
-import { ScratchWorkspacePanel } from "./ScratchWorkspacePanel";
 import { resolveWorkspaceSurface } from "./workspaceSurface";
 import { MyGamesPanel } from "./MyGamesPanel";
 import {
@@ -687,6 +686,7 @@ const TimelineEntryView = memo(function TimelineEntryView({
   onToggleReasoning,
   agentProfile
 }: TimelineEntryViewProps) {
+
   return (
     <div
       className={cn(
@@ -1190,8 +1190,8 @@ export function App() {
   // emulator: one VM, one render, and the editor stage is the surface the user
   // trusts. Deploy keeps its own gate and is unaffected.
   const workspaceSurface = resolveWorkspaceSurface(bootstrap);
-  const showScratchEditor = screen === "main" && workspaceSurface === "scratch-editor" && !showRuntimeSetup;
-  const showEmulatorPane = screen === "main" && hasSelectedWorkspace && !showRuntimeSetup && !showScratchEditor;
+  const showScratchEmulator = screen === "main" && workspaceSurface === "scratch-emulator" && !showRuntimeSetup;
+  const showEmulatorPane = screen === "main" && hasSelectedWorkspace && !showRuntimeSetup;
   const showDeployDrawer = screen === "main" && validProject && !showRuntimeSetup;
   const showDeployToggle = screen === "main" && hasSelectedWorkspace && !showRuntimeSetup;
   const [widgetConfigs, setWidgetConfigs] = useState<Record<WidgetConfigScope, WidgetConfigSnapshot>>(EMPTY_WIDGET_CONFIGS);
@@ -1256,19 +1256,11 @@ export function App() {
   const api = tauriClient;
 
   // The quit path asks the renderer to flush before the webview is destroyed.
-  // A ref, not state: the handler must be the current one without re-subscribing.
-  const scratchFlushRef = useRef<(() => Promise<void>) | null>(null);
-
+  // Nothing holds unsaved project bytes until the in-app editor lands (#38), but
+  // the ack must still arrive or a quit would hang.
   useEffect(() => {
     const stop = api.onFlushBeforeQuit(() => {
-      void (async () => {
-        try {
-          await scratchFlushRef.current?.();
-        } finally {
-          // Always ack, even on failure: a failed save must not hang the quit.
-          void api.ackQuitFlush();
-        }
-      })();
+      void api.ackQuitFlush();
     });
     return stop;
   }, [api]);
@@ -3169,6 +3161,23 @@ export function App() {
     }
   }
 
+  // The emulator pane is written once and mounted by one branch: the body for a
+  // Scratch project, the side pane for a Python one.
+  const emulatorPane = (
+    <EmulatorPanel
+      workspacePath={bootstrap?.workspaceRoot ?? ""}
+      workspaceProjectType={deployEligibility?.ok ? deployEligibility.projectType : null}
+      workspaceFaultReason={workspaceFaultReason}
+      workspaceFaultProblems={workspaceFaultProblems}
+      onAskAgentToFix={(problems) => void requestAgentWorkspaceRepair(problems)}
+      onRetryWorkspace={retryWorkspaceClassification}
+      widgetConfig={widgetConfigs.emulator}
+      widgetValuesByConfig={widgetValuesByConfig}
+      onWidgetValuesChange={updateWidgetValues}
+      onEmulatorConfigChange={acceptWidgetConfig}
+    />
+  );
+
   return (
     <main
       className={cn(
@@ -3435,18 +3444,9 @@ export function App() {
             </div>
           </div>
         </section>
-      ) : showScratchEditor ? (
-        <section className="scratch-workspace-main col-span-full min-h-0 h-full overflow-hidden bg-[var(--gradient-rail)]">
-          <ScratchWorkspacePanel
-            projectId={bootstrap?.activeProjectId ?? null}
-            readProject={() => api.readScratchProject()}
-            saveProject={(bytesBase64, identity) =>
-              api.saveScratchProject({ bytesBase64, ...identity })
-            }
-            onFlushHandle={(flush) => {
-              scratchFlushRef.current = flush;
-            }}
-          />
+      ) : showScratchEmulator ? (
+        <section className="scratch-workspace-main col-span-full min-h-0 h-full overflow-hidden bg-[var(--color-emulator-bg)]">
+          <div className="flex min-h-0 h-full flex-col">{emulatorPane}</div>
         </section>
       ) : screen === "main" ? (
         <section
@@ -3908,18 +3908,7 @@ export function App() {
       >
         <div className="flex min-h-0 flex-1 flex-col">
             <div className="flex min-h-0 flex-1 flex-col">
-              <EmulatorPanel
-                workspacePath={bootstrap?.workspaceRoot ?? ""}
-                workspaceProjectType={deployEligibility?.ok ? deployEligibility.projectType : null}
-                workspaceFaultReason={workspaceFaultReason}
-                workspaceFaultProblems={workspaceFaultProblems}
-                onAskAgentToFix={(problems) => void requestAgentWorkspaceRepair(problems)}
-                onRetryWorkspace={retryWorkspaceClassification}
-                widgetConfig={widgetConfigs.emulator}
-                widgetValuesByConfig={widgetValuesByConfig}
-                onWidgetValuesChange={updateWidgetValues}
-                onEmulatorConfigChange={acceptWidgetConfig}
-              />
+{emulatorPane}
             </div>
         </div>
       </aside> : null}

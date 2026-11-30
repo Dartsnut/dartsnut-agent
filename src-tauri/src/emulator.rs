@@ -1090,8 +1090,10 @@ impl EmulatorCore {
             }
             "reload_widget" => {
                 self.state.last_error = None;
-                // A running engine is reset in place, not restarted (ADR-0005).
-                if self.state.widget_type.as_deref() == Some("scratch") {
+                // A *running* engine is reset in place, not restarted (ADR-0005);
+                // with no child yet there is nothing to reset, so the first
+                // reload is still the launch.
+                if self.state.widget_type.as_deref() == Some("scratch") && self.child.is_some() {
                     let result = self
                         .control
                         .as_mut()
