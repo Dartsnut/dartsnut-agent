@@ -336,6 +336,50 @@
   min-width: 32px;
 }
 
+/* ---- editing ---- */
+
+/* The pill is the control: same shape, same place, so a value reads as part of
+   the block whether it is being edited or not. */
+.sb-field--editable {
+  appearance: none;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.sb-slot--input {
+  border: 0;
+  font: inherit;
+  color: inherit;
+  text-align: center;
+  outline: none;
+}
+.sb-slot--input::placeholder {
+  color: rgba(255, 255, 255, 0.55);
+}
+.sb-slot--input:focus {
+  background: rgba(0, 0, 0, 0.45);
+}
+.sb-remove {
+  margin-left: auto;
+  align-self: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+  font: 700 11px/1 system-ui, sans-serif;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+}
+.sb-block:hover .sb-remove,
+.sb-remove:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 /* ---- the noop mark (ADR-0006) ---- */
 
 .sb-block--noop {

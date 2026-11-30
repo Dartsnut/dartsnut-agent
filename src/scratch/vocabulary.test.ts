@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { blockDefinition, categoryColour, isNoop, palette, paletteOpcodes } from "./vocabulary";
+import { blockDefinition, categoryColour, isNoop, menuLabel, palette, paletteOpcodes } from "./vocabulary";
 
 describe("the generated block vocabulary", () => {
   it("draws an opcode the engine runs as working code", () => {
@@ -44,5 +44,13 @@ describe("the generated block vocabulary", () => {
   it("falls back to the custom-block colour for a category it has no colour for", () => {
     expect(categoryColour("nonexistent")).toBe(palette.more);
     expect(categoryColour("motion").primary).toMatch(/^#[0-9A-Fa-f]{6}$/);
+  });
+
+  it("shows a dropdown's value as the label scratch-blocks pairs with it", () => {
+    const effect = blockDefinition("looks_changeeffectby")?.args[0];
+    expect(menuLabel(effect?.options, "COLOR")).toBe("color");
+    // a value the generated table does not list is shown as the file holds it
+    expect(menuLabel(effect?.options, "GLOW")).toBe("GLOW");
+    expect(menuLabel(undefined, "anything")).toBe("anything");
   });
 });

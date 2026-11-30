@@ -1,10 +1,10 @@
-import type { ReactNode } from "react";
+import { createContext, type ReactNode, useContext, useState } from "react";
 
 import { blockLayout, type BlockLine, type Segment } from "./blockLabel";
 import { blockOutline, MOUTH_INDENT, NOTCH_X, type BlockEdge } from "./blockShape";
 import { fieldText, inputValue, proccodeOf, stackFrom, substack, type ScratchBlock, type ScratchTarget } from "./project";
 import type { BlockArgument, CategoryColour } from "./vocabulary";
-import { blockDefinition, categoryColour, isNoop } from "./vocabulary";
+import { blockDefinition, categoryColour, isNoop, menuLabel } from "./vocabulary";
 import "./scratchEditor.css";
 
 /** The colour a category is drawn in, and the name its group carries in the palette. */
@@ -29,6 +29,22 @@ export const CATEGORY_ORDER = ["motion", "looks", "sound", "pen", "event", "cont
 export function categoryName(category: string): string {
   return CATEGORY_NAMES[category] ?? category;
 }
+
+/**
+ * What a block can do to the project while it is being drawn.
+ *
+ * Threading this through the renderer with props would put it on every layer;
+ * the renderer is already a tree of three components deep per block, so it is a
+ * context. Absent means a read-only drawing — the palette and the stage have
+ * nothing to edit.
+ */
+export interface BlockEditor {
+  setInput(blockId: string, inputName: string, text: string): void;
+  setField(blockId: string, fieldName: string, value: string): void;
+  remove(blockId: string): void;
+}
+
+export const EditorContext = createContext<BlockEditor | null>(null);
 
 export const NOOP_REASON = "The device does not run this block. It stays in your project and does nothing when the project runs.";
 
@@ -95,6 +111,7 @@ function BlockSurface({
   inline: boolean;
   activeDrop?: string | null;
 }) {
+  const editor = useContext(EditorContext);
   const definition = blockDefinition(opcode);
   const custom = block ? proccodeOf(block) : "";
   const noop = isNoop(opcode);
@@ -163,9 +180,20 @@ function BlockSurface({
             style={barStyle(outline, tabX)}
           >
             {line.segments.map((segment, position) => (
-              <SegmentView key={position} segment={segment} target={target} block={block} />
+              <SegmentView key={position} segment={segment} target={target} block={block} blockId={id} />
             ))}
             {head && noop ? <span className="sb-noop">noop</span> : null}
+            {head && !inline && editor && id ? (
+              <button
+                type="button"
+                className="sb-remove"
+                aria-label={`Delete ${opcode}`}
+                title="Delete this block"
+                onClick={() => editor.remove(id)}
+              >
+                ×
+              </button>
+            ) : null}
           </div>
         );
       })}
@@ -188,19 +216,69 @@ function barStyle(outline: Parameters<typeof blockOutline>[0] | null, tabX: numb
   return style as React.CSSProperties;
 }
 
-function SegmentView({ segment, target, block }: { segment: Segment; target: ScratchTarget | null; block: ScratchBlock | null }) {
+function SegmentView({
+  segment,
+  target,
+  block,
+  blockId,
+}: {
+  segment: Segment;
+  target: ScratchTarget | null;
+  block: ScratchBlock | null;
+  blockId?: string | null;
+}) {
   if (segment.kind === "text") return <span className="sb-text">{segment.text}</span>;
-  return <ArgView arg={segment.arg} target={target} block={block} />;
+  return <ArgView arg={segment.arg} target={target} block={block} blockId={blockId} />;
 }
 
-/** The value pill, dropdown or nested reporter an argument draws. */
-function ArgView({ arg, target, block }: { arg: BlockArgument; target: ScratchTarget | null; block: ScratchBlock | null }): ReactNode {
+/**
+ * The value pill, dropdown or nested reporter an argument draws.
+ *
+ * A field with options is a `<select>` over exactly the options the generated
+ * vocabulary lists, so the editor cannot offer a value the block does not take.
+ * A value input is an `<input>` in the slot: typing writes the literal, and a
+ * reporter sitting in that slot is replaced, which is what the user sees happen.
+ */
+function ArgView({
+  arg,
+  target,
+  block,
+  blockId,
+}: {
+  arg: BlockArgument;
+  target: ScratchTarget | null;
+  block: ScratchBlock | null;
+  blockId?: string | null;
+}): ReactNode {
+  const editor = useContext(EditorContext);
   if (arg.icon) return null;
   if (arg.type.startsWith("field_")) {
-    const text = block ? fieldText(block, arg.name ?? "") : "";
+    const name = arg.name ?? "";
+    const text = block ? fieldText(block, name) : "";
+    const options = (arg.options ?? []).filter(
+      (option): option is (string | null)[] => Array.isArray(option),
+    );
+    if (editor && block && blockId && options.length) {
+      return (
+        <select
+          className="sb-field sb-field--menu sb-field--editable"
+          value={text}
+          aria-label={name}
+          onChange={(event) => editor.setField(blockId, name, event.target.value)}
+        >
+          {/* the file may hold a value the generated table no longer lists */}
+          {options.some((option) => option[1] === text) ? null : <option value={text}>{text}</option>}
+          {options.map((option, index) => (
+            <option key={index} value={String(option[1] ?? option[0] ?? "")}>
+              {String(option[0] ?? "")}
+            </option>
+          ))}
+        </select>
+      );
+    }
     return (
       <span className={`sb-field${arg.type === "field_dropdown" ? " sb-field--menu" : ""}`}>
-        <span className="sb-field__text">{text || placeholderText(arg)}</span>
+        <span className="sb-field__text">{menuLabel(arg.options, text) || placeholderText(arg)}</span>
       </span>
     );
   }
@@ -210,9 +288,45 @@ function ArgView({ arg, target, block }: { arg: BlockArgument; target: ScratchTa
       const inner = target.blocks[value.id];
       return <BlockSurface opcode={inner.opcode} target={target} block={inner} inline />;
     }
+    if (editor && blockId) {
+      return (
+        <InlineValue
+          key={`${blockId}:${arg.name ?? ""}:${value.kind === "text" ? value.text : ""}`}
+          text={value.kind === "text" ? value.text : ""}
+          placeholder={placeholderText(arg)}
+          onCommit={(text) => editor.setInput(blockId, arg.name ?? "", text)}
+        />
+      );
+    }
     if (value.kind === "text") return <span className="sb-slot">{value.text}</span>;
   }
   return <span className="sb-slot sb-slot--empty">{placeholderText(arg)}</span>;
+}
+
+/** A literal in a value slot, typed in place. */
+function InlineValue({ text, placeholder, onCommit }: { text: string; placeholder: string; onCommit: (text: string) => void }) {
+  const [draft, setDraft] = useState(text);
+  return (
+    <input
+      className="sb-slot sb-slot--input"
+      value={draft}
+      placeholder={placeholder}
+      size={Math.max(2, Math.min(10, Math.max(draft.length, placeholder.length)))}
+      onFocus={(event) => event.currentTarget.select()}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={() => onCommit(draft)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          onCommit(draft);
+          event.currentTarget.blur();
+        }
+        if (event.key === "Escape") {
+          setDraft(text);
+          event.currentTarget.blur();
+        }
+      }}
+    />
+  );
 }
 
 /** What an unfilled argument shows: a menu's first option, or nothing. */

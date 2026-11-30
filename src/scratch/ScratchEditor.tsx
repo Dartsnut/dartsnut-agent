@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { BlockStack, CATEGORY_ORDER, PaletteBlock, categoryName } from "./BlockView";
+import { BlockStack, CATEGORY_ORDER, type BlockEditor, EditorContext, PaletteBlock, categoryName } from "./BlockView";
 import { applyDrop } from "./drop";
-import { type NewBlock, type ScratchManifest, serialize } from "./edit";
+import { type NewBlock, type ScratchManifest, deleteBlock, serialize, setField, setInputValue } from "./edit";
 import { type ScratchJsonResult, type ScratchTarget, orderedTargets, readProject, scriptsOf } from "./project";
 import { blockDefinition, paletteOpcodes } from "./vocabulary";
 
@@ -98,6 +98,21 @@ export function ScratchEditorView({
     setRevision((value) => value + 1);
   }, []);
 
+  const editor = useMemo<BlockEditor>(
+    () => ({
+      setInput: (blockId, inputName, text) => {
+        if (selected) edit(() => setInputValue(manifest, selected.name, blockId, inputName, text));
+      },
+      setField: (blockId, fieldName, value) => {
+        if (selected) edit(() => setField(manifest, selected.name, blockId, fieldName, value));
+      },
+      remove: (blockId) => {
+        if (selected) edit(() => deleteBlock(manifest, selected.name, blockId));
+      },
+    }),
+    [manifest, selected, edit],
+  );
+
   const dragging = drag !== null;
   useEffect(() => {
     if (!dragging || !selected) return;
@@ -188,7 +203,9 @@ export function ScratchEditorView({
           ))}
         </aside>
         <Palette onDragStart={startDrag} />
-        <ScriptCanvas target={selected} canvasRef={canvasRef} activeDrop={drag?.drop ?? null} />
+        <EditorContext.Provider value={editor}>
+          <ScriptCanvas target={selected} canvasRef={canvasRef} activeDrop={drag?.drop ?? null} />
+        </EditorContext.Provider>
       </div>
       {drag ? (
         <div className="sb-ghost" style={{ left: drag.x + 12, top: drag.y + 12 }} aria-hidden="true">

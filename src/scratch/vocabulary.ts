@@ -71,3 +71,17 @@ export function paletteOpcodes(): string[] {
     .filter((opcode) => blocks[opcode].implemented)
     .sort();
 }
+
+/**
+ * The label a dropdown's stored value is shown as.
+ *
+ * scratch-blocks writes each option as `[label, value]` and the project holds
+ * the value — `EFFECT` is `"COLOR"` while the block reads "color". An option
+ * that is not a pair is its own label and value.
+ */
+export function menuLabel(options: BlockArgument["options"], value: string): string {
+  for (const option of options ?? []) {
+    if (Array.isArray(option) && option[1] === value) return String(option[0] ?? value);
+  }
+  return value;
+}
