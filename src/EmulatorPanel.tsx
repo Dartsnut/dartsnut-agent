@@ -72,6 +72,21 @@ const emuToolbarBtn = "ui-toolbar-btn";
 
 const emuToolbarIconBtn = cn(emuToolbarBtn, "ui-toolbar-icon-btn");
 
+/**
+ * Physical keys that press the panel's buttons. Space stands in for A because a
+ * Scratch project authored to start on `space` has no other way to start on a
+ * device with six buttons — the engine applies the same alias.
+ */
+const EMULATOR_BUTTON_KEYS: Record<string, "A" | "B" | "UP" | "DOWN" | "LEFT" | "RIGHT"> = {
+  k: "A",
+  " ": "A",
+  l: "B",
+  w: "UP",
+  s: "DOWN",
+  a: "LEFT",
+  d: "RIGHT",
+};
+
 const BRIDGE_DEBUG_PREFIX = "[bridge]";
 
 function isBridgeDebugStdout(entry: UiEmulatorLogEntry): boolean {
@@ -727,18 +742,12 @@ export function EmulatorPanel({
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
       if (event.repeat) return;
       const key = event.key.toLowerCase();
-      const buttonMap: Record<string, "A" | "B" | "UP" | "DOWN" | "LEFT" | "RIGHT"> = {
-        k: "A",
-        l: "B",
-        w: "UP",
-        s: "DOWN",
-        a: "LEFT",
-        d: "RIGHT",
-      };
-      if (buttonMap[key]) {
+      if (EMULATOR_BUTTON_KEYS[key]) {
+        // Space would otherwise scroll the panel.
+        event.preventDefault();
         void tauriClient.sendEmulatorCommand({
           type: "set_button",
-          button: buttonMap[key],
+          button: EMULATOR_BUTTON_KEYS[key],
           pressed: true,
         });
       }
@@ -753,18 +762,10 @@ export function EmulatorPanel({
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
       const key = event.key.toLowerCase();
-      const buttonMap: Record<string, "A" | "B" | "UP" | "DOWN" | "LEFT" | "RIGHT"> = {
-        k: "A",
-        l: "B",
-        w: "UP",
-        s: "DOWN",
-        a: "LEFT",
-        d: "RIGHT",
-      };
-      if (buttonMap[key]) {
+      if (EMULATOR_BUTTON_KEYS[key]) {
         void tauriClient.sendEmulatorCommand({
           type: "set_button",
-          button: buttonMap[key],
+          button: EMULATOR_BUTTON_KEYS[key],
           pressed: false,
         });
       }
