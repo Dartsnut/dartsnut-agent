@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
-import { Camera, List, LoaderCircle, RotateCw, Square, Video, Volume2, VolumeX, X, ZoomIn } from "lucide-react";
+import { Camera, Flag, List, LoaderCircle, RotateCw, Square, Video, Volume2, VolumeX, X, ZoomIn } from "lucide-react";
 import type { DeployFrameEvent, ProjectType, WidgetConfigSnapshot, WidgetFieldValues } from "@dartsnut/desktop-contracts";
 import {
   createHiddenVenvPrepDisplay,
@@ -30,6 +30,7 @@ import {
   shouldShowWidgetParams,
   shouldShowWorkspaceFaultLabel,
 } from "./emulatorProjectUi";
+import { canControlScratchRun } from "./scratchRunControls";
 import { WorkspaceFaultLabel } from "./WorkspaceFaultLabel";
 import type { WorkspaceFaultReason } from "./workspaceFaultCopy";
 import { applyWidgetParamsAndReload, type WidgetValueStore } from "./widgetParams";
@@ -214,6 +215,7 @@ export function EmulatorPanel({
   // Start only: Reload has its own gate below, because reloading to the
   // selected workspace is the fix for a foreign-workspace panel.
   const canStartEmulator = canStartOrReloadEmulator(workspacePath, { workspaceFaulted });
+  const canControlRun = canControlScratchRun(activeProjectType, state.running, Boolean(frameSize));
   // Reloading back to the *selected* workspace is the fix for a panel pinned to
   // a foreign one, so that control must not inherit the fault gate.
   const canReloadCurrentWorkspace = canStartOrReloadEmulator(workspacePath);
@@ -1044,6 +1046,37 @@ export function EmulatorPanel({
                 Stale frame — workspace no longer runs
               </div>
             ) : null}
+            </div>
+            <div
+              className={cn(
+                "shrink-0 flex-row items-center justify-center gap-1.5 pb-0.5 [app-region:no-drag] [-webkit-app-region:no-drag]",
+                activeProjectType === "scratch" ? "flex" : "hidden",
+              )}
+            >
+              <button
+                type="button"
+                className={cn(emuToolbarIconBtn, "h-6 w-6")}
+                disabled={!canControlRun}
+                onClick={() => void tauriClient.sendEmulatorCommand({ type: "green_flag" })}
+                aria-label="Green flag"
+                data-analytics-id="emulator_green_flag"
+                data-analytics-area="emulator"
+                title="Green flag"
+              >
+                <Flag size={14} aria-hidden />
+              </button>
+              <button
+                type="button"
+                className={cn(emuToolbarIconBtn, "h-6 w-6")}
+                disabled={!canControlRun}
+                onClick={() => void tauriClient.sendEmulatorCommand({ type: "stop" })}
+                aria-label="Stop"
+                data-analytics-id="emulator_stop"
+                data-analytics-area="emulator"
+                title="Stop"
+              >
+                <Square size={12} fill="currentColor" aria-hidden />
+              </button>
             </div>
             <div className="box-border m-0 flex w-full max-w-[310px] shrink-0 flex-row items-center justify-center gap-2.5 self-stretch px-1 pb-1 pt-0.5 text-center text-[11px] tabular-nums text-[var(--color-state-line)]">
               {venvPreparing ? (

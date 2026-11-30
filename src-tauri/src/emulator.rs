@@ -550,6 +550,26 @@ fn needs_workspace_venv(kind: &str) -> bool {
 
 /// True when launching a workspace of `kind` hands the running process its
 /// green flag and stop through the control file (ADR-0005).
+/// Flag and Stop drive a running Scratch engine through its control file
+/// (ADR-0005). A Python game has no control file, so the command is not its
+/// business and quietly does nothing; a Scratch project with no data store is
+/// an error worth surfacing.
+fn run_control(
+    kind: &str,
+    control: Option<&mut crate::control_file::ControlFile>,
+    action: crate::control_file::Action,
+) -> Result<(), String> {
+    if !drives_control_file(kind) {
+        return Ok(());
+    }
+    let control = control.ok_or_else(|| "no control file for this workspace".to_owned())?;
+    match action {
+        crate::control_file::Action::GreenFlag => control.green_flag(),
+        crate::control_file::Action::Stop => control.stop(),
+    }
+    .map(|_| ())
+}
+
 fn drives_control_file(kind: &str) -> bool {
     kind == "scratch"
 }
@@ -1229,6 +1249,18 @@ impl EmulatorCore {
                 self.write_darts()
                     .map(|_| self.state.status = "All darts cleared".to_owned())
             }
+            "green_flag" => run_control(
+                self.state.widget_type.as_deref().unwrap_or(""),
+                self.control.as_mut(),
+                crate::control_file::Action::GreenFlag,
+            )
+            .map(|()| self.state.status = "Green flag".to_owned()),
+            "stop" => run_control(
+                self.state.widget_type.as_deref().unwrap_or(""),
+                self.control.as_mut(),
+                crate::control_file::Action::Stop,
+            )
+            .map(|()| self.state.status = "Stopped".to_owned()),
             "capture_screenshot" => {
                 self.capture_screenshot(
                     command.get("zoom").and_then(Value::as_u64).unwrap_or(1) as u32
@@ -2080,6 +2112,35 @@ impl EmulatorRuntime {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn flag_and_stop_reach_the_control_file_only_for_scratch() {
+        let store =
+            std::env::temp_dir().join(format!("dartsnut-run-control-{}", unique_pdi_name()));
+        let mut control = crate::control_file::ControlFile::new(&store);
+        for action in [
+            crate::control_file::Action::GreenFlag,
+            crate::control_file::Action::Stop,
+        ] {
+            assert!(run_control("game", Some(&mut control), action).is_ok());
+        }
+        assert!(
+            !store.join(crate::control_file::CONTROL_FILE).exists(),
+            "a Python game has no control file to write"
+        );
+        assert_eq!(
+            run_control(
+                "scratch",
+                Some(&mut control),
+                crate::control_file::Action::Stop
+            ),
+            Ok(())
+        );
+        let body = std::fs::read_to_string(store.join(crate::control_file::CONTROL_FILE)).unwrap();
+        assert_eq!(body.trim(), "{\"seq\":1,\"action\":\"stop\"}");
+        assert!(run_control("scratch", None, crate::control_file::Action::Stop).is_err());
+        let _ = std::fs::remove_dir_all(store);
+    }
 
     #[test]
     fn pdi_name_fits_darwin_limit() {
