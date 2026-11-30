@@ -3179,6 +3179,28 @@ export function App() {
     />
   );
 
+  // The divider between the main panel and the emulator belongs to whichever
+  // surface is in that column — the chat rail or, for a Scratch project, the
+  // block editor — so both branches mount this one element.
+  const emulatorSplitter = showEmulatorPane ? (
+    <div
+      className={cn("chat-emulator-splitter", chatPaneResizing && "chat-emulator-splitter--active")}
+      role="separator"
+      tabIndex={0}
+      aria-label={showScratchEditor ? "Resize editor and emulator panels" : "Resize chat and emulator panels"}
+      aria-orientation="vertical"
+      aria-valuemin={MIN_CHAT_PANE_WIDTH}
+      aria-valuemax={chatPaneResizeMax}
+      aria-valuenow={chatPaneWidth}
+      title={showScratchEditor ? "Drag to resize editor and emulator panels" : "Drag to resize chat and emulator panels"}
+      onPointerDown={handleChatPaneResizePointerDown}
+      onPointerMove={handleChatPaneResizePointerMove}
+      onPointerUp={handleChatPaneResizePointerUp}
+      onPointerCancel={handleChatPaneResizePointerUp}
+      onKeyDown={handleChatPaneResizeKeyDown}
+    />
+  ) : null;
+
   return (
     <main
       className={cn(
@@ -3448,6 +3470,7 @@ export function App() {
       ) : showScratchEditor ? (
         <section className="col-start-1 relative min-w-0 min-h-0 h-full overflow-hidden border-r border-edge bg-[var(--color-editor-bg)]">
           <ScratchEditor readProject={api.readScratchJson} />
+          {emulatorSplitter}
         </section>
       ) : screen === "main" ? (
         <section
@@ -3729,24 +3752,7 @@ export function App() {
           </section> : null}
             </div>
           </div>
-          {showEmulatorPane ? (
-            <div
-              className={cn("chat-emulator-splitter", chatPaneResizing && "chat-emulator-splitter--active")}
-              role="separator"
-              tabIndex={0}
-              aria-label="Resize chat and emulator panels"
-              aria-orientation="vertical"
-              aria-valuemin={MIN_CHAT_PANE_WIDTH}
-              aria-valuemax={chatPaneResizeMax}
-              aria-valuenow={chatPaneWidth}
-              title="Drag to resize chat and emulator panels"
-              onPointerDown={handleChatPaneResizePointerDown}
-              onPointerMove={handleChatPaneResizePointerMove}
-              onPointerUp={handleChatPaneResizePointerUp}
-              onPointerCancel={handleChatPaneResizePointerUp}
-              onKeyDown={handleChatPaneResizeKeyDown}
-            />
-          ) : null}
+          {emulatorSplitter}
         </section>
       ) : (
         <section className="settings-page col-span-full min-h-0 overflow-auto">
