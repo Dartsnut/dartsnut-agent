@@ -347,18 +347,21 @@ function ArgView({
   }
   if (target && block) {
     const value = inputValue(target, block, arg.name ?? "");
+    const drop = editor && blockId ? `input:${blockId}:${arg.name ?? ""}` : undefined;
     if (value.kind === "block") {
       const inner = target.blocks[value.id];
-      return <BlockSurface opcode={inner.opcode} target={target} block={inner} inline />;
+      return <span className="sb-input-drop" data-drop={drop}><BlockSurface opcode={inner.opcode} target={target} block={inner} inline /></span>;
     }
     if (editor && blockId) {
       return (
-        <InlineValue
-          key={`${blockId}:${arg.name ?? ""}:${value.kind === "text" ? value.text : ""}`}
-          text={value.kind === "text" ? value.text : ""}
-          placeholder={placeholderText(arg)}
-          onCommit={(text) => editor.setInput(blockId, arg.name ?? "", text)}
-        />
+        <span className="sb-input-drop" data-drop={drop}>
+          <InlineValue
+            key={`${blockId}:${arg.name ?? ""}:${value.kind === "text" ? value.text : ""}`}
+            text={value.kind === "text" ? value.text : ""}
+            placeholder={placeholderText(arg)}
+            onCommit={(text) => editor.setInput(blockId, arg.name ?? "", text)}
+          />
+        </span>
       );
     }
     if (value.kind === "text") return <span className="sb-slot">{value.text}</span>;

@@ -179,6 +179,29 @@ export function insertIntoMouth(
   holder.inputs = { ...(holder.inputs ?? {}), [inputName]: [2, id] };
   return id;
 }
+/** Put a new reporter in a value input, retaining its literal shadow if present. */
+export function insertReporterIntoInput(
+  manifest: ScratchManifest,
+  target: string,
+  blockId: string,
+  inputName: string,
+  spec: NewBlock,
+): string | null {
+  const blocks = blocksOf(manifest, target);
+  const holder = blocks?.[blockId];
+  if (!blocks || !holder) return null;
+  const input = holder.inputs?.[inputName];
+  const oldId = Array.isArray(input) && input[0] === 3 && typeof input[1] === "string" ? input[1] : null;
+  const shadow = Array.isArray(input) && input[0] === 3 ? input[2] : input;
+  if (oldId && blocks[oldId]) discard(blocks, oldId);
+  const id = make(blocks, spec, { parent: blockId });
+  holder.inputs = {
+    ...(holder.inputs ?? {}),
+    [inputName]: shadow === undefined ? [3, id] : [3, id, shadow],
+  };
+  return id;
+}
+
 
 /**
  * Remove a block, and hand its place to the block beneath it.

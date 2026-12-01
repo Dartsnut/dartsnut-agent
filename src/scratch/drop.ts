@@ -1,4 +1,4 @@
-import { type NewBlock, type ScratchManifest, appendBlock, insertIntoMouth, insertTopLevel } from "./edit";
+import { type NewBlock, type ScratchManifest, appendBlock, insertIntoMouth, insertReporterIntoInput, insertTopLevel } from "./edit";
 
 /**
  * Where a dragged block lands.
@@ -24,6 +24,13 @@ export function applyDrop(
     const [, blockId, inputName] = drop.split(":");
     if (blockId && inputName) {
       const placed = insertIntoMouth(manifest, target, blockId, inputName, spec);
+      if (placed) return placed;
+    }
+  }
+  if (drop?.startsWith("input:")) {
+    const [, blockId, inputName] = drop.split(":");
+    if (blockId && inputName) {
+      const placed = insertReporterIntoInput(manifest, target, blockId, inputName, spec);
       if (placed) return placed;
     }
   }

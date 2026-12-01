@@ -45,6 +45,15 @@ describe("applyDrop", () => {
     expect(blocks[id].next).toBe("show");
   });
 
+  it("puts a reporter into a value slot", () => {
+    const manifest = fixture();
+    const blocks = blocksOf(manifest);
+    blocks.ifelse.inputs.CONDITION = [1, [4, "10"]];
+    const id = applyDrop(manifest, "Cat", { opcode: "operator_add" }, "input:ifelse:CONDITION", { x: 0, y: 0 })!;
+    expect(blocks.ifelse.inputs.CONDITION).toEqual([3, id, [1, [4, "10"]]]);
+    expect(blocks[id].parent).toBe("ifelse");
+  });
+
   it("drops a stack where it was released when nothing is under the pointer", () => {
     const manifest = fixture();
     const id = applyDrop(manifest, "Cat", { opcode: "looks_say" }, null, { x: 520, y: 260 })!;

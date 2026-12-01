@@ -334,6 +334,18 @@
   color: #fff;
   font-size: 11px;
 }
+
+.sb-input-drop {
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  border-radius: 999px;
+}
+.sb-editor--dragging .sb-input-drop[data-drop]:hover,
+.sb-editor--dragging .sb-input-drop[data-drop]:focus-within {
+  outline: 2px solid rgba(255, 255, 255, 0.75);
+  outline-offset: 1px;
+}
 .sb-slot--empty {
   min-width: 32px;
 }

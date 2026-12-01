@@ -4,6 +4,7 @@ import {
   appendBlock,
   deleteBlock,
   insertIntoMouth,
+  insertReporterIntoInput,
   insertTopLevel,
   renameParameter,
   serialize,
@@ -80,6 +81,24 @@ describe("appendBlock", () => {
 
   it("refuses a block that is not in the target", () => {
     expect(appendBlock(fixture(), "Cat", "nope", { opcode: "looks_say" })).toBeNull();
+  });
+});
+describe("insertReporterIntoInput", () => {
+  it("writes a reporter into a literal value slot and keeps its shadow", () => {
+    const manifest = fixture();
+    const id = insertReporterIntoInput(manifest, "Cat", "turn", "DEGREES", { opcode: "operator_add" })!;
+    const blocks = blocksOf(manifest);
+    expect(blocks.turn.inputs.DEGREES).toEqual([3, id, [1, [4, "15"]]]);
+    expect(blocks[id].parent).toBe("turn");
+  });
+
+  it("replaces an existing reporter instead of leaving it in the file", () => {
+    const manifest = fixture();
+    const first = insertReporterIntoInput(manifest, "Cat", "turn", "DEGREES", { opcode: "operator_add" })!;
+    const second = insertReporterIntoInput(manifest, "Cat", "turn", "DEGREES", { opcode: "operator_subtract" })!;
+    const blocks = blocksOf(manifest);
+    expect(blocks.turn.inputs.DEGREES?.[1]).toBe(second);
+    expect(blocks[first]).toBeUndefined();
   });
 });
 

@@ -8,6 +8,7 @@ import {
   type NewBlock,
   type ScratchManifest,
   deleteBlock,
+  insertReporterIntoInput,
   renameParameter,
   serialize,
   setField,
@@ -49,13 +50,22 @@ function connectionsIn(root: Element | null): Connection[] {
     if (!key) continue;
     const rect = element.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) continue;
+    const valueSlot = key.startsWith("input:");
     found.push(
-      key.startsWith("mouth:")
-        ? { key, left: rect.left + MOUTH_INDENT, right: rect.right, y: rect.top }
-        : { key, left: rect.left, right: rect.right, y: rect.bottom },
+      valueSlot
+        ? { key, left: rect.left, right: rect.right, y: rect.top + rect.height / 2 }
+        : key.startsWith("mouth:")
+          ? { key, left: rect.left + MOUTH_INDENT, right: rect.right, y: rect.top }
+          : { key, left: rect.left, right: rect.right, y: rect.bottom },
     );
   }
   return found;
+}
+
+/** A reporter or boolean can fill a value slot; statement blocks cannot. */
+function canAttachValue(opcode: string): boolean {
+  const shape = blockDefinition(opcode)?.shape;
+  return shape === "reporter" || shape === "boolean";
 }
 
 /** A hat has no notch above it and a reporter is not a statement: neither hangs off a stack. */
@@ -211,8 +221,14 @@ export function ScratchEditorView({
   useEffect(() => {
     if (!dragging || !selected) return;
     const snapTo = (x: number, y: number): string | null => {
-      if (!dragOpcode.current || !canAttach(dragOpcode.current)) return null;
-      const connection = nearestConnection(dragConnections.current, {
+      const opcode = dragOpcode.current;
+      if (!opcode) return null;
+      const value = canAttachValue(opcode);
+      if (!value && !canAttach(opcode)) return null;
+      const connections = dragConnections.current.filter((connection) =>
+        value ? connection.key.startsWith("input:") : !connection.key.startsWith("input:"),
+      );
+      const connection = nearestConnection(connections, {
         x: x + PROBE_OFFSET.x,
         y: y + PROBE_OFFSET.y,
       });
@@ -226,7 +242,13 @@ export function ScratchEditorView({
       const spec: NewBlock = { opcode: dragOpcode.current ?? "" };
       if (!spec.opcode) return;
       edit(() => {
-        applyDrop(manifest, selected.name, spec, snapTo(x, y), at);
+        const drop = snapTo(x, y);
+        if (drop?.startsWith("input:")) {
+          const [, blockId, inputName] = drop.split(":");
+          insertReporterIntoInput(manifest, selected.name, blockId, inputName, spec);
+        } else {
+          applyDrop(manifest, selected.name, spec, drop, at);
+        }
       });
     };
     const move = (event: PointerEvent) => {
