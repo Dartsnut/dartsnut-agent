@@ -65,16 +65,18 @@ export function BlockStack({
   headId,
   activeDrop,
   markerOpcode,
+  onHeadPointerDown,
 }: {
   target: ScratchTarget;
   headId: string;
   activeDrop?: string | null;
   /** The block a drag is carrying, drawn as the gap it will leave. */
   markerOpcode?: string | null;
+  onHeadPointerDown?: React.PointerEventHandler<HTMLDivElement>;
 }) {
   return (
     <div className="sb-stack">
-      {stackFrom(target, headId).map((id) => (
+      {stackFrom(target, headId).map((id, index) => (
         <Fragment key={id}>
           <BlockSurface
             id={id}
@@ -84,6 +86,7 @@ export function BlockStack({
             inline={false}
             activeDrop={activeDrop}
             markerOpcode={markerOpcode}
+            onPointerDown={index === 0 ? onHeadPointerDown : undefined}
           />
           {markerOpcode && activeDrop === `after:${id}` ? <InsertMarker opcode={markerOpcode} /> : null}
         </Fragment>
@@ -125,6 +128,7 @@ function BlockSurface({
   inline,
   activeDrop,
   markerOpcode,
+  onPointerDown,
 }: {
   id?: string | null;
   opcode: string;
@@ -133,6 +137,7 @@ function BlockSurface({
   inline: boolean;
   activeDrop?: string | null;
   markerOpcode?: string | null;
+  onPointerDown?: React.PointerEventHandler<HTMLDivElement>;
 }) {
   const editor = useContext(EditorContext);
   const definition = blockDefinition(opcode);
@@ -172,7 +177,7 @@ function BlockSurface({
 
   let firstRow = true;
   return (
-    <div className={className} style={colourStyle(colour)} title={noop ? NOOP_REASON : undefined} data-opcode={opcode}>
+    <div className={className} style={colourStyle(colour)} title={noop ? NOOP_REASON : undefined} data-opcode={opcode} onPointerDown={onPointerDown}>
       {lines.map((line, index) => {
         if (line.kind === "mouth") {
           const inputName = line.arg.name ?? "";

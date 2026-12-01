@@ -6,6 +6,7 @@ import {
   insertIntoMouth,
   insertReporterIntoInput,
   insertTopLevel,
+  moveTopLevel,
   renameParameter,
   serialize,
   setField,
@@ -111,6 +112,15 @@ it("replaces a nested reporter in a value slot", () => {
   expect(blocks[first].inputs.OPERAND1?.[1]).toBe(second);
   expect(blocks.ifelse.inputs.CONDITION?.[1]).toBe(first);
 });
+describe("moveTopLevel", () => {
+  it("moves a script head without changing its structure", () => {
+    const manifest = fixture();
+    expect(moveTopLevel(manifest, "Cat", "hat", 180, 220)).toBe(true);
+    expect(blocksOf(manifest).hat).toMatchObject({ x: 180, y: 220, next: "move", topLevel: true });
+    expect(moveTopLevel(manifest, "Cat", "move", 1, 2)).toBe(false);
+  });
+});
+
 describe("insertTopLevel", () => {
   it("makes a head of its own at the drop position", () => {
     const manifest = fixture();

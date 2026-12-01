@@ -154,6 +154,11 @@
   position: absolute;
 }
 
+.sb-script--moving {
+  cursor: grabbing;
+  z-index: 2;
+}
+
 /* ---- blocks ----
 
    A block is a bar: a row of text and inputs over a skin. The skin is a

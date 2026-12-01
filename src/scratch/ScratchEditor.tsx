@@ -9,6 +9,7 @@ import {
   type ScratchManifest,
   deleteBlock,
   insertReporterIntoInput,
+  moveTopLevel,
   renameParameter,
   serialize,
   setField,
@@ -158,6 +159,13 @@ interface Drag {
   drop: string | null;
 }
 
+interface ScriptMove {
+  blockId: string;
+  x: number;
+  y: number;
+  offsetX: number;
+  offsetY: number;
+}
 /** The loaded project: sprite list, palette and script canvas. */
 export function ScratchEditorView({
   fileName,
@@ -187,8 +195,10 @@ export function ScratchEditorView({
    */
   const [note, setNote] = useState("Edits stay in the app until you save");
   const [drag, setDrag] = useState<Drag | null>(null);
+  const [scriptMove, setScriptMove] = useState<ScriptMove | null>(null);
   const dragOpcode = useRef<string | null>(null);
   const dragConnections = useRef<Connection[]>([]);
+  const scriptMoveRef = useRef<ScriptMove | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
 
   const targets = useMemo(() => orderedTargets(readProject(manifest)), [manifest, revision]);
@@ -224,7 +234,7 @@ export function ScratchEditorView({
     [manifest, selected, edit],
   );
 
-  const dragging = drag !== null;
+  const dragging = drag !== null || scriptMove !== null;
   useEffect(() => {
     onDraggingChange?.(dragging);
   }, [dragging, onDraggingChange]);
@@ -232,7 +242,7 @@ export function ScratchEditorView({
   useEffect(() => () => onDraggingChange?.(false), [onDraggingChange]);
 
   useEffect(() => {
-    if (!dragging || !selected) return;
+    if (!drag || !selected) return;
     const snapTo = (x: number, y: number): string | null => {
       const opcode = dragOpcode.current;
       if (!opcode) return null;
@@ -287,6 +297,29 @@ export function ScratchEditorView({
       window.removeEventListener("pointercancel", cancel);
     };
   }, [dragging, selected, manifest, edit]);
+  useEffect(() => {
+    if (!scriptMove || !selected) return;
+    const move = (event: PointerEvent) => {
+      const rect = canvasRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      setScriptMove((current) => current ? { ...current, x: Math.max(0, Math.round(event.clientX - rect.left - current.offsetX)), y: Math.max(0, Math.round(event.clientY - rect.top - current.offsetY)) } : current);
+    };
+    const finish = () => {
+      const current = scriptMoveRef.current;
+      if (current) edit(() => moveTopLevel(manifest, selected.name, current.blockId, current.x, current.y));
+      scriptMoveRef.current = null;
+      setScriptMove(null);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", finish, { once: true });
+    window.addEventListener("pointercancel", finish, { once: true });
+    return () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+    };
+  }, [scriptMove, selected, manifest, edit]);
+
 
   const startDrag = (opcode: string) => (event: React.PointerEvent) => {
     event.preventDefault();
@@ -295,6 +328,19 @@ export function ScratchEditorView({
     setDrag({ opcode, x: event.clientX, y: event.clientY, drop: null });
   };
 
+  const startScriptMove = (blockId: string) => (event: React.PointerEvent) => {
+    if ((event.target as HTMLElement).closest("button, input, select, .sb-input-drop, .sb-mouth")) return;
+    const block = selected?.blocks[blockId];
+    const canvas = canvasRef.current;
+    if (!selected || !block || !canvas || block.parent !== null || block.topLevel !== true) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = block.x ?? 24;
+    const y = block.y ?? 24;
+    const next = { blockId, x, y, offsetX: event.clientX - rect.left - x, offsetY: event.clientY - rect.top - y };
+    event.preventDefault();
+    scriptMoveRef.current = next;
+    setScriptMove(next);
+  };
   const save = async () => {
     if (!saveProject) return;
     setSaving("saving");
@@ -380,6 +426,8 @@ export function ScratchEditorView({
             canvasRef={canvasRef}
             activeDrop={drag?.drop ?? null}
             markerOpcode={drag?.opcode ?? null}
+            onHeadPointerDown={selected ? startScriptMove : undefined}
+            moving={scriptMove}
           />
         </EditorContext.Provider>
       </div>
@@ -434,11 +482,15 @@ function ScriptCanvas({
   canvasRef,
   activeDrop,
   markerOpcode,
+  onHeadPointerDown,
+  moving,
 }: {
   target: ScratchTarget | null;
   canvasRef: React.MutableRefObject<HTMLDivElement | null>;
   activeDrop: string | null;
   markerOpcode: string | null;
+  onHeadPointerDown?: (blockId: string) => (event: React.PointerEvent) => void;
+  moving: ScriptMove | null;
 }) {
   const scripts = useMemo(() => (target ? scriptsOf(target) : []), [target]);
   const bounds = useMemo(() => {
@@ -453,12 +505,17 @@ function ScriptCanvas({
     <main className="sb-canvas-wrap" aria-label={`Scripts for ${target.name}`}>
       <div className="sb-canvas" ref={canvasRef} style={{ width: bounds.width, height: bounds.height }}>
         {scripts.map((script) => (
-          <div className="sb-script" key={script.id} style={{ left: script.x, top: script.y }}>
+          <div
+            className={`sb-script${moving?.blockId === script.id ? " sb-script--moving" : ""}`}
+            key={script.id}
+            style={{ left: moving?.blockId === script.id ? moving.x : script.x, top: moving?.blockId === script.id ? moving.y : script.y }}
+          >
             <BlockStack
               target={target}
               headId={script.id}
               activeDrop={activeDrop}
               markerOpcode={markerOpcode}
+              onHeadPointerDown={onHeadPointerDown?.(script.id)}
             />
           </div>
         ))}

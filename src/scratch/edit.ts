@@ -157,6 +157,15 @@ export function insertTopLevel(manifest: ScratchManifest, target: string, spec: 
   return make(blocks, spec, { parent: null, next: null, topLevel: true, x, y });
 }
 
+/** Move an existing top-level script without changing its block structure. */
+export function moveTopLevel(manifest: ScratchManifest, target: string, blockId: string, x: number, y: number): boolean {
+  const block = blocksOf(manifest, target)?.[blockId];
+  if (!block || !block.topLevel || block.parent !== null) return false;
+  block.x = x;
+  block.y = y;
+  return true;
+}
+
 /**
  * Put `spec` at the head of a statement input's stack — the mouth of a C-block.
  *
