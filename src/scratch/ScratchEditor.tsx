@@ -310,13 +310,17 @@ export function ScratchEditorView({
       scriptMoveRef.current = null;
       setScriptMove(null);
     };
+    const cancel = () => {
+      scriptMoveRef.current = null;
+      setScriptMove(null);
+    };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", finish, { once: true });
-    window.addEventListener("pointercancel", finish, { once: true });
+    window.addEventListener("pointercancel", cancel, { once: true });
     return () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", finish);
-      window.removeEventListener("pointercancel", finish);
+      window.removeEventListener("pointercancel", cancel);
     };
   }, [scriptMove, selected, manifest, edit]);
 
