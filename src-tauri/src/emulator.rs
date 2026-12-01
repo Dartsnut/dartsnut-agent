@@ -1179,26 +1179,11 @@ impl EmulatorCore {
             }
             "reload_widget" => {
                 self.state.last_error = None;
-                // A *running* engine is reset in place, not restarted (ADR-0005);
-                // with no child yet there is nothing to reset, so the first
-                // reload is still the launch.
-                if drives_control_file(self.state.widget_type.as_deref().unwrap_or(""))
-                    && self.child.is_some()
-                {
-                    let result = self
-                        .control
-                        .as_mut()
-                        .ok_or_else(|| "no control file for this workspace".to_owned())
-                        .and_then(|control| control.green_flag());
-                    match result {
-                        Ok(seq) => {
-                            self.state.status = "Green flag".to_owned();
-                            self.queue_log(format!("green flag seq={seq}"), "stdout");
-                        }
-                        Err(error) => self.fail(action, &error),
-                    }
-                    return;
-                }
+                // A reload is a relaunch, always (ADR-0005). A Scratch engine
+                // reads its archive once, at launch, so answering this with a
+                // green flag replayed the file it already had — after a
+                // workspace switch the reload button did nothing, and a save
+                // never reached the run. The flag is its own command.
                 self.queue_log(
                     format!(
                         "reload_widget requested for {}",
