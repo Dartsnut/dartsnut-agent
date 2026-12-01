@@ -4,7 +4,7 @@ import { blockLayout, proccodeParams, proccodeSegments, type BlockLine, type Seg
 import { blockOutline, MOUTH_INDENT, NOTCH_X, type BlockEdge } from "./blockShape";
 import { fieldText, inputValue, proccodeOf, stackFrom, substack, type ScratchBlock, type ScratchTarget } from "./project";
 import type { BlockArgument, CategoryColour } from "./vocabulary";
-import { blockDefinition, categoryColour, isNoop, menuLabel } from "./vocabulary";
+import { blockDefinition, categoryColour, isNoop, menuLabel, valueConnectionKind } from "./vocabulary";
 import "./scratchEditor.css";
 
 /** The colour a category is drawn in, and the name its group carries in the palette. */
@@ -217,7 +217,14 @@ function BlockSurface({
             style={barStyle(outline, tabX)}
           >
             {line.segments.map((segment, position) => (
-              <SegmentView key={position} segment={segment} target={target} block={block} blockId={id} />
+              <SegmentView
+                key={position}
+                segment={segment}
+                target={target}
+                block={block}
+                blockId={id}
+                activeDrop={activeDrop}
+              />
             ))}
             {head && noop ? <span className="sb-noop">noop</span> : null}
             {head && !inline && editor && id ? (
@@ -259,11 +266,13 @@ function SegmentView({
   target,
   block,
   blockId,
+  activeDrop,
 }: {
   segment: Segment;
   target: ScratchTarget | null;
   block: ScratchBlock | null;
   blockId?: string | null;
+  activeDrop?: string | null;
 }) {
   const editor = useContext(EditorContext);
   if (segment.kind === "text") return <span className="sb-text">{segment.text}</span>;
@@ -291,7 +300,7 @@ function SegmentView({
       />
     );
   }
-  return <ArgView arg={segment.arg} target={target} block={block} blockId={blockId} />;
+  return <ArgView arg={segment.arg} target={target} block={block} blockId={blockId} activeDrop={activeDrop} />;
 }
 
 /**
@@ -307,11 +316,13 @@ function ArgView({
   target,
   block,
   blockId,
+  activeDrop,
 }: {
   arg: BlockArgument;
   target: ScratchTarget | null;
   block: ScratchBlock | null;
   blockId?: string | null;
+  activeDrop?: string | null;
 }): ReactNode {
   const editor = useContext(EditorContext);
   if (arg.icon) return null;
@@ -348,13 +359,16 @@ function ArgView({
   if (target && block) {
     const value = inputValue(target, block, arg.name ?? "");
     const drop = editor && blockId ? `input:${blockId}:${arg.name ?? ""}` : undefined;
+    const active = drop !== undefined && drop === activeDrop;
+    const valueKind = valueConnectionKind(arg);
+    const className = `sb-input-drop${active ? " sb-input-drop--active" : ""}`;
     if (value.kind === "block") {
       const inner = target.blocks[value.id];
-      return <span className="sb-input-drop" data-drop={drop}><BlockSurface opcode={inner.opcode} target={target} block={inner} inline /></span>;
+      return <span className={className} data-drop={drop} data-value-kind={valueKind ?? undefined}><BlockSurface opcode={inner.opcode} target={target} block={inner} inline activeDrop={activeDrop} /></span>;
     }
     if (editor && blockId) {
       return (
-        <span className="sb-input-drop" data-drop={drop}>
+        <span className={className} data-drop={drop} data-value-kind={valueKind ?? undefined}>
           <InlineValue
             key={`${blockId}:${arg.name ?? ""}:${value.kind === "text" ? value.text : ""}`}
             text={value.kind === "text" ? value.text : ""}

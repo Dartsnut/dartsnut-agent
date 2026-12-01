@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BlockStack, CATEGORY_ORDER, type BlockEditor, EditorContext, PaletteBlock, categoryName } from "./BlockView";
 import { applyDrop } from "./drop";
 import { MOUTH_INDENT } from "./blockShape";
-import { type Connection, nearestConnection } from "./snap";
+import { canConnectValue, type Connection, nearestConnection } from "./snap";
 import {
   type NewBlock,
   type ScratchManifest,
@@ -14,8 +14,8 @@ import {
   setField,
   setInputValue,
 } from "./edit";
+import { blockDefinition, paletteOpcodes, valueConnectionKind } from "./vocabulary";
 import { type ScratchJsonResult, type ScratchTarget, orderedTargets, readProject, scriptsOf } from "./project";
-import { blockDefinition, paletteOpcodes } from "./vocabulary";
 
 type LoadState =
   | { status: "loading" }
@@ -53,7 +53,7 @@ function connectionsIn(root: Element | null): Connection[] {
     const valueSlot = key.startsWith("input:");
     found.push(
       valueSlot
-        ? { key, left: rect.left, right: rect.right, y: rect.top + rect.height / 2 }
+        ? { key, left: rect.left, right: rect.right, y: rect.top + rect.height / 2, valueKind: element.dataset.valueKind as Connection["valueKind"] }
         : key.startsWith("mouth:")
           ? { key, left: rect.left + MOUTH_INDENT, right: rect.right, y: rect.top }
           : { key, left: rect.left, right: rect.right, y: rect.bottom },
@@ -63,9 +63,9 @@ function connectionsIn(root: Element | null): Connection[] {
 }
 
 /** A reporter or boolean can fill a value slot; statement blocks cannot. */
-function canAttachValue(opcode: string): boolean {
+function canAttachValue(opcode: string, target: Connection["valueKind"]): boolean {
   const shape = blockDefinition(opcode)?.shape;
-  return shape === "reporter" || shape === "boolean";
+  return target !== undefined && shape !== undefined && canConnectValue(shape, target);
 }
 
 /** A hat has no notch above it and a reporter is not a statement: neither hangs off a stack. */
@@ -223,10 +223,10 @@ export function ScratchEditorView({
     const snapTo = (x: number, y: number): string | null => {
       const opcode = dragOpcode.current;
       if (!opcode) return null;
-      const value = canAttachValue(opcode);
+      const value = blockDefinition(opcode)?.shape === "reporter" || blockDefinition(opcode)?.shape === "boolean";
       if (!value && !canAttach(opcode)) return null;
       const connections = dragConnections.current.filter((connection) =>
-        value ? connection.key.startsWith("input:") : !connection.key.startsWith("input:"),
+        value ? canAttachValue(opcode, connection.valueKind) : connection.valueKind === undefined,
       );
       const connection = nearestConnection(connections, {
         x: x + PROBE_OFFSET.x,

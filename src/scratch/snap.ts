@@ -8,6 +8,7 @@
  * a block's upper half is nearer the connection above it than its own, so a drop
  * opens the gap above the block rather than under it.
  */
+import type { BlockShape, ValueConnectionKind } from "./vocabulary";
 
 export interface Connection {
   /** The `data-drop` key the connection was read from. */
@@ -16,6 +17,14 @@ export interface Connection {
   left: number;
   right: number;
   y: number;
+  /** Value-slot type; absent for statement and mouth connections. */
+  valueKind?: ValueConnectionKind;
+}
+
+/** Whether a dragged block shape may occupy a value connection. */
+export function canConnectValue(shape: BlockShape, target: ValueConnectionKind): boolean {
+  if (shape !== "reporter" && shape !== "boolean") return false;
+  return target !== "boolean" || shape === "boolean";
 }
 
 export interface Point {

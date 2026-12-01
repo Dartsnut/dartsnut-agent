@@ -123,6 +123,20 @@ describe("drawing a palette entry", () => {
   });
 });
 
+
+describe("value-slot drop targets", () => {
+  it("marks the snapped value slot, not just the hovered slot", () => {
+    const target = readProject({
+      targets: [{ name: "Specimen", blocks: { move: { opcode: "motion_movesteps", next: null, parent: null, topLevel: true, x: 0, y: 0, inputs: { STEPS: [1, [4, "10"]] }, fields: {} } } }],
+    }).targets[0];
+    const markup = renderToStaticMarkup(
+      <EditorContext.Provider value={{ setInput() {}, setField() {}, renameParameter() {}, remove() {} }}>
+        <BlockStack target={target} headId="move" activeDrop="input:move:STEPS" markerOpcode="operator_add" />
+      </EditorContext.Provider>,
+    );
+    expect(markup).toContain('sb-input-drop sb-input-drop--active" data-drop="input:move:STEPS"');
+  });
+});
 describe("drawing a custom block", () => {
   const manifest = {
     targets: [

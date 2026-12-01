@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-
-import { type Connection, SNAP_RADIUS, nearestConnection } from "./snap";
+import { blockDefinition, valueConnectionKind } from "./vocabulary";
+import { canConnectValue, type Connection, SNAP_RADIUS, nearestConnection } from "./snap";
 
 /** A row spanning 100…240, the way a bar of one stack does. */
 const at = (key: string, y: number, left = 100, right = 240): Connection => ({ key, left, right, y });
@@ -51,5 +51,18 @@ describe("nearestConnection", () => {
 
   it("has no opinion about an empty workspace", () => {
     expect(nearestConnection([], { x: 0, y: 0 })).toBeNull();
+  });
+});
+
+describe("value connection compatibility", () => {
+  it("accepts reporters in generic inputs and rejects them in boolean inputs", () => {
+    const generic = valueConnectionKind(blockDefinition("operator_lt")!.args[0]);
+    const boolean = valueConnectionKind(blockDefinition("control_if")!.args[0]);
+    expect(generic).toBe("value");
+    expect(boolean).toBe("boolean");
+    expect(canConnectValue("reporter", generic!)).toBe(true);
+    expect(canConnectValue("boolean", generic!)).toBe(true);
+    expect(canConnectValue("reporter", boolean!)).toBe(false);
+    expect(canConnectValue("boolean", boolean!)).toBe(true);
   });
 });

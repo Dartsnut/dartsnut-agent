@@ -22,6 +22,9 @@ export interface BlockArgument {
   menu?: string;
 }
 
+export type ValueConnectionKind = "value" | "boolean";
+
+
 export interface BlockDefinition {
   category: string;
   label: string;
@@ -73,6 +76,14 @@ export function paletteOpcodes(): string[] {
   return Object.keys(blocks)
     .filter((opcode) => blocks[opcode].implemented && blocks[opcode].label.trim() !== "")
     .sort();
+}
+
+/** The kind a value connection accepts, or null for non-value arguments. */
+export function valueConnectionKind(argument: BlockArgument): ValueConnectionKind | null {
+  if (argument.type === "input_boolean") return "boolean";
+  if (argument.type !== "input_value") return null;
+  const check = Array.isArray(argument.check) ? argument.check : [argument.check];
+  return check.includes("Boolean") ? "boolean" : "value";
 }
 
 /**
