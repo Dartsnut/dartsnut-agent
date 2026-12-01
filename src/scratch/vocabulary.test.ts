@@ -35,6 +35,13 @@ describe("the generated block vocabulary", () => {
     expect(uncoloured).toEqual([]);
   });
 
+  it("marks set drag mode, the one mouse block with no gesture", () => {
+    // ADR-0007: a dart hit is the pointer, so there is nothing for drag mode to
+    // do on a panel, and the mark comes from the table rather than an override.
+    expect(isNoop("sensing_setdragmode")).toBe(true);
+    expect(paletteOpcodes()).not.toContain("sensing_setdragmode");
+  });
+
   it("offers the palette only what the device can run", () => {
     expect(paletteOpcodes()).toContain("pen_stamp");
     expect(paletteOpcodes()).not.toContain("music_playDrumForBeats");

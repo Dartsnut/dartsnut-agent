@@ -30,7 +30,8 @@
     "e2e:up": "npm --prefix ../dartsnut-community-api run e2e:up",
     "e2e:down": "npm --prefix ../dartsnut-community-api run e2e:down",
     "test:e2e": "npm --prefix ../dartsnut-community-api run test:e2e && pnpm run test:e2e:agent",
-    "gen:vocabulary": "node scripts/gen-block-vocabulary.mjs"
+    "gen:vocabulary": "node scripts/gen-block-vocabulary.mjs",
+    "check:vocabulary": "node scripts/gen-block-vocabulary.mjs --engine-python \"${DARTSNUT_SCRATCH_ENGINE_PYTHON:-../pydartsnut-scratch/.venv/bin/python}\" --out /tmp/dartsnut-vocabulary.json && git diff --no-index --stat src/scratch/vocabulary.json /tmp/dartsnut-vocabulary.json && echo vocabulary is up to date"
   },
   "dependencies": {
     "@dartsnut/desktop-contracts": "workspace:*",
