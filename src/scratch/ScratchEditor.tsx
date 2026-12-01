@@ -50,10 +50,23 @@ function connectionsIn(root: Element | null): Connection[] {
     if (!key) continue;
     const rect = element.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) continue;
+    let depth = 0;
+    for (let parent = element.parentElement; parent && parent !== root; parent = parent.parentElement) {
+      if (parent.dataset.drop) depth += 1;
+    }
     const valueSlot = key.startsWith("input:");
     found.push(
       valueSlot
-        ? { key, left: rect.left, right: rect.right, y: rect.top + rect.height / 2, valueKind: element.dataset.valueKind as Connection["valueKind"] }
+        ? {
+            key,
+            left: rect.left,
+            right: rect.right,
+            y: rect.top + rect.height / 2,
+            top: rect.top,
+            bottom: rect.bottom,
+            depth,
+            valueKind: element.dataset.valueKind as Connection["valueKind"],
+          }
         : key.startsWith("mouth:")
           ? { key, left: rect.left + MOUTH_INDENT, right: rect.right, y: rect.top }
           : { key, left: rect.left, right: rect.right, y: rect.bottom },

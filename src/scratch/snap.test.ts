@@ -55,14 +55,24 @@ describe("nearestConnection", () => {
 });
 
 describe("value connection compatibility", () => {
-  it("accepts reporters in generic inputs and rejects them in boolean inputs", () => {
+  it("accepts only matching Scratch shapes", () => {
     const generic = valueConnectionKind(blockDefinition("operator_lt")!.args[0]);
     const boolean = valueConnectionKind(blockDefinition("control_if")!.args[0]);
     expect(generic).toBe("value");
     expect(boolean).toBe("boolean");
     expect(canConnectValue("reporter", generic!)).toBe(true);
-    expect(canConnectValue("boolean", generic!)).toBe(true);
+    expect(canConnectValue("boolean", generic!)).toBe(false);
     expect(canConnectValue("reporter", boolean!)).toBe(false);
     expect(canConnectValue("boolean", boolean!)).toBe(true);
+  });
+
+  it("chooses the deepest nested slot contained by the pointer", () => {
+    const connections: Connection[] = [
+      { key: "input:outer:CONDITION", left: 100, right: 260, y: 120, top: 100, bottom: 140, depth: 0, valueKind: "boolean" },
+      { key: "input:inner:OPERAND1", left: 110, right: 170, y: 120, top: 110, bottom: 130, depth: 1, valueKind: "value" },
+      { key: "input:inner:OPERAND2", left: 180, right: 240, y: 120, top: 110, bottom: 130, depth: 1, valueKind: "value" },
+    ];
+    expect(nearestConnection(connections, { x: 120, y: 120 })?.key).toBe("input:inner:OPERAND1");
+    expect(nearestConnection(connections, { x: 220, y: 120 })?.key).toBe("input:inner:OPERAND2");
   });
 });

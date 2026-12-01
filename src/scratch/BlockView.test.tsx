@@ -136,7 +136,26 @@ describe("value-slot drop targets", () => {
     );
     expect(markup).toContain('sb-input-drop sb-input-drop--active" data-drop="input:move:STEPS"');
   });
+  it("exposes inputs inside a nested reporter", () => {
+    const target = readProject({
+      targets: [{
+        name: "Specimen",
+        blocks: {
+          say: { opcode: "looks_say", next: null, parent: null, topLevel: true, x: 0, y: 0, inputs: { MESSAGE: [3, "compare"] }, fields: {} },
+          compare: { opcode: "operator_lt", next: null, parent: "say", inputs: { OPERAND1: [1, [4, "x"]], OPERAND2: [1, [4, "y"]] }, fields: {} },
+        },
+      }],
+    }).targets[0];
+    const markup = renderToStaticMarkup(
+      <EditorContext.Provider value={{ setInput() {}, setField() {}, renameParameter() {}, remove() {} }}>
+        <BlockStack target={target} headId="say" />
+      </EditorContext.Provider>,
+    );
+    expect(markup).toContain('data-drop="input:compare:OPERAND1"');
+    expect(markup).toContain('data-drop="input:compare:OPERAND2"');
+  });
 });
+
 describe("drawing a custom block", () => {
   const manifest = {
     targets: [

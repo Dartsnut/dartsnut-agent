@@ -19,12 +19,15 @@ export interface Connection {
   y: number;
   /** Value-slot type; absent for statement and mouth connections. */
   valueKind?: ValueConnectionKind;
+  /** Bounds and nesting depth for value slots, used to prefer the deepest hit. */
+  top?: number;
+  bottom?: number;
+  depth?: number;
 }
 
 /** Whether a dragged block shape may occupy a value connection. */
 export function canConnectValue(shape: BlockShape, target: ValueConnectionKind): boolean {
-  if (shape !== "reporter" && shape !== "boolean") return false;
-  return target !== "boolean" || shape === "boolean";
+  return shape === (target === "boolean" ? "boolean" : "reporter");
 }
 
 export interface Point {
@@ -38,15 +41,27 @@ export const SNAP_RADIUS = 48;
 /**
  * The connection a drag is closest to, or null when none is within reach.
  *
- * Ties go to the upper connection, then the leftmost, so two stacked bars a
- * hair apart resolve the same way every time.
+ * A value slot may contain another reporter, so its outer connection's box can
+ * contain several inner connections. Scratch chooses the innermost slot under
+ * the pointer before measuring distance; otherwise the outer reporter wins by
+ * its larger box and nested editing is impossible.
  */
 export function nearestConnection(connections: Connection[], point: Point, radius = SNAP_RADIUS): Connection | null {
+  const contained = connections.filter(
+    (connection) =>
+      connection.valueKind !== undefined &&
+      connection.top !== undefined &&
+      connection.bottom !== undefined &&
+      point.x >= connection.left &&
+      point.x <= connection.right &&
+      point.y >= connection.top &&
+      point.y <= connection.bottom,
+  );
+  const deepest = contained.length ? Math.max(...contained.map((connection) => connection.depth ?? 0)) : -1;
+  const candidates = deepest >= 0 ? contained.filter((connection) => (connection.depth ?? 0) === deepest) : connections;
   let best: Connection | null = null;
   let bestDistance = Number.POSITIVE_INFINITY;
-  for (const connection of connections) {
-    // Distance to the row, not to a corner: a foot can be two hundred pixels
-    // wide, and aiming at the middle of it must count as aiming at it.
+  for (const connection of candidates) {
     const across = point.x < connection.left ? connection.left - point.x : point.x > connection.right ? point.x - connection.right : 0;
     const distance = Math.hypot(across, connection.y - point.y);
     if (distance > radius) continue;
