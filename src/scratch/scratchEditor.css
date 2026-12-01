@@ -19,6 +19,8 @@
   padding: 6px 12px;
   border-bottom: 1px solid var(--edge, #1e293b);
   font-size: 12px;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }
 .sb-editor__file {
   font-weight: 600;
