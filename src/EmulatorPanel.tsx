@@ -15,6 +15,7 @@ import {
 } from "@dartsnut/emulator-protocol";
 import { cn } from "./cn";
 import { DART_LEGEND_INDEXES, resolveDartShortcut } from "./emulatorDarts";
+import { toDartCoord } from "./emulatorDartCoord";
 import {
   CAPTURE_ZOOMS,
   captureOutputSizes,
@@ -85,6 +86,10 @@ const EMULATOR_BUTTON_KEYS: Record<string, "A" | "B" | "UP" | "DOWN" | "LEFT" | 
   s: "DOWN",
   a: "LEFT",
   d: "RIGHT",
+  arrowup: "UP",
+  arrowdown: "DOWN",
+  arrowleft: "LEFT",
+  arrowright: "RIGHT",
 };
 
 const BRIDGE_DEBUG_PREFIX = "[bridge]";
@@ -880,23 +885,6 @@ export function EmulatorPanel({
     const x = Math.floor((event.clientX - rect.left) * scaleX);
     const y = Math.floor((event.clientY - rect.top) * scaleY);
     return { x, y };
-  }
-
-  function toDartCoord(x: number, y: number) {
-    const DART_OFFSET_X = 38;
-    const DART_OFFSET_Y = 38;
-    const SCALE_FACTOR = 4;
-    const DART_COORD_SCALE = 299;
-    const DART_COORD_OFFSET = 1800;
-    if (x < DART_OFFSET_X || x > DART_OFFSET_X + 512 || y < DART_OFFSET_Y || y > DART_OFFSET_Y + 512) {
-      return null;
-    }
-    const boardX = Math.floor((x - DART_OFFSET_X) / SCALE_FACTOR);
-    const boardY = Math.floor((y - DART_OFFSET_Y) / SCALE_FACTOR);
-    return {
-      x: boardX * DART_COORD_SCALE + DART_COORD_OFFSET,
-      y: boardY * DART_COORD_SCALE + DART_COORD_OFFSET,
-    };
   }
 
   return (
