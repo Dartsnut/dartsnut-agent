@@ -311,7 +311,12 @@ export function ScratchEditorView({
     };
     const finish = () => {
       const current = scriptMoveRef.current;
-      if (current) edit(() => moveTopLevel(manifest, selected.name, current.blockId, current.x, current.y));
+      if (current && moveTopLevel(manifest, selected.name, current.blockId, current.x, current.y)) {
+        setDirty(true);
+        setSaving("idle");
+        setSaveMessage("");
+        setRevision((value) => value + 1);
+      }
       scriptMoveRef.current = null;
       setScriptMove(null);
     };
