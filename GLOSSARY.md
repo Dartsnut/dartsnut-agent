@@ -45,7 +45,7 @@ One of the stage's 480×360 coordinate units — the space Scratch scripts, spri
 _Avoid_: pixel, stage pixel, point
 
 **Stage area**:
-The 128×96 region at the top of the panel that the stage is painted into, a uniform 3.75:1 reduction preserving the 4:3 aspect. It is the engine's render target, so collision and pixel sampling happen at this size.
+The 128×96 region at the top of the panel that the stage is painted into, a uniform 3.75:1 reduction preserving the 4:3 aspect. It is the engine's render target, so collision and pixel sampling happen at this size, and it is what a project is authored for — not a preview of a 480×360 canvas. Art thinner than the 3.75 **stage units** one texel spans does not exist on it.
 _Avoid_: render area, viewport, framebuffer, canvas size
 
 **Panel**:

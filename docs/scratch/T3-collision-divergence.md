@@ -142,21 +142,89 @@ So `touching colour` diverges by *losing* small colour matches (a 2-unit dot is 
 it at 128×96), the opposite of the silhouette rule. Colour regions under ~7.5 units across
 must not be relied on.
 
+## Corpus measurement (2026-12-01)
+
+The synthetic sweep above measured a *coverage* mask — an 8× supersample reduced by box mean.
+The engine builds no such thing. `Renderer.ink_mask` draws the costume onto the lattice and
+takes `alpha > 0`, and no `SamplingMode` changes that: a destination texel reports the source
+pixel at its centre, not the mean of everything under it. So the shipped rule is
+**texel-centre**, and its error is not the one the synthetic sweep predicted.
+
+Harness: `docs/scratch/collision_corpus.py`. It answers every `touching (sprite)` the project
+asks twice at the same state — once on the 128×96 lattice the engine ships, once on the 1-unit
+lattice scratch-vm samples — and counts where they differ. Same engine, same rule, same
+costumes; only the lattice changes. A third column, `coverage`, grows each mask one texel, which
+is what "ink if any part was covered" would approximate.
+
+### The band, on costumes the projects actually ship
+
+Walking one sprite into the other at 0.05-unit steps; `first` is where that lattice first
+reports contact. Positive band = 128 fires early; negative = 128 misses.
+
+| pair | project | axis | 128 texel-centre | 128 coverage | 480 | band (centre) |
+|---|---|---|---|---|---|---|
+| Bird → Pipe | Flappy Bird! | x | 36.35 | 40.10 | 37.45 | **−1.10** |
+| Bird → Ground2 | Flappy Bird! | y | 32.85 | 36.60 | 34.50 | **−1.65** |
+| 角色1 → Balloon1 | 打气球 | y | 89.35 | 93.10 | 94.55 | **−5.20** |
+| Block-S → Balloon1 | 打气球 | y | 106.30 | 110.05 | 108.40 | **−2.10** |
+
+The coverage column reproduces the synthetic sweep's sign and roughly its size (+2.65 to +3.75
+early). The centre column reverses it, and not within one texel: 角色1 → Balloon1 misses by 5.20
+units, more than a texel, because neither shape's ink lands on the lattice texels the other
+occupies. A miss is not bounded the way a phantom is.
+
+### On a run
+
+Deterministic runs with `random.seed` fixed. Flappy is driven by a start click on
+`button.start2`, then a flap whenever the bird drops past a threshold (four thresholds × three
+seeds). 打气球 is driven by a tap every 6, 10 or 14 ticks (three × three seeds).
+
+| project | runs | queries | disagreements | rate | sign | what it did |
+|---|---|---|---|---|---|---|
+| Flappy Bird! | 12 | 9,057 | 4 | 0.04% | 4 false−, 0 false+ | each affected run disagreed on one tick ≤ 2 ticks before the death it died anyway |
+| 打气球 | 9 | 8,593 | 60 | 0.70% | 60 false−, 0 false+ | contact starts one to three ticks later; where a balloon grazes the reticle's outer ring the pop is lost |
+
+No false positive was seen on either project, in any run.
+
+### What the demos had to change
+
+`Flappy Bird!.sb3`, `打气球.sb3`, `beerpong2.sb3`, `打地鼠2.sb3`, `射击靶.sb3` and `三子棋（完）.sb3`
+are on disk under `/Volumes/zhitai/Downloads/`; the census below is re-runnable with
+`docs/scratch/small_stage_census.py`.
+
+- **打气球** — its reticle (`角色1`, 234×180 at size 30) is a red target drawn as four-unit
+  strokes. At 3.75:1 that is 0.32 texels: the rings dissolve into 37 scattered texels, the
+  crosshair bar gone entirely, and a silhouette pass through the reticle keeps 62.1 of the 88.9
+  units a 480 sweep walks. Thickening the strokes to sixteen (`stroke-width="4"` → `"16"` in
+  `4e656778…svg`, one attribute) keeps 88.8 of 93.0 — the reticle is a solid target at 128×96
+  and its contact band is where it was. Seeded 900-tick runs, score at 480 vs 128: 12/11, 9/8,
+  14/13, 18/17, 17/16 before; 12/11, 9/8, 14/13, 18/18, 17/17 after. What remains is a graze:
+  a balloon at x 64.7 whose edge clips the outer ring at 480 and is too thin to exist at 128.
+- Everything else the census found is not a 128×96 problem: `射击靶`'s board (`center/A`,
+  `center/B`) and wand (`wand2`), `打地鼠2`'s wand, and `三子棋`'s game-over costumes are
+  `<image>` and `<text>`, which `SVGDOM` drops at every resolution. That is #43.
+
 ## Where this landed
 
-The *Consequences* paragraph of `docs/adr/0004-the-scratch-engine-renders-at-128x96.md` now states
-what the probe table above measures — early hits across a real gap, never a missed contact — and
-this note is the evidence behind it.
+The *Consequences* paragraph of `docs/adr/0004-the-scratch-engine-renders-at-128x96.md` states
+what the corpus measured — late hits, and misses on edge contact — and that the panel is the
+target, not a preview of a 480×360 one.
 
 ## Verdict on the decision
 
-The 128×96 decision survives. The divergence is one-sided (early hits only) and bounded by
-one texel. Whether one texel is below the corpus's per-frame movement is the corpus check
-that is still owed, and it is the only thing that could reopen the decision. It is not free: any
-`touching colour` on a region under ~7.5 units is lost, and any hitbox tuned tighter than
-4 units reads early. Both are documented limits, not defects — and both are things the
-engine can avoid only by rendering at 480×360, which ADR-0004 rejects for reasons that the
-measurement does not overturn.
+The 128×96 decision stands, and the corpus does not reopen it. Both alternatives were priced and
+both are rejected:
+
+- **Render at 480×360** (exact for collision): 172,800 pixels per frame instead of 12,288 on a
+  Raspberry Pi, and a full-size render path whose only consumer is one reporter.
+- **Coverage mask** (rasterise every sprite at 3.75× and box-reduce): removes the missed-hit
+  class for about 0.68 ms a tick, and gives collision a rule the pixels are not drawn with — a
+  texel that is not the colour you can see would count as ink.
+
+The premise decides it: a project is authored for the stage it runs on. At 128×96 art must be
+solid to exist and a collider must be a shape the lattice can resolve; where a demo failed that,
+the demo was fixed. Making the panel a preview of a 480×360 canvas would be supporting original
+Scratch outright, which is not the product.
 
 ## Re-running
 
@@ -166,6 +234,15 @@ python3 docs/scratch/collision_sweep.py
 
 Runs in ~2 s, writes the three tables above to stdout (no files touched). It needs `skia-python`
 and `numpy`; the recorded run used skia-python 144.1 and numpy 2.5.5 from a scratch venv.
+
+```sh
+docs/scratch/collision_corpus.py --sb3 "…/Flappy Bird!.sb3" --start-sprite button.start2 --ticks 400
+docs/scratch/collision_corpus.py --sb3 "…/打气球.sb3" --tap-every 10 --seed 2 --ticks 400
+```
+
+The corpus harness reads projects from disk and needs `pydartsnut-scratch` importable, so run it
+from a venv that has it installed. `docs/scratch/small_stage_census.py PROJECT.sb3 …` prints
+what each costume keeps at 128×96 — the check behind "author for the panel".
 
 To add a shape, append to the `shapes` dict in `main()` as a list of `("rect", cx, cy, w, h)`
 and `("circle", cx, cy, r)` primitives in stage units, y-up, centred on the origin; the
