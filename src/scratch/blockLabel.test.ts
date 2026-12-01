@@ -35,7 +35,15 @@ describe("laying out a block's label", () => {
 
   it("keeps both mouths of an if/else, with the else between them", () => {
     const lines = layout("control_if_else");
-    expect(lines.map((line) => (line.kind === "mouth" ? line.arg.name : line.segments.map((segment) => (segment.kind === "text" ? segment.text : segment.arg.name)).join(" ")))).toEqual([
+    const text = (line: BlockLine) =>
+      line.kind === "mouth"
+        ? line.arg.name
+        : line.segments
+            .map((segment) =>
+              segment.kind === "text" ? segment.text : segment.kind === "param" ? segment.name : segment.arg.name,
+            )
+            .join(" ");
+    expect(lines.map(text)).toEqual([
       "if CONDITION then",
       "SUBSTACK",
       "else",
@@ -64,6 +72,8 @@ describe("laying out a block's label", () => {
 
   it("keeps a dropdown's row free of stray whitespace segments", () => {
     const [line] = layout("looks_costumenumbername");
-    expect(line.kind === "row" && line.segments.every((segment) => segment.kind === "arg" || segment.text.trim() !== "")).toBe(true);
+    expect(
+      line.kind === "row" && line.segments.every((segment) => segment.kind !== "text" || segment.text.trim() !== ""),
+    ).toBe(true);
   });
 });

@@ -44,6 +44,9 @@ describe("the generated block vocabulary", () => {
 
   it("offers the palette only what the device can run", () => {
     expect(paletteOpcodes()).toContain("pen_stamp");
+    // A palette entry is a block you can read: the shadow menus and an empty
+    // custom call have no label to draw.
+    expect(paletteOpcodes().filter((opcode) => blockDefinition(opcode)!.label.trim() === "")).toEqual([]);
     expect(paletteOpcodes()).not.toContain("music_playDrumForBeats");
     expect(paletteOpcodes().length).toBeGreaterThan(0);
   });

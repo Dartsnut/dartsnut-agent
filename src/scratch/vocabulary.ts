@@ -67,8 +67,11 @@ export function categoryColour(category: string): CategoryColour {
 
 /** Every opcode the palette may offer, sorted so the UI does not reshuffle between loads. */
 export function paletteOpcodes(): string[] {
+  // A block with no label is drawn as an empty bar: the three shadow menus are
+  // drawn inside the block that owns them, and a custom call's shape comes from
+  // its mutation, which a palette entry has not got (#42).
   return Object.keys(blocks)
-    .filter((opcode) => blocks[opcode].implemented)
+    .filter((opcode) => blocks[opcode].implemented && blocks[opcode].label.trim() !== "")
     .sort();
 }
 

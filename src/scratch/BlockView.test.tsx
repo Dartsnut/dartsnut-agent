@@ -122,3 +122,75 @@ describe("drawing a palette entry", () => {
     expect(markup).not.toContain("sb-block--noop");
   });
 });
+
+describe("drawing a custom block", () => {
+  const manifest = {
+    targets: [
+      {
+        name: "Specimen",
+        blocks: {
+          define: {
+            opcode: "procedures_definition",
+            next: null,
+            parent: null,
+            topLevel: true,
+            x: 0,
+            y: 0,
+            inputs: { custom_block: [1, "proto"] },
+            fields: {},
+          },
+          proto: {
+            opcode: "procedures_prototype",
+            next: null,
+            parent: "define",
+            shadow: true,
+            inputs: {},
+            fields: {},
+            mutation: {
+              proccode: "throw %s with %b",
+              argumentids: '["input0","input1"]',
+              argumentnames: '["power","spin"]',
+              argumentdefaults: '["10","false"]',
+            },
+          },
+          call: {
+            opcode: "procedures_call",
+            next: null,
+            parent: null,
+            topLevel: true,
+            x: 0,
+            y: 200,
+            inputs: { input0: [1, [4, "7"]], input1: [2, [12, "false"]] },
+            fields: {},
+            mutation: {
+              proccode: "throw %s with %b",
+              argumentids: '["input0","input1"]',
+              argumentnames: '["power","spin"]',
+            },
+          },
+        },
+      },
+    ],
+  };
+  const target = readProject(manifest).targets[0];
+
+  it("draws a call's arguments in place of the proccode's parameters", () => {
+    const markup = renderToStaticMarkup(<BlockStack target={target} headId="call" />);
+    expect(markup).toContain("throw");
+    expect(markup).toContain("with");
+    expect(markup).not.toContain("%s");
+    // A read-only render has no editor context, so the slot is the literal.
+    expect(markup).toContain(">7<");
+    expect(markup).toContain(">false<");
+  });
+
+  it("draws a definition's parameters as the names it declared, and does not mark its prototype", () => {
+    const markup = renderToStaticMarkup(<BlockStack target={target} headId="define" />);
+    expect(markup).toContain("define");
+    expect(markup).toContain("sb-field--param");
+    expect(markup).toContain("power");
+    expect(markup).toContain("spin");
+    // The prototype is a shadow: the engine runs the definition it belongs to.
+    expect(markup).not.toContain("sb-block--noop");
+  });
+});

@@ -4,7 +4,15 @@ import { BlockStack, CATEGORY_ORDER, type BlockEditor, EditorContext, PaletteBlo
 import { applyDrop } from "./drop";
 import { MOUTH_INDENT } from "./blockShape";
 import { type Connection, nearestConnection } from "./snap";
-import { type NewBlock, type ScratchManifest, deleteBlock, serialize, setField, setInputValue } from "./edit";
+import {
+  type NewBlock,
+  type ScratchManifest,
+  deleteBlock,
+  renameParameter,
+  serialize,
+  setField,
+  setInputValue,
+} from "./edit";
 import { type ScratchJsonResult, type ScratchTarget, orderedTargets, readProject, scriptsOf } from "./project";
 import { blockDefinition, paletteOpcodes } from "./vocabulary";
 
@@ -172,6 +180,11 @@ export function ScratchEditorView({
       },
       setField: (blockId, fieldName, value) => {
         if (selected) edit(() => setField(manifest, selected.name, blockId, fieldName, value));
+      },
+      renameParameter: (proccode, index, name) => {
+        // A custom block is callable from any sprite, so this one walks every
+        // target rather than the selected one.
+        edit(() => renameParameter(manifest, proccode, index, name));
       },
       remove: (blockId) => {
         if (selected) edit(() => deleteBlock(manifest, selected.name, blockId));

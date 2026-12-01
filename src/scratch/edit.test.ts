@@ -5,6 +5,7 @@ import {
   deleteBlock,
   insertIntoMouth,
   insertTopLevel,
+  renameParameter,
   serialize,
   setField,
   setInputValue,
@@ -202,5 +203,118 @@ describe("serialize", () => {
     const written = JSON.parse(serialize(manifest)) as ScratchManifest;
     expect(written.meta).toEqual({ semver: "3.0.0" });
     expect(Object.keys(blocksOf(written))).toHaveLength(8);
+  });
+});
+
+describe("renaming a custom block's parameter", () => {
+  /** A definition, a call in the same sprite, a call in another, and a reporter reading it. */
+  function custom(): ScratchManifest {
+    return {
+      targets: [
+        { isStage: true, name: "Stage", blocks: {} },
+        {
+          isStage: false,
+          name: "Cat",
+          blocks: {
+            define: {
+              opcode: "procedures_definition",
+              next: null,
+              parent: null,
+              topLevel: true,
+              x: 0,
+              y: 0,
+              inputs: { custom_block: [1, "proto"] },
+              fields: {},
+            },
+            proto: {
+              opcode: "procedures_prototype",
+              next: null,
+              parent: null,
+              shadow: true,
+              inputs: {},
+              fields: {},
+              mutation: {
+                proccode: "throw %s",
+                argumentids: '["input0"]',
+                argumentnames: '["power"]',
+                argumentdefaults: '["10"]',
+              },
+            },
+            call: {
+              opcode: "procedures_call",
+              next: null,
+              parent: null,
+              topLevel: true,
+              x: 0,
+              y: 200,
+              inputs: { input0: [1, [4, "10"]] },
+              fields: {},
+              mutation: { proccode: "throw %s", argumentids: '["input0"]', argumentnames: '["power"]' },
+            },
+            reader: {
+              opcode: "argument_reporter_string_number",
+              next: null,
+              parent: null,
+              inputs: {},
+              fields: { VALUE: ["power", null] },
+            },
+            other: {
+              opcode: "procedures_call",
+              next: null,
+              parent: null,
+              topLevel: true,
+              x: 0,
+              y: 400,
+              inputs: {},
+              fields: {},
+              mutation: { proccode: "reset", argumentids: "[]", argumentnames: "[]" },
+            },
+          },
+        },
+        {
+          isStage: false,
+          name: "Dog",
+          blocks: {
+            elsewhere: {
+              opcode: "procedures_call",
+              next: null,
+              parent: null,
+              topLevel: true,
+              x: 0,
+              y: 0,
+              inputs: { input0: [1, [4, "3"]] },
+              fields: {},
+              mutation: { proccode: "throw %s", argumentids: '["input0"]', argumentnames: '["power"]' },
+            },
+          },
+        },
+      ],
+    };
+  }
+
+  it("renames the prototype, every call of that block, and the reporters that read it", () => {
+    const manifest = custom();
+    renameParameter(manifest, "throw %s", 0, "force");
+    const [stage, cat, dog] = manifest.targets as { blocks: Record<string, ScratchBlockRecord> }[];
+    expect(stage.blocks).toEqual({});
+    expect(cat.blocks.proto.mutation?.argumentnames).toBe('["force"]');
+    expect(cat.blocks.call.mutation?.argumentnames).toBe('["force"]');
+    expect(dog.blocks.elsewhere.mutation?.argumentnames).toBe('["force"]');
+    expect(cat.blocks.reader.fields.VALUE).toEqual(["force", null]);
+  });
+
+  it("leaves a different custom block, and its reporters, alone", () => {
+    const manifest = custom();
+    renameParameter(manifest, "throw %s", 0, "force");
+    const cat = (manifest.targets as { blocks: Record<string, ScratchBlockRecord> }[])[1];
+    expect(cat.blocks.other.mutation?.argumentnames).toBe("[]");
+  });
+
+  it("does nothing when the proccode names no block in the project", () => {
+    const manifest = custom();
+    renameParameter(manifest, "throw %s and %s", 0, "force");
+    const cat = (manifest.targets as { blocks: Record<string, ScratchBlockRecord> }[])[1];
+    expect(cat.blocks.proto.mutation?.argumentnames).toBe('["power"]');
+    expect(cat.blocks.reader.fields.VALUE).toEqual(["power", null]);
   });
 });

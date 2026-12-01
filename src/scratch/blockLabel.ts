@@ -11,7 +11,9 @@ import type { BlockArgument, BlockDefinition } from "./vocabulary";
  */
 export type Segment =
   | { kind: "text"; text: string }
-  | { kind: "arg"; arg: BlockArgument };
+  | { kind: "arg"; arg: BlockArgument }
+  /** A parameter's name, drawn on a definition's prototype (#42). */
+  | { kind: "param"; name: string; index: number };
 
 export type BlockLine = { kind: "row"; segments: Segment[] } | { kind: "mouth"; arg: BlockArgument };
 
@@ -49,4 +51,73 @@ export function blockLayout(definition: BlockDefinition): BlockLine[] {
     flush();
   });
   return lines;
+}
+
+/** `%s`, `%n` and `%b` are the parameters a proccode can carry. */
+const PARAMETER = /%([snb])/g;
+
+/** `argumentids` and `argumentnames` are JSON strings in a `.sb3`, arrays in memory. */
+function listOf(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map((entry) => String(entry));
+  if (typeof value !== "string" || !value) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.map((entry) => String(entry)) : [];
+  } catch {
+    return [];
+  }
+}
+
+type Piece = { kind: "text"; text: string } | { kind: "slot"; boolean: boolean; index: number };
+
+function pieces(proccode: string): Piece[] {
+  const found: Piece[] = [];
+  let index = 0;
+  let from = 0;
+  for (const match of proccode.matchAll(PARAMETER)) {
+    const at = match.index ?? 0;
+    const text = proccode.slice(from, at).trim();
+    if (text) found.push({ kind: "text", text });
+    found.push({ kind: "slot", boolean: match[1] === "b", index });
+    index += 1;
+    from = at + match[0].length;
+  }
+  const tail = proccode.slice(from).trim();
+  if (tail) found.push({ kind: "text", text: tail });
+  return found;
+}
+
+/**
+ * A custom block call's own shape: `proccode` split on its parameters.
+ *
+ * scratch-blocks declares no shape for a call — it builds one at run time from
+ * the block's mutation — so the label is the proccode and each `%s`/`%b` is an
+ * input named by the argument id it stands in for. The ids are what tie a call
+ * to its definition; the names are only for the definition to show.
+ */
+export function proccodeSegments(argumentids: unknown, proccode: string): Segment[] {
+  const ids = listOf(argumentids);
+  return pieces(proccode).map((piece) =>
+    piece.kind === "text"
+      ? piece
+      : {
+          kind: "arg" as const,
+          arg: {
+            // A proccode has one line, so every parameter sits in slot 0.
+            slot: 0,
+            type: piece.boolean ? ("input_boolean" as const) : ("input_value" as const),
+            name: ids[piece.index] ?? "",
+          },
+        },
+  );
+}
+
+/** The same shape for a definition, whose parameters are names rather than slots. */
+export function proccodeParams(argumentnames: unknown, proccode: string): Segment[] {
+  const names = listOf(argumentnames);
+  return pieces(proccode).map((piece) =>
+    piece.kind === "text"
+      ? piece
+      : { kind: "param" as const, name: names[piece.index] ?? "", index: piece.index },
+  );
 }

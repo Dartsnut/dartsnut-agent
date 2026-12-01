@@ -246,6 +246,63 @@ export function setField(manifest: ScratchManifest, target: string, blockId: str
   block.fields = { ...(block.fields ?? {}), [fieldName]: [value, id] };
 }
 
+/** Every target's blocks, since a custom block is callable from any sprite. */
+function everyBlock(manifest: ScratchManifest): ScratchBlockRecord[] {
+  const targets = Array.isArray(manifest.targets) ? manifest.targets : [];
+  const found: ScratchBlockRecord[] = [];
+  for (const candidate of targets) {
+    const blocks = asObject(asObject(candidate)?.blocks);
+    if (!blocks) continue;
+    for (const block of Object.values(blocks)) {
+      const record = asObject(block);
+      if (record && typeof record.opcode === "string") found.push(record as unknown as ScratchBlockRecord);
+    }
+  }
+  return found;
+}
+
+function namesOf(mutation: ScratchMutation | undefined): string[] {
+  const value = mutation?.argumentnames;
+  if (Array.isArray(value)) return value.map((entry) => String(entry));
+  if (typeof value !== "string" || !value) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed.map((entry) => String(entry)) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Rename a custom block's parameter, everywhere the file names it.
+ *
+ * A parameter's name is written in four places: the definition's prototype,
+ * every call's copy of the mutation, and each `argument reporter` block that
+ * reads it. Renaming one and not the others leaves a definition whose callers
+ * still carry the old name — a script that reads the wrong argument and gives
+ * no hint why. Calls match on the proccode, which is what makes them calls of
+ * *this* block.
+ */
+export function renameParameter(manifest: ScratchManifest, proccode: string, index: number, name: string): void {
+  const blocks = everyBlock(manifest);
+  // Read the old name before anything is rewritten: the reporters are found by it.
+  const previous = blocks
+    .map((block) => (block.mutation?.proccode === proccode ? namesOf(block.mutation)[index] : undefined))
+    .find((value) => value !== undefined);
+  for (const block of blocks) {
+    if (block.mutation?.proccode === proccode) {
+      const names = namesOf(block.mutation);
+      names[index] = name;
+      block.mutation.argumentnames = JSON.stringify(names);
+      continue;
+    }
+    const reporter = block.fields?.VALUE;
+    if (!previous || !Array.isArray(reporter) || reporter[0] !== previous) continue;
+    if (block.opcode !== "argument_reporter_string_number" && block.opcode !== "argument_reporter_boolean") continue;
+    block.fields = { ...block.fields, VALUE: [name, reporter[1] ?? null] };
+  }
+}
+
 /** The manifest as the file holds it. */
 export function serialize(manifest: ScratchManifest): string {
   return JSON.stringify(manifest);

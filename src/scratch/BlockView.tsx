@@ -1,6 +1,6 @@
 import { Fragment, createContext, type ReactNode, useContext, useState } from "react";
 
-import { blockLayout, type BlockLine, type Segment } from "./blockLabel";
+import { blockLayout, proccodeParams, proccodeSegments, type BlockLine, type Segment } from "./blockLabel";
 import { blockOutline, MOUTH_INDENT, NOTCH_X, type BlockEdge } from "./blockShape";
 import { fieldText, inputValue, proccodeOf, stackFrom, substack, type ScratchBlock, type ScratchTarget } from "./project";
 import type { BlockArgument, CategoryColour } from "./vocabulary";
@@ -41,6 +41,8 @@ export function categoryName(category: string): string {
 export interface BlockEditor {
   setInput(blockId: string, inputName: string, text: string): void;
   setField(blockId: string, fieldName: string, value: string): void;
+  /** Rename a custom block's parameter across its definition, its calls and the reporters that read it. */
+  renameParameter(proccode: string, index: number, name: string): void;
   remove(blockId: string): void;
 }
 
@@ -135,11 +137,25 @@ function BlockSurface({
   const editor = useContext(EditorContext);
   const definition = blockDefinition(opcode);
   const custom = block ? proccodeOf(block) : "";
-  const noop = isNoop(opcode);
+  // A shadow block is part of the block that owns it — a menu, a number, a
+  // definition's prototype — so it is never executed on its own and saying the
+  // device skips it would be a lie about the block that does run.
+  const noop = isNoop(opcode) && !block?.shadow;
   const colour = categoryColour(definition?.category ?? "more");
   const shape = definition?.shape ?? "stack";
-  const lines: BlockLine[] =
-    definition && !custom ? blockLayout(definition) : [{ kind: "row", segments: [{ kind: "text", text: custom || opcode }] }];
+  const lines: BlockLine[] = definition && !custom
+    ? blockLayout(definition)
+    : custom && block
+      ? [
+          {
+            kind: "row",
+            segments:
+              opcode === "procedures_prototype"
+                ? proccodeParams(block.mutation?.argumentnames, custom)
+                : proccodeSegments(block.mutation?.argumentids, custom),
+          },
+        ]
+      : [{ kind: "row", segments: [{ kind: "text", text: custom || opcode }] }];
   const cBlock = lines.some((line) => line.kind === "mouth");
   const joined = cBlock || shape === "stack" || shape === "hat" || shape === "cap";
   const headEdge: BlockEdge = shape === "hat" ? { kind: "hat" } : { kind: "notch", x: NOTCH_X };
@@ -249,7 +265,32 @@ function SegmentView({
   block: ScratchBlock | null;
   blockId?: string | null;
 }) {
+  const editor = useContext(EditorContext);
   if (segment.kind === "text") return <span className="sb-text">{segment.text}</span>;
+  if (segment.kind === "param") {
+    // A definition's parameter is a name, not a slot. Renaming it has to reach
+    // every call and every `argument reporter` that reads it, or the script
+    // starts reading an argument the definition no longer declares. Adding or
+    // removing a parameter stays out of scope: an existing definition is
+    // reshaped in Scratch, and a project edited here keeps the shape it had.
+    const proccode = block?.mutation?.proccode;
+    const locked = "A custom block's parameters are reshaped in Scratch; this editor can rename them, not add or remove them";
+    if (!editor || typeof proccode !== "string" || !proccode) {
+      return (
+        <span className="sb-field sb-field--param" title={locked}>
+          {segment.name}
+        </span>
+      );
+    }
+    return (
+      <InlineValue
+        key={`${proccode}:${segment.index}:${segment.name}`}
+        text={segment.name}
+        placeholder="parameter"
+        onCommit={(name) => editor.renameParameter(proccode, segment.index, name.trim())}
+      />
+    );
+  }
   return <ArgView arg={segment.arg} target={target} block={block} blockId={blockId} />;
 }
 
