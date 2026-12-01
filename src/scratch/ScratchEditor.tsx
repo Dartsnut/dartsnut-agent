@@ -302,7 +302,12 @@ export function ScratchEditorView({
     const move = (event: PointerEvent) => {
       const rect = canvasRef.current?.getBoundingClientRect();
       if (!rect) return;
-      setScriptMove((current) => current ? { ...current, x: Math.max(0, Math.round(event.clientX - rect.left - current.offsetX)), y: Math.max(0, Math.round(event.clientY - rect.top - current.offsetY)) } : current);
+      setScriptMove((current) => {
+        if (!current) return current;
+        const next = { ...current, x: Math.max(0, Math.round(event.clientX - rect.left - current.offsetX)), y: Math.max(0, Math.round(event.clientY - rect.top - current.offsetY)) };
+        scriptMoveRef.current = next;
+        return next;
+      });
     };
     const finish = () => {
       const current = scriptMoveRef.current;
