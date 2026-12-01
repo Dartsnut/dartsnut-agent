@@ -198,8 +198,11 @@ are on disk under `/Volumes/zhitai/Downloads/`; the census below is re-runnable 
   units a 480 sweep walks. Thickening the strokes to sixteen (`stroke-width="4"` → `"16"` in
   `4e656778…svg`, one attribute) keeps 88.8 of 93.0 — the reticle is a solid target at 128×96
   and its contact band is where it was. Seeded 900-tick runs, score at 480 vs 128: 12/11, 9/8,
-  14/13, 18/17, 17/16 before; 12/11, 9/8, 14/13, 18/18, 17/17 after. What remains is a graze:
-  a balloon at x 64.7 whose edge clips the outer ring at 480 and is too thin to exist at 128.
+  14/13, 18/17, 17/16 before; 12/11, 9/8, 14/13, 18/18, 17/17 after. Across the nine-run matrix
+  (taps every 6, 10, 14 ticks × three seeds) the disagreements fall from 60 of 8,593 queries
+  (0.70%) to 17 of 8,573 (0.20%), still every one a miss and never a phantom. What remains is a
+  graze: a balloon at x 64.7 whose edge clips the outer ring at 480 and is too thin to exist at
+  128.
 - Everything else the census found is not a 128×96 problem: `射击靶`'s board (`center/A`,
   `center/B`) and wand (`wand2`), `打地鼠2`'s wand, and `三子棋`'s game-over costumes are
   `<image>` and `<text>`, which `SVGDOM` drops at every resolution. That is #43.

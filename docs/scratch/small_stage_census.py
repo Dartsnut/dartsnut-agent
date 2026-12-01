@@ -48,7 +48,11 @@ def census(path: str) -> int:
         # of its texels. Much less than that means the ink is thinner than a
         # texel somewhere and the drop-sampling erased it.
         kept = n_small / n_big if n_big else 0.0
-        if n_small == 0:
+        if n_big == 0:
+            # Nothing at 480 either: a deliberately blank costume ("hidden"),
+            # not something the panel lost.
+            verdict = "blank by design"
+        elif n_small == 0:
             verdict = "VANISHES at 128"
             problems += 1
         elif kept < 0.5 * IDEAL:
