@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { BlockStack, PaletteBlock } from "./BlockView";
+import { BlockStack, EditorContext, PaletteBlock } from "./BlockView";
 import { readProject } from "./project";
 
 const manifest = {
@@ -192,5 +192,26 @@ describe("drawing a custom block", () => {
     expect(markup).toContain("spin");
     // The prototype is a shadow: the engine runs the definition it belongs to.
     expect(markup).not.toContain("sb-block--noop");
+  });
+
+  it("turns a parameter into an input only where something can edit it", () => {
+    const edits: string[] = [];
+    const editor = {
+      setInput: () => {},
+      setField: () => {},
+      renameParameter: (proccode: string, index: number, name: string) => {
+        edits.push(`${proccode}#${index}=${name}`);
+      },
+      remove: () => {},
+    };
+    const markup = renderToStaticMarkup(
+      <EditorContext.Provider value={editor}>
+        <BlockStack target={target} headId="define" />
+      </EditorContext.Provider>,
+    );
+    // The name is a slot the user can type into, not a label.
+    expect(markup).toContain("sb-slot--input");
+    expect(markup).toContain('value="power"');
+    expect(edits).toEqual([]);
   });
 });
