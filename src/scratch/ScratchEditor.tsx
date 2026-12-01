@@ -155,6 +155,14 @@ export function ScratchEditorView({
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState<"idle" | "saving" | "failed">("idle");
   const [saveMessage, setSaveMessage] = useState("");
+  /**
+   * What the bar says once a save is over.
+   *
+   * The button's own "Saving…" lasts about as long as the write, which on a
+   * small project is a frame: the outcome has to outlive the work, or a save
+   * that succeeded looks exactly like a click that did nothing.
+   */
+  const [note, setNote] = useState("Edits stay in the app until you save");
   const [drag, setDrag] = useState<Drag | null>(null);
   const dragOpcode = useRef<string | null>(null);
   const dragConnections = useRef<Connection[]>([]);
@@ -255,27 +263,45 @@ export function ScratchEditorView({
   const save = async () => {
     if (!saveProject) return;
     setSaving("saving");
+    setNote("Saving…");
+    let result: SaveResult;
     try {
-      const result = await saveProject({ projectJson: serialize(manifest), fileName });
-      if (result.ok) {
-        setDirty(false);
-        setSaving("idle");
-        setSaveMessage("");
-        // The engine read the archive at launch and never looks again, so
-        // without this the flag replays the script that was just replaced.
-        try {
-          await reloadProject?.();
-        } catch (error: unknown) {
-          const why = error instanceof Error ? error.message : String(error);
-          setSaveMessage(`saved, but the project did not restart: ${why}`);
-        }
-      } else {
-        setSaving("failed");
-        setSaveMessage(result.message ?? result.reason ?? "the save was refused");
-      }
+      result = await saveProject({ projectJson: serialize(manifest), fileName });
     } catch (error: unknown) {
       setSaving("failed");
+      setNote("");
       setSaveMessage(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    if (!result.ok) {
+      setSaving("failed");
+      setNote("");
+      setSaveMessage(result.message ?? result.reason ?? "the save was refused");
+      return;
+    }
+    setDirty(false);
+    setSaving("idle");
+    setSaveMessage("");
+    // The engine read the archive at launch and never looks again, so the run
+    // has to be restarted or the flag replays the script that was just
+    // replaced. The save is finished once the file is written, so the restart
+    // reports its own outcome rather than holding the button.
+    if (!reloadProject) {
+      setNote("Saved");
+      return;
+    }
+    setNote("Saved · restarting the project…");
+    try {
+      const reply = await reloadProject();
+      const refused = typeof reply === "object" && reply !== null && (reply as { ok?: unknown }).ok === false;
+      setNote(
+        refused
+          ? "Saved · no emulator is running, so there is nothing to restart"
+          : "Saved · the project restarted from the file",
+      );
+    } catch (error: unknown) {
+      const why = error instanceof Error ? error.message : String(error);
+      setNote(`Saved, but the project did not restart: ${why}`);
     }
   };
 
@@ -285,11 +311,19 @@ export function ScratchEditorView({
         <span className="sb-editor__file">{fileName}</span>
         {saveMessage ? <span className="sb-editor__save-error">{saveMessage}</span> : null}
         {saveProject ? (
-          <button type="button" className="sb-editor__save" onClick={save} disabled={!dirty || saving === "saving"}>
+          <button
+            type="button"
+            className="sb-editor__save"
+            onClick={save}
+            disabled={!dirty || saving === "saving"}
+            title={dirty ? "Write the project to the .sb3 and restart the run" : "No unsaved edits"}
+          >
             {saving === "saving" ? "Saving…" : dirty ? "Save" : "Saved"}
           </button>
         ) : null}
-        <span className="sb-editor__note">Saving restarts the project from the file</span>
+        <span className="sb-editor__note" role="status" aria-live="polite">
+          {dirty ? "Unsaved edits" : note}
+        </span>
       </header>
       <div className="sb-editor__body">
         <aside className="sb-sprites" aria-label="Sprites">
