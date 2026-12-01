@@ -502,4 +502,24 @@ mod tests {
             "event_whenflagclicked"
         );
     }
+
+    #[test]
+    fn opening_a_project_twice_leaves_its_bytes_alone() {
+        // ADR-0006 turns on opening being a read: a project edited elsewhere
+        // must still be the same file after being looked at here, byte for
+        // byte, including the members the editor never decodes.
+        let root = temp_root("open-twice");
+        let path = root.join("game.sb3");
+        write_sb3(
+            &path,
+            r#"{"targets":[{"isStage":true,"name":"Stage","blocks":{}}],"meta":{"semver":"3.0.0"}}"#,
+        );
+        let before = fs::read(&path).unwrap();
+        assert!(project_json(&path).is_some(), "the manifest parses");
+        assert!(project_json(&path).is_some(), "the manifest parses again");
+        let after = fs::read(&path).unwrap();
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(before, after, "opening must not rewrite the archive");
+    }
 }
