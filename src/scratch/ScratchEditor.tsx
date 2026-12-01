@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { BlockStack, CATEGORY_ORDER, type BlockEditor, EditorContext, PaletteBlock, categoryName } from "./BlockView";
 import { applyDrop } from "./drop";
@@ -8,6 +8,9 @@ import {
   type NewBlock,
   type ScratchManifest,
   deleteBlock,
+  deleteBlockChain,
+  attachExistingBlock,
+  detachBlock,
   insertReporterIntoInput,
   moveTopLevel,
   renameParameter,
@@ -165,6 +168,7 @@ interface ScriptMove {
   y: number;
   offsetX: number;
   offsetY: number;
+  drop: string | null;
 }
 /** The loaded project: sprite list, palette and script canvas. */
 export function ScratchEditorView({
@@ -198,7 +202,10 @@ export function ScratchEditorView({
   const [scriptMove, setScriptMove] = useState<ScriptMove | null>(null);
   const dragOpcode = useRef<string | null>(null);
   const dragConnections = useRef<Connection[]>([]);
+  const paletteRef = useRef<HTMLElement | null>(null);
+  const canvasWrapRef = useRef<HTMLElement | null>(null);
   const scriptMoveRef = useRef<ScriptMove | null>(null);
+  const pointerRef = useRef({ x: 0, y: 0 });
   const canvasRef = useRef<HTMLDivElement | null>(null);
 
   const targets = useMemo(() => orderedTargets(readProject(manifest)), [manifest, revision]);
@@ -240,6 +247,30 @@ export function ScratchEditorView({
   }, [dragging, onDraggingChange]);
   // A drag cannot outlive the surface it started on, so an unmount settles it.
   useEffect(() => () => onDraggingChange?.(false), [onDraggingChange]);
+  useEffect(() => {
+    if ((!drag && !scriptMove) || !selected) return;
+    const refresh = () => {
+      dragConnections.current = connectionsIn(canvasRef.current);
+      const opcode = scriptMoveRef.current ? selected.blocks[scriptMoveRef.current.blockId]?.opcode : dragOpcode.current;
+      if (!opcode) return;
+      const value = blockDefinition(opcode)?.shape === "reporter" || blockDefinition(opcode)?.shape === "boolean";
+      const connections = dragConnections.current.filter((connection) => value ? canAttachValue(opcode, connection.valueKind) : connection.valueKind === undefined);
+      const nextDrop = nearestConnection(connections, { x: pointerRef.current.x + PROBE_OFFSET.x, y: pointerRef.current.y })?.key ?? null;
+      if (scriptMoveRef.current) {
+        scriptMoveRef.current = { ...scriptMoveRef.current, drop: nextDrop };
+        setScriptMove((current) => current ? { ...current, drop: nextDrop } : current);
+      } else {
+        setDrag((current) => current ? { ...current, drop: nextDrop } : current);
+      }
+    };
+    const wrap = canvasWrapRef.current;
+    wrap?.addEventListener("scroll", refresh, { passive: true });
+    window.addEventListener("resize", refresh);
+    return () => {
+      wrap?.removeEventListener("scroll", refresh);
+      window.removeEventListener("resize", refresh);
+    };
+  }, [drag, scriptMove, selected]);
 
   useEffect(() => {
     if (!drag || !selected) return;
@@ -299,24 +330,51 @@ export function ScratchEditorView({
   }, [dragging, selected, manifest, edit]);
   useEffect(() => {
     if (!scriptMove || !selected) return;
+    const snapTo = (x: number, y: number): string | null => {
+      const opcode = selected.blocks[scriptMove.blockId]?.opcode;
+      if (!opcode) return null;
+      const value = blockDefinition(opcode)?.shape === "reporter" || blockDefinition(opcode)?.shape === "boolean";
+      const connections = dragConnections.current.filter((connection) =>
+        value ? canAttachValue(opcode, connection.valueKind) : connection.valueKind === undefined,
+      );
+      return nearestConnection(connections, { x: x + PROBE_OFFSET.x, y: y + PROBE_OFFSET.y })?.key ?? null;
+    };
     const move = (event: PointerEvent) => {
+      pointerRef.current = { x: event.clientX, y: event.clientY };
       const rect = canvasRef.current?.getBoundingClientRect();
       if (!rect) return;
       setScriptMove((current) => {
         if (!current) return current;
-        const next = { ...current, x: Math.max(0, Math.round(event.clientX - rect.left - current.offsetX)), y: Math.max(0, Math.round(event.clientY - rect.top - current.offsetY)) };
+        const next = {
+          ...current,
+          x: Math.max(0, Math.round(event.clientX - rect.left - current.offsetX)),
+          y: Math.max(0, Math.round(event.clientY - rect.top - current.offsetY)),
+          drop: snapTo(event.clientX, event.clientY),
+        };
         scriptMoveRef.current = next;
         return next;
       });
     };
-    const finish = () => {
+    const finish = (event: PointerEvent) => {
       const current = scriptMoveRef.current;
-      if (current && moveTopLevel(manifest, selected.name, current.blockId, current.x, current.y)) {
-        setDirty(true);
-        setSaving("idle");
-        setSaveMessage("");
-        setRevision((value) => value + 1);
-      }
+      const palette = paletteRef.current?.getBoundingClientRect();
+      const overPalette = Boolean(palette && event.clientX >= palette.left && event.clientX <= palette.right && event.clientY >= palette.top && event.clientY <= palette.bottom);
+      if (current) edit(() => {
+        if (overPalette) {
+          deleteBlockChain(manifest, selected.name, current.blockId);
+        } else {
+          detachBlock(manifest, selected.name, current.blockId);
+          const drop = current.drop;
+          const destination = drop?.startsWith("after:")
+            ? { kind: "after" as const, blockId: drop.slice(6) }
+            : drop?.startsWith("mouth:")
+              ? (() => { const [, blockId, inputName] = drop.split(":"); return { kind: "mouth" as const, blockId, inputName }; })()
+              : drop?.startsWith("input:")
+                ? (() => { const [, blockId, inputName] = drop.split(":"); return { kind: "input" as const, blockId, inputName }; })()
+                : { kind: "topLevel" as const, x: current.x, y: current.y };
+          attachExistingBlock(manifest, selected.name, current.blockId, destination);
+        }
+      });
       scriptMoveRef.current = null;
       setScriptMove(null);
     };
@@ -337,6 +395,7 @@ export function ScratchEditorView({
 
   const startDrag = (opcode: string) => (event: React.PointerEvent) => {
     event.preventDefault();
+    pointerRef.current = { x: event.clientX, y: event.clientY };
     dragOpcode.current = opcode;
     dragConnections.current = connectionsIn(canvasRef.current);
     setDrag({ opcode, x: event.clientX, y: event.clientY, drop: null });
@@ -346,12 +405,14 @@ export function ScratchEditorView({
     if ((event.target as HTMLElement).closest("button, input, select, .sb-input-drop, .sb-mouth")) return;
     const block = selected?.blocks[blockId];
     const canvas = canvasRef.current;
-    if (!selected || !block || !canvas || block.parent !== null || block.topLevel !== true) return;
+    if (!selected || !block || !canvas || block.shadow) return;
     const rect = canvas.getBoundingClientRect();
     const x = block.x ?? 24;
     const y = block.y ?? 24;
-    const next = { blockId, x, y, offsetX: event.clientX - rect.left - x, offsetY: event.clientY - rect.top - y };
+    pointerRef.current = { x: event.clientX, y: event.clientY };
+    const next = { blockId, x, y, offsetX: event.clientX - rect.left - x, offsetY: event.clientY - rect.top - y, drop: null };
     event.preventDefault();
+    dragConnections.current = connectionsIn(canvas);
     scriptMoveRef.current = next;
     setScriptMove(next);
   };
@@ -433,14 +494,15 @@ export function ScratchEditorView({
             </button>
           ))}
         </aside>
-        <Palette onDragStart={startDrag} />
+        <Palette ref={paletteRef} onDragStart={startDrag} />
         <EditorContext.Provider value={editor}>
           <ScriptCanvas
             target={selected}
             canvasRef={canvasRef}
-            activeDrop={drag?.drop ?? null}
-            markerOpcode={drag?.opcode ?? null}
-            onHeadPointerDown={selected ? startScriptMove : undefined}
+            canvasWrapRef={canvasWrapRef}
+            activeDrop={scriptMove?.drop ?? drag?.drop ?? null}
+            markerOpcode={scriptMove ? selected?.blocks[scriptMove.blockId]?.opcode ?? null : drag?.opcode ?? null}
+            onBlockPointerDown={selected ? startScriptMove : undefined}
             moving={scriptMove}
           />
         </EditorContext.Provider>
@@ -454,7 +516,7 @@ export function ScratchEditorView({
   );
 }
 
-function Palette({ onDragStart }: { onDragStart: (opcode: string) => (event: React.PointerEvent) => void }) {
+const Palette = forwardRef<HTMLElement, { onDragStart: (opcode: string) => (event: React.PointerEvent) => void }>(function Palette({ onDragStart }, ref) {
   const groups = useMemo(() => {
     const byCategory = new Map<string, string[]>();
     for (const opcode of paletteOpcodes()) {
@@ -469,7 +531,7 @@ function Palette({ onDragStart }: { onDragStart: (opcode: string) => (event: Rea
   }, []);
 
   return (
-    <aside className="sb-palette" aria-label="Blocks the device runs">
+    <aside ref={ref} className="sb-palette" aria-label="Blocks the device runs">
       {groups.map(([category, opcodes]) => (
         <section className="sb-group" key={category}>
           <h2 className="sb-group__title">{categoryName(category)}</h2>
@@ -484,7 +546,7 @@ function Palette({ onDragStart }: { onDragStart: (opcode: string) => (event: Rea
       ))}
     </aside>
   );
-}
+});
 
 function orderOf(category: string): number {
   const index = CATEGORY_ORDER.indexOf(category);
@@ -494,16 +556,18 @@ function orderOf(category: string): number {
 function ScriptCanvas({
   target,
   canvasRef,
+  canvasWrapRef,
   activeDrop,
   markerOpcode,
-  onHeadPointerDown,
+  onBlockPointerDown,
   moving,
 }: {
   target: ScratchTarget | null;
   canvasRef: React.MutableRefObject<HTMLDivElement | null>;
+  canvasWrapRef: React.MutableRefObject<HTMLElement | null>;
   activeDrop: string | null;
   markerOpcode: string | null;
-  onHeadPointerDown?: (blockId: string) => (event: React.PointerEvent) => void;
+  onBlockPointerDown?: (blockId: string) => (event: React.PointerEvent) => void;
   moving: ScriptMove | null;
 }) {
   const scripts = useMemo(() => (target ? scriptsOf(target) : []), [target]);
@@ -516,7 +580,7 @@ function ScriptCanvas({
   if (!target) return <main className="sb-canvas-wrap sb-editor--message">No sprites in this project.</main>;
 
   return (
-    <main className="sb-canvas-wrap" aria-label={`Scripts for ${target.name}`}>
+    <main ref={canvasWrapRef} className="sb-canvas-wrap" aria-label={`Scripts for ${target.name}`}>
       <div className="sb-canvas" ref={canvasRef} style={{ width: bounds.width, height: bounds.height }}>
         {scripts.map((script) => (
           <div
@@ -529,7 +593,7 @@ function ScriptCanvas({
               headId={script.id}
               activeDrop={activeDrop}
               markerOpcode={markerOpcode}
-              onHeadPointerDown={onHeadPointerDown?.(script.id)}
+              onBlockPointerDown={onBlockPointerDown}
             />
           </div>
         ))}

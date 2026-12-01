@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   appendBlock,
+  attachExistingBlock,
   deleteBlock,
+  deleteBlockChain,
+  detachBlock,
   insertIntoMouth,
   insertReporterIntoInput,
   insertTopLevel,
@@ -111,6 +114,27 @@ it("replaces a nested reporter in a value slot", () => {
   const blocks = blocksOf(manifest);
   expect(blocks[first].inputs.OPERAND1?.[1]).toBe(second);
   expect(blocks.ifelse.inputs.CONDITION?.[1]).toBe(first);
+});
+
+describe("moving existing block chains", () => {
+  it("detaches a middle block and attaches its chain after another block", () => {
+    const manifest = fixture();
+    expect(detachBlock(manifest, "Cat", "move")).toBe(true);
+    expect(attachExistingBlock(manifest, "Cat", "move", { kind: "after", blockId: "ifelse" })).toBe(true);
+    const blocks = blocksOf(manifest);
+    expect(blocks.hat.next).toBe("turn");
+    expect(blocks.ifelse.next).toBe("move");
+    expect(blocks.move.parent).toBe("ifelse");
+  });
+
+  it("deletes a dragged chain without deleting its successor", () => {
+    const manifest = fixture();
+    expect(deleteBlockChain(manifest, "Cat", "move")).toBe(true);
+    const blocks = blocksOf(manifest);
+    expect(blocks.move).toBeUndefined();
+    expect(blocks.turn).toBeUndefined();
+    expect(blocks.hat.next).toBeNull();
+  });
 });
 describe("moveTopLevel", () => {
   it("moves a script head without changing its structure", () => {

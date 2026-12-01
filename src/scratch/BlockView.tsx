@@ -65,14 +65,14 @@ export function BlockStack({
   headId,
   activeDrop,
   markerOpcode,
-  onHeadPointerDown,
+  onBlockPointerDown,
 }: {
   target: ScratchTarget;
   headId: string;
   activeDrop?: string | null;
   /** The block a drag is carrying, drawn as the gap it will leave. */
   markerOpcode?: string | null;
-  onHeadPointerDown?: React.PointerEventHandler<HTMLDivElement>;
+  onBlockPointerDown?: (blockId: string) => React.PointerEventHandler<HTMLDivElement>;
 }) {
   return (
     <div className="sb-stack">
@@ -86,7 +86,8 @@ export function BlockStack({
             inline={false}
             activeDrop={activeDrop}
             markerOpcode={markerOpcode}
-            onPointerDown={index === 0 ? onHeadPointerDown : undefined}
+            onPointerDown={onBlockPointerDown?.(id)}
+            onBlockPointerDown={onBlockPointerDown}
           />
           {markerOpcode && activeDrop === `after:${id}` ? <InsertMarker opcode={markerOpcode} /> : null}
         </Fragment>
@@ -129,6 +130,7 @@ function BlockSurface({
   activeDrop,
   markerOpcode,
   onPointerDown,
+  onBlockPointerDown,
 }: {
   id?: string | null;
   opcode: string;
@@ -138,6 +140,7 @@ function BlockSurface({
   activeDrop?: string | null;
   markerOpcode?: string | null;
   onPointerDown?: React.PointerEventHandler<HTMLDivElement>;
+  onBlockPointerDown?: (blockId: string) => React.PointerEventHandler<HTMLDivElement>;
 }) {
   const editor = useContext(EditorContext);
   const definition = blockDefinition(opcode);
@@ -188,7 +191,7 @@ function BlockSurface({
             <div className="sb-mouth" key={index} data-drop={drop}>
               {markerHere && markerOpcode ? <InsertMarker opcode={markerOpcode} /> : null}
               {target && childId ? (
-                <BlockStack target={target} headId={childId} activeDrop={activeDrop} markerOpcode={markerOpcode} />
+                <BlockStack target={target} headId={childId} activeDrop={activeDrop} markerOpcode={markerOpcode} onBlockPointerDown={onBlockPointerDown} />
               ) : markerHere ? null : (
                 <div className="sb-mouth__empty" />
               )}
