@@ -102,6 +102,15 @@ describe("insertReporterIntoInput", () => {
   });
 });
 
+
+it("replaces a nested reporter in a value slot", () => {
+  const manifest = fixture();
+  const first = insertReporterIntoInput(manifest, "Cat", "ifelse", "CONDITION", { opcode: "operator_lt" })!;
+  const second = insertReporterIntoInput(manifest, "Cat", first, "OPERAND1", { opcode: "operator_add" });
+  const blocks = blocksOf(manifest);
+  expect(blocks[first].inputs.OPERAND1?.[1]).toBe(second);
+  expect(blocks.ifelse.inputs.CONDITION?.[1]).toBe(first);
+});
 describe("insertTopLevel", () => {
   it("makes a head of its own at the drop position", () => {
     const manifest = fixture();

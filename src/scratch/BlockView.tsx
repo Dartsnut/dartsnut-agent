@@ -364,7 +364,7 @@ function ArgView({
     const className = `sb-input-drop${active ? " sb-input-drop--active" : ""}`;
     if (value.kind === "block") {
       const inner = target.blocks[value.id];
-      return <span className={className} data-drop={drop} data-value-kind={valueKind ?? undefined}><BlockSurface opcode={inner.opcode} target={target} block={inner} inline activeDrop={activeDrop} /></span>;
+      return <span className={className} data-drop={drop} data-value-kind={valueKind ?? undefined}><BlockSurface id={value.id} opcode={inner.opcode} target={target} block={inner} inline activeDrop={activeDrop} /></span>;
     }
     if (editor && blockId) {
       return (
