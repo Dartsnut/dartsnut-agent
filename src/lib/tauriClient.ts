@@ -1,7 +1,6 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  ScratchProjectFileResult,
   AgentEvent,
   AgentSessionWorkspaceSummary,
   AppUpdateInstallResponse,
@@ -147,9 +146,7 @@ export function createTauriClient() {
     reportRendererError: (payload: RendererErrorPayload) => invoke<void>("report_renderer_error", payload),
     openStartupLogs: () => invoke<void>("open_startup_logs"),
     openWorkspaceFolder: (projectId: string) => invoke<void>("open_workspace_folder", projectId),
-    readScratchProject: () => invoke<ScratchProjectFileResult>("read_scratch_project"),
     readScratchJson: () => invoke<ScratchJsonResult>("read_scratch_json"),
-    saveScratchProject: (payload: { bytesBase64: string; projectId?: string; fileName?: string }) => invoke<{ ok: boolean; fileName?: string; reason?: string; message?: string }>("save_scratch_project", payload),
     saveScratchJson: (payload: { projectJson: string; projectId?: string; fileName?: string }) => invoke<{ ok: boolean; fileName?: string; reason?: string; message?: string }>("save_scratch_json", payload),
     copyStartupDiagnostics: () => invoke<void>("copy_startup_diagnostics"),
     resetRendererState: () => invoke<void>("reset_renderer_state"),

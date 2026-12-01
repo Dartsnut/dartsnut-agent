@@ -5,4 +5,3 @@ export * from "./widgetFonts";
 export * from "./communitySubmission";
 export * from "./widgetFields";
 export * from "./agentProfiles";
-export * from "./scratchEditorBridge";

@@ -29,7 +29,7 @@ The Python implementation that loads a Scratch workspace's `.sb3`, executes it, 
 _Avoid_: python runtime (already the managed Python/uv toolchain), scratch-ui, scratch-vm, player
 
 **Scratch editor**:
-The app's own block editor for a Scratch workspace: what the vendored `scratch-gui` iframe used to be. It edits scripts, and reads and writes the workspace's `.sb3`.
+The app's own block editor for a Scratch workspace, drawn by the app: it edits scripts, and reads and writes the workspace's `.sb3`.
 _Avoid_: scratch-ui, scratch-gui, iframe editor, blockly
 
 **Block vocabulary**:

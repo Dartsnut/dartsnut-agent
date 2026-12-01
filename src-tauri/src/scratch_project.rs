@@ -1,14 +1,11 @@
 //! Guarded access to the `.sb3` a Scratch workspace runs.
 //!
-//! The editor is a vendored React 16 application in a same-origin iframe. It
-//! holds no filesystem capability of its own: every byte it sees arrives through
-//! these commands, resolved through `WorkspaceRoot` so a path can never escape
-//! the workspace. That boundary is the reason the iframe can be treated as
-//! trusted-but-unprivileged.
+//! The editor holds no filesystem capability of its own: every byte it sees
+//! arrives through these commands, resolved through `WorkspaceRoot` so a path
+//! can never escape the workspace.
 
 use std::path::Path;
 
-use base64::Engine;
 use serde_json::{json, Value};
 use tauri::Manager;
 
@@ -18,8 +15,8 @@ use crate::workspace::WorkspaceRoot;
 /// The single `.sb3` at `root`, resolved through the workspace guard.
 ///
 /// Returns the workspace-relative file name alongside the absolute path, because
-/// the renderer carries the relative name in the bridge's project identity and
-/// must never learn or invent an absolute path of its own.
+/// the renderer carries the relative name in the project identity and must never
+/// learn or invent an absolute path of its own.
 fn resolve_project(root: &Path) -> Result<(String, std::path::PathBuf), (String, String)> {
     let (relative, _app_id) = match crate::scratch::scan_workspace(root) {
         ScratchWorkspace::Project { path, app_id } => {
@@ -62,40 +59,6 @@ fn workspace_root(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
         .lock()
         .ok()
         .and_then(|value| value.clone())
-}
-
-/// Read the workspace's `.sb3` for the editor.
-///
-/// Bytes cross the IPC boundary base64-encoded, matching how emulator frames
-/// already travel. The renderer decodes them into the `Uint8Array` the bridge
-/// transfers to the iframe.
-#[tauri::command]
-pub fn read_scratch_project(app: tauri::AppHandle) -> Value {
-    let Some(root) = workspace_root(&app) else {
-        return json!({"ok": false, "reason": "no_workspace", "message": "no workspace is selected"});
-    };
-    let (relative, absolute) = match resolve_project(&root) {
-        Ok(found) => found,
-        Err((reason, message)) => return json!({"ok": false, "reason": reason, "message": message}),
-    };
-    let bytes = match std::fs::read(&absolute) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return json!({"ok": false, "reason": "read_failed", "message": error.to_string()})
-        }
-    };
-    let project_id = app
-        .state::<crate::commands::AppState>()
-        .active_project_id
-        .lock()
-        .ok()
-        .and_then(|value| value.clone())
-        .unwrap_or_default();
-    json!({
-        "ok": true,
-        "identity": {"projectId": project_id, "fileName": relative},
-        "bytesBase64": base64::engine::general_purpose::STANDARD.encode(bytes)
-    })
 }
 
 /// Read the workspace's `.sb3` as its parsed manifest, for the block editor.
@@ -205,8 +168,9 @@ fn rewrite_manifest(path: &Path, manifest: &[u8]) -> Result<(), String> {
 ///
 /// Only `project.json` changes: opening is a read, and an edit is one member
 /// rewritten, never a rebuild of an archive whose assets this side has never
-/// seen. The identity checks match `save_scratch_project` for the same reason —
-/// a save that outlived its workspace must not land in the next one's file.
+/// seen. A save is only honoured when the identity it echoes is still the
+/// project that is open: one that outlived its workspace must not land in the
+/// next one's file.
 #[tauri::command]
 pub fn save_scratch_json(app: tauri::AppHandle, payload: Value) -> Value {
     let Some(root) = workspace_root(&app) else {
@@ -261,85 +225,6 @@ pub fn save_scratch_json(app: tauri::AppHandle, payload: Value) -> Value {
         Ok(()) => json!({"ok": true, "fileName": relative}),
         Err(message) => json!({"ok": false, "reason": "write_failed", "message": message}),
     }
-}
-
-/// Write editor bytes back to the workspace's `.sb3`, atomically.
-///
-/// The write lands in a temporary file inside the same directory and is renamed
-/// into place, so an interrupted save leaves the previous project intact rather
-/// than a truncated archive. Autosave consumes this in #19; the command exists
-/// here because the guarded write is the same boundary as the guarded read.
-#[tauri::command]
-pub fn save_scratch_project(app: tauri::AppHandle, payload: Value) -> Value {
-    let Some(root) = workspace_root(&app) else {
-        return json!({"ok": false, "reason": "no_workspace", "message": "no workspace is selected"});
-    };
-    // A save is flushed on switch, and the editor serialises asynchronously, so
-    // bytes can arrive after the workspace has already changed. Writing them to
-    // whatever is active now would put one project's content into another's
-    // file. The identity the editor echoed decides: a save is only honoured when
-    // it names the project that is active at write time.
-    let active_project = app
-        .state::<crate::commands::AppState>()
-        .active_project_id
-        .lock()
-        .ok()
-        .and_then(|value| value.clone());
-    let claimed_project = payload
-        .get("projectId")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty());
-    if let (Some(active), Some(claimed)) = (active_project.as_deref(), claimed_project) {
-        if active != claimed {
-            return json!({
-                "ok": false,
-                "reason": "stale_project",
-                "message": "this save belongs to a project that is no longer open"
-            });
-        }
-    }
-    let Some(encoded) = payload
-        .get("bytesBase64")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-    else {
-        return json!({"ok": false, "reason": "read_failed", "message": "bytesBase64 is required"});
-    };
-    let bytes = match base64::engine::general_purpose::STANDARD.decode(encoded) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return json!({"ok": false, "reason": "read_failed", "message": error.to_string()})
-        }
-    };
-    let (relative, absolute) = match resolve_project(&root) {
-        Ok(found) => found,
-        Err((reason, message)) => return json!({"ok": false, "reason": reason, "message": message}),
-    };
-    // The file name is part of the identity too: a save for `old.sb3` must not
-    // be written over a workspace that now holds `new.sb3`.
-    if let Some(claimed_file) = payload
-        .get("fileName")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-    {
-        if claimed_file != relative {
-            return json!({
-                "ok": false,
-                "reason": "stale_project",
-                "message": "this save belongs to a different project file"
-            });
-        }
-    }
-    let staging = absolute.with_extension("sb3.saving");
-    if let Err(error) = std::fs::write(&staging, &bytes) {
-        let _ = std::fs::remove_file(&staging);
-        return json!({"ok": false, "reason": "write_failed", "message": error.to_string()});
-    }
-    if let Err(error) = std::fs::rename(&staging, &absolute) {
-        let _ = std::fs::remove_file(&staging);
-        return json!({"ok": false, "reason": "write_failed", "message": error.to_string()});
-    }
-    json!({"ok": true, "fileName": relative})
 }
 
 #[cfg(test)]
