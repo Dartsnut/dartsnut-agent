@@ -3473,7 +3473,10 @@ export function App() {
         </section>
       ) : showScratchEditor ? (
         <section className="col-start-1 relative min-w-0 min-h-0 h-full overflow-hidden border-r border-edge bg-[var(--color-editor-bg)]">
+          {/* A new key is a new mount: the editor reads its project once, so
+              switching workspaces has to give it one that reads again. */}
           <ScratchEditor
+            key={bootstrap?.activeProjectId ?? "no-workspace"}
             readProject={api.readScratchJson}
             saveProject={api.saveScratchJson}
             reloadProject={() => api.sendEmulatorCommand({ type: "reload_widget" })}
