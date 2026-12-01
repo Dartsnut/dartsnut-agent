@@ -3476,6 +3476,7 @@ export function App() {
           <ScratchEditor
             readProject={api.readScratchJson}
             saveProject={api.saveScratchJson}
+            reloadProject={() => api.sendEmulatorCommand({ type: "reload_widget" })}
             onDraggingChange={setScratchDragging}
           />
           {emulatorSplitter}

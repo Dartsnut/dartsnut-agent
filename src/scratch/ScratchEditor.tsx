@@ -70,10 +70,19 @@ function canAttach(opcode: string): boolean {
 export function ScratchEditor({
   readProject: load,
   saveProject,
+  reloadProject,
   onDraggingChange,
 }: {
   readProject: () => Promise<ScratchJsonResult>;
   saveProject?: (payload: { projectJson: string; fileName?: string }) => Promise<SaveResult>;
+  /**
+   * Restart the running project so the flag runs what was just saved.
+   *
+   * The engine read the archive at launch and never looks again, so without
+   * this a save changes the file and nothing the user can see: pressing the
+   * flag replays the script they just replaced.
+   */
+  reloadProject?: () => Promise<unknown>;
   /** Told when a palette drag starts and settles, so the run controls can wait. */
   onDraggingChange?: (dragging: boolean) => void;
 }) {
@@ -105,6 +114,7 @@ export function ScratchEditor({
       fileName={state.fileName}
       manifest={state.manifest}
       saveProject={saveProject}
+      reloadProject={reloadProject}
       onDraggingChange={onDraggingChange}
     />
   );
@@ -122,12 +132,14 @@ export function ScratchEditorView({
   fileName,
   manifest,
   saveProject,
+  reloadProject,
   onDraggingChange,
 }: {
   fileName: string;
   manifest: ScratchManifest;
   saveProject?: (payload: { projectJson: string; fileName?: string }) => Promise<SaveResult>;
   onDraggingChange?: (dragging: boolean) => void;
+  reloadProject?: () => Promise<unknown>;
 }) {
   // Edits mutate the manifest in place, so a revision counter is what tells the
   // view the project it draws has changed.
@@ -236,6 +248,14 @@ export function ScratchEditorView({
         setDirty(false);
         setSaving("idle");
         setSaveMessage("");
+        // The engine read the archive at launch and never looks again, so
+        // without this the flag replays the script that was just replaced.
+        try {
+          await reloadProject?.();
+        } catch (error: unknown) {
+          const why = error instanceof Error ? error.message : String(error);
+          setSaveMessage(`saved, but the project did not restart: ${why}`);
+        }
       } else {
         setSaving("failed");
         setSaveMessage(result.message ?? result.reason ?? "the save was refused");
@@ -256,7 +276,7 @@ export function ScratchEditorView({
             {saving === "saving" ? "Saving…" : dirty ? "Save" : "Saved"}
           </button>
         ) : null}
-        <span className="sb-editor__note">Edits stay in the app until you save</span>
+        <span className="sb-editor__note">Saving restarts the project from the file</span>
       </header>
       <div className="sb-editor__body">
         <aside className="sb-sprites" aria-label="Sprites">
