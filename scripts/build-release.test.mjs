@@ -1,10 +1,27 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { loadBuildEnv, parseArgs, parseEnvFile } from "./build-release.mjs";
 import { loadLocalBuildEnvironment, resolveUpdaterEndpoint, updaterConfigOverride } from "./run-tauri-build.mjs";
+
+test("the desktop bundle includes the pinned Scratch engine wheel", () => {
+  const tauri = new URL("../src-tauri/", import.meta.url);
+  const config = JSON.parse(fs.readFileSync(new URL("tauri.conf.json", tauri), "utf8"));
+  const resource = Object.keys(config.bundle.resources).find(
+    (source) => config.bundle.resources[source] === "scratch-engine",
+  );
+  assert.ok(resource, "the Scratch engine resource is missing from the bundle");
+  const root = new URL(`${resource}/`, tauri);
+  const pin = fs.readFileSync(new URL("SHA256SUMS", root), "utf8").trim();
+  const [expected, wheel] = pin.split(/\s+/);
+  assert.match(wheel, /^pydartsnut_scratch-\d+\.\d+\.\d+-py3-none-any\.whl$/);
+  assert.deepEqual(fs.readdirSync(root).filter((name) => name.endsWith(".whl")), [wheel]);
+  const actual = createHash("sha256").update(fs.readFileSync(new URL(wheel, root))).digest("hex");
+  assert.equal(actual, expected);
+});
 
 test("resolveUpdaterEndpoint prefers the process environment", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dartsnut-updater-env-"));
