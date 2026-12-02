@@ -1,4 +1,4 @@
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Cat, Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -181,7 +181,17 @@ export function ScratchEditorView({
    */
   const [note, setNote] = useState("Edits stay in the app until you save");
   const [drag, setDrag] = useState<Drag | null>(null);
-  const [spriteDialog, setSpriteDialog] = useState<"rename" | "delete" | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [invalidSpriteName, setInvalidSpriteName] = useState<string | null>(null);
+  const spriteNameErrorId = useId();
+  const [narrow, setNarrow] = useState(false);
+  useLayoutEffect(() => {
+    const query = window.matchMedia("(max-width: 1100px)");
+    const update = () => setNarrow(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
   const [preview, setPreview] = useState<DragPreview | null>(null);
   const paletteRef = useRef<HTMLElement | null>(null);
   const canvasWrapRef = useRef<HTMLElement | null>(null);
@@ -410,37 +420,77 @@ export function ScratchEditorView({
       {target.isStage ? "Stage" : target.name}
     </button>
   );
+  const dock = narrow ? null : spriteHost;
+  const selectedSprite = selected && !selected.isStage ? selected : null;
+  const nameInvalid = selectedSprite !== null && invalidSpriteName === selectedSprite.name;
+  const spritePanel = (
+    <section className={`sb-targets${dock ? "" : " sb-targets--inline"}`} aria-label="Sprites and stage">
+      <label className="sb-targets__info">
+        Sprite
+        <input
+          key={selectedSprite?.name}
+          type="text"
+          aria-label="Sprite name"
+          aria-invalid={nameInvalid}
+          aria-describedby={nameInvalid ? spriteNameErrorId : undefined}
+          placeholder="Name"
+          defaultValue={selectedSprite?.name ?? ""}
+          disabled={!selectedSprite || spriteActionsDisabled}
+          onChange={() => setInvalidSpriteName(null)}
+          onBlur={({ currentTarget }) => {
+            if (!selectedSprite || currentTarget.value === selectedSprite.name) return;
+            const name = currentTarget.value.trim();
+            if (name !== selectedSprite.name && edit(() => renameSprite(manifest, selectedSprite.name, name))) {
+              setSelectedName(name);
+              return;
+            }
+            setInvalidSpriteName(name === selectedSprite.name ? null : selectedSprite.name);
+            currentTarget.value = selectedSprite.name;
+          }}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key !== "Enter" && event.key !== "Escape") return;
+            event.preventDefault();
+            if (event.key === "Escape" && selectedSprite) {
+              event.currentTarget.value = selectedSprite.name;
+              setInvalidSpriteName(null);
+            }
+            event.currentTarget.blur();
+          }}
+        />
+      </label>
+      {nameInvalid ? <p id={spriteNameErrorId} className="sb-targets__error" role="alert">Choose a non-empty, available sprite name.</p> : null}
+      <div className="sb-targets__body">
+        <div className="sb-targets__list">
+          <div className="sb-targets__sprites">
+            {targets.filter((target) => !target.isStage).map((target) => (
+              <div className="sb-targets__tile" key={target.name}>
+                {targetButton(target)}
+                {target === selectedSprite ? (
+                  <button type="button" className="sb-target-action sb-target-action--delete" aria-label={`Delete sprite ${target.name}`} title="Delete sprite" disabled={spriteActionsDisabled} onClick={() => setConfirmDelete(true)}>
+                    <Trash2 size={13} aria-hidden />
+                  </button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+          <button type="button" className="sb-target-action sb-target-action--add" aria-label="Add blank sprite" title="Add blank sprite" disabled={spriteActionsDisabled || !Array.isArray(manifest.targets)} onClick={() => {
+            const name = edit(() => addSprite(manifest));
+            if (name) setSelectedName(name);
+          }}>
+            <Cat size={19} aria-hidden />
+            <Plus size={10} aria-hidden />
+          </button>
+        </div>
+        {stage ? <div className="sb-targets__stage">{targetButton(stage)}</div> : null}
+      </div>
+    </section>
+  );
 
   return (
     <div className={`sb-editor${dragging ? " sb-editor--dragging" : ""}`}>
       <header className="sb-editor__bar" data-tauri-drag-region="deep">
         <span className="sb-editor__file">{fileName}</span>
-        {selected ? (
-          <select
-            className={`sb-editor__target${spriteHost ? " sb-editor__target--docked" : ""}`}
-            aria-label="Sprite or stage"
-            data-tauri-drag-region="false"
-            value={selected.name}
-            disabled={dragging}
-            onChange={(event) => setSelectedName(event.target.value)}
-          >
-            {targets.map((target) => (
-              <option key={target.name} value={target.name}>{target.isStage ? "Stage" : target.name}</option>
-            ))}
-          </select>
-        ) : null}
-        <div className="sb-editor__sprite-actions" role="group" aria-label="Sprite actions" data-tauri-drag-region="false">
-          <button type="button" aria-label="Add blank sprite" title="Add blank sprite" disabled={spriteActionsDisabled} onClick={() => {
-            const name = edit(() => addSprite(manifest));
-            if (name) setSelectedName(name);
-          }}><Plus size={15} aria-hidden /></button>
-          {selected && !selected.isStage ? (
-            <>
-              <button type="button" aria-label="Rename sprite" title="Rename sprite" disabled={spriteActionsDisabled} onClick={() => setSpriteDialog("rename")}><Pencil size={14} aria-hidden /></button>
-              <button type="button" aria-label="Delete sprite" title="Delete sprite" disabled={spriteActionsDisabled} onClick={() => setSpriteDialog("delete")}><Trash2 size={14} aria-hidden /></button>
-            </>
-          ) : null}
-        </div>
         {saveMessage ? <span className="sb-editor__save-error">{saveMessage}</span> : null}
         {saveProject ? (
           <button
@@ -493,32 +543,16 @@ export function ScratchEditorView({
           />
         </EditorContext.Provider>
       </div>
-      {spriteHost && selected ? createPortal(
-        <section className="sb-targets" aria-label="Sprites and stage">
-          <h2>Sprites</h2>
-          <div className="sb-targets__body">
-            <div className="sb-targets__sprites">
-              {targets.filter((target) => !target.isStage).map(targetButton)}
-            </div>
-            {stage ? <div className="sb-targets__stage">{targetButton(stage)}</div> : null}
-          </div>
-        </section>,
-        spriteHost,
-      ) : null}
-      {spriteDialog && selected && !selected.isStage ? (
+      {dock ? createPortal(spritePanel, dock) : spritePanel}
+      {confirmDelete && selectedSprite ? (
         <SpriteDialog
-          mode={spriteDialog}
-          sprite={selected.name}
-          onClose={() => setSpriteDialog(null)}
-          onApply={(name) => {
-            const changed = spriteDialog === "rename"
-              ? edit(() => renameSprite(manifest, selected.name, name))
-              : edit(() => deleteSprite(manifest, selected.name));
-            if (changed) {
-              setSpriteDialog(null);
-              setSelectedName(spriteDialog === "rename" ? name : targets.find((target) => !target.isStage && target !== selected)?.name ?? stage?.name ?? null);
+          sprite={selectedSprite.name}
+          onClose={() => setConfirmDelete(false)}
+          onConfirm={() => {
+            if (edit(() => deleteSprite(manifest, selectedSprite.name))) {
+              setSelectedName(targets.find((target) => !target.isStage && target !== selectedSprite)?.name ?? stage?.name ?? null);
             }
-            return changed;
+            setConfirmDelete(false);
           }}
         />
       ) : null}
