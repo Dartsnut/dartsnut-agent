@@ -2,14 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import {
   appendBlock,
-  attachExistingBlock,
   deleteBlock,
-  deleteBlockChain,
-  detachBlock,
   insertIntoMouth,
   insertReporterIntoInput,
   insertTopLevel,
-  moveTopLevel,
+  moveBlockChain,
   renameParameter,
   serialize,
   setField,
@@ -92,7 +89,7 @@ describe("insertReporterIntoInput", () => {
     const manifest = fixture();
     const id = insertReporterIntoInput(manifest, "Cat", "turn", "DEGREES", { opcode: "operator_add" })!;
     const blocks = blocksOf(manifest);
-    expect(blocks.turn.inputs.DEGREES).toEqual([3, id, [1, [4, "15"]]]);
+    expect(blocks.turn.inputs.DEGREES).toEqual([3, id, [4, "15"]]);
     expect(blocks[id].parent).toBe("turn");
   });
 
@@ -117,31 +114,65 @@ it("replaces a nested reporter in a value slot", () => {
 });
 
 describe("moving existing block chains", () => {
-  it("detaches a middle block and attaches its chain after another block", () => {
+  it("moves a middle suffix without duplicating its successor or losing the destination continuation", () => {
     const manifest = fixture();
-    expect(detachBlock(manifest, "Cat", "move")).toBe(true);
-    expect(attachExistingBlock(manifest, "Cat", "move", { kind: "after", blockId: "ifelse" })).toBe(true);
     const blocks = blocksOf(manifest);
-    expect(blocks.hat.next).toBe("turn");
+    blocks.ifelse.next = "after";
+    blocks.after = { opcode: "looks_hide", parent: "ifelse", next: null, inputs: {}, fields: {} };
+    expect(moveBlockChain(manifest, "Cat", "move", { kind: "after", blockId: "ifelse" })).toBe(true);
+    expect(blocks.hat.next).toBeNull();
     expect(blocks.ifelse.next).toBe("move");
-    expect(blocks.move.parent).toBe("ifelse");
+    expect(blocks.move).toMatchObject({ parent: "ifelse", next: "turn", inputs: { STEPS: [1, [4, "10"]] } });
+    expect(blocks.turn).toMatchObject({ parent: "move", next: "after" });
+    expect(blocks.after.parent).toBe("turn");
   });
 
-  it("deletes a dragged chain without deleting its successor", () => {
+  it("moves a mouth's contents out, then inserts them ahead of a different mouth's contents", () => {
     const manifest = fixture();
-    expect(deleteBlockChain(manifest, "Cat", "move")).toBe(true);
     const blocks = blocksOf(manifest);
+    expect(moveBlockChain(manifest, "Cat", "show", { kind: "free", x: 180, y: 220 })).toBe(true);
+    expect(blocks.ifelse.inputs.SUBSTACK).toBeUndefined();
+    expect(blocks.show).toMatchObject({ parent: null, topLevel: true, x: 180, y: 220 });
+    expect(moveBlockChain(manifest, "Cat", "show", { kind: "mouth", blockId: "ifelse", inputName: "SUBSTACK2" })).toBe(true);
+    expect(blocks.ifelse.inputs.SUBSTACK2).toEqual([2, "show"]);
+    expect(blocks.show).toMatchObject({ parent: "ifelse", topLevel: false, next: "hide" });
+    expect(blocks.hide.parent).toBe("show");
+  });
+
+  it("rejects dropping a stack into its own nested blocks without changing the manifest", () => {
+    const manifest = fixture();
+    const before = serialize(manifest);
+    expect(moveBlockChain(manifest, "Cat", "ifelse", { kind: "after", blockId: "show" })).toBe(false);
+    expect(serialize(manifest)).toBe(before);
+  });
+
+  it("deletes just the carried suffix, not its predecessor or a block named in literal text", () => {
+    const manifest = fixture();
+    const blocks = blocksOf(manifest);
+    blocks.move.inputs.STEPS = [1, [10, "ifelse"]];
+    expect(moveBlockChain(manifest, "Cat", "move", { kind: "delete" })).toBe(true);
     expect(blocks.move).toBeUndefined();
     expect(blocks.turn).toBeUndefined();
     expect(blocks.hat.next).toBeNull();
+    expect(blocks.ifelse.inputs.SUBSTACK).toEqual([2, "show"]);
   });
-});
-describe("moveTopLevel", () => {
-  it("moves a script head without changing its structure", () => {
+
+  it("restores the original shadow and retains the destination shadow when moving a reporter", () => {
     const manifest = fixture();
-    expect(moveTopLevel(manifest, "Cat", "hat", 180, 220)).toBe(true);
-    expect(blocksOf(manifest).hat).toMatchObject({ x: 180, y: 220, next: "move", topLevel: true });
-    expect(moveTopLevel(manifest, "Cat", "move", 1, 2)).toBe(false);
+    const blocks = blocksOf(manifest);
+    const reporter = insertReporterIntoInput(manifest, "Cat", "move", "STEPS", { opcode: "operator_add" })!;
+    expect(moveBlockChain(manifest, "Cat", reporter, { kind: "input", blockId: "turn", inputName: "DEGREES" })).toBe(true);
+    expect(blocks.move.inputs.STEPS).toEqual([1, [4, "10"]]);
+    expect(blocks.turn.inputs.DEGREES).toEqual([3, reporter, [4, "15"]]);
+    expect(blocks[reporter].parent).toBe("turn");
+  });
+
+  it("leaves the manifest unchanged when returning a reporter to its source slot", () => {
+    const manifest = fixture();
+    const reporter = insertReporterIntoInput(manifest, "Cat", "move", "STEPS", { opcode: "operator_add" })!;
+    const before = serialize(manifest);
+    expect(moveBlockChain(manifest, "Cat", reporter, { kind: "input", blockId: "move", inputName: "STEPS" })).toBe(false);
+    expect(serialize(manifest)).toBe(before);
   });
 });
 

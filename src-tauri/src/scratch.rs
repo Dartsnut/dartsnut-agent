@@ -184,24 +184,26 @@ fn archive_problem_for(read: impl FnOnce() -> std::io::Result<Vec<u8>>) -> Optio
 /// side those are one fault, and the copy names both. Separating them would add
 /// a reason code nobody can act on differently.
 fn project_json_targets(reader: impl Read + std::io::Seek) -> Result<(), ()> {
-    let manifest = read_project_json(reader)?;
+    let body = read_project_json(reader)?;
+    let manifest: Value = serde_json::from_str(&body).map_err(|_| ())?;
     match manifest.get("targets").and_then(Value::as_array) {
         Some(targets) if !targets.is_empty() => Ok(()),
         _ => Err(()),
     }
 }
 
-/// The workspace's `.sb3` manifest as JSON, for the block editor.
+/// The workspace's `.sb3` manifest as JSON text, for the block editor.
 ///
-/// The renderer draws from `targets`, so it takes the manifest itself: the
-/// archive's other members are assets it only ever names, and it has no zip
-/// reader of its own.
-pub fn project_json(path: &Path) -> Option<Value> {
+/// Keep the archive's object order across IPC. Scratch runs hats in block order,
+/// which would be lost by round-tripping through `serde_json::Value`.
+pub fn project_json(path: &Path) -> Option<String> {
     let bytes = fs::read(path).ok()?;
-    read_project_json(std::io::Cursor::new(bytes)).ok()
+    let body = read_project_json(std::io::Cursor::new(bytes)).ok()?;
+    serde_json::from_str::<serde::de::IgnoredAny>(&body).ok()?;
+    Some(body)
 }
 
-fn read_project_json(reader: impl Read + std::io::Seek) -> Result<Value, ()> {
+fn read_project_json(reader: impl Read + std::io::Seek) -> Result<String, ()> {
     let mut archive = zip::ZipArchive::new(reader).map_err(|_| ())?;
     let mut manifest = None;
     for index in 0..archive.len() {
@@ -216,7 +218,7 @@ fn read_project_json(reader: impl Read + std::io::Seek) -> Result<Value, ()> {
     let mut file = archive.by_index(manifest).map_err(|_| ())?;
     let mut body = String::new();
     file.read_to_string(&mut body).map_err(|_| ())?;
-    serde_json::from_str(&body).map_err(|_| ())
+    Ok(body)
 }
 
 /// The app id a `.sb3` file names its project.
@@ -485,22 +487,15 @@ mod tests {
     }
 
     #[test]
-    fn the_manifest_reaches_the_editor_with_its_targets() {
-        // The editor draws `targets` and never opens the archive: the other
-        // members of a .sb3 are assets it names and does not load.
+    fn the_manifest_reaches_the_editor_in_archive_order() {
+        let raw = r#"{"targets":[{"isStage":true,"blocks":{"z-init":{"opcode":"control_start_as_clone"},"a-watch":{"opcode":"control_start_as_clone"}}}]}"#;
         let root = temp_root("manifest");
         let path = root.join("game.sb3");
-        write_sb3(
-            &path,
-            r#"{"targets":[{"isStage":true,"name":"Stage","blocks":{"a":{"opcode":"event_whenflagclicked"}}}]}"#,
-        );
+        write_sb3(&path, raw);
         let manifest = project_json(&path).expect("the manifest parses");
         let _ = fs::remove_dir_all(&root);
 
-        assert_eq!(
-            manifest["targets"][0]["blocks"]["a"]["opcode"],
-            "event_whenflagclicked"
-        );
+        assert_eq!(manifest, raw);
     }
 
     #[test]

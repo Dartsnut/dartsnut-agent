@@ -37,9 +37,8 @@ export function blockLayout(definition: BlockDefinition): BlockLine[] {
           if (arg.type === "input_statement") {
             flush();
             lines.push({ kind: "mouth", arg });
-          } else if (!arg.icon) {
-            // An icon is an image scratch-blocks draws in its media folder; the
-            // editor has no copy of it yet, so the slot stays empty.
+          } else if (!arg.icon || lines.at(-1)?.kind !== "mouth") {
+            // A loop's trailing icon belongs on the foot of its C.
             row.push({ kind: "arg", arg });
           }
           continue;

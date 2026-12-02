@@ -61,11 +61,7 @@ fn workspace_root(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
         .and_then(|value| value.clone())
 }
 
-/// Read the workspace's `.sb3` as its parsed manifest, for the block editor.
-///
-/// The editor draws from `targets`, so it takes the JSON rather than the
-/// archive: the other members are assets it names and never loads, and the
-/// renderer has no zip reader.
+/// Read the workspace's `.sb3` manifest as JSON text to keep script order intact.
 #[tauri::command]
 pub fn read_scratch_json(app: tauri::AppHandle) -> Value {
     let Some(root) = workspace_root(&app) else {
@@ -79,7 +75,7 @@ pub fn read_scratch_json(app: tauri::AppHandle) -> Value {
         Some(project) => json!({
             "ok": true,
             "identity": {"fileName": relative},
-            "project": project
+            "projectJson": project
         }),
         None => json!({
             "ok": false,

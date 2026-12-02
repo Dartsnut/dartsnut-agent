@@ -1,24 +1,13 @@
-import { forwardRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { BlockStack, CATEGORY_ORDER, type BlockEditor, EditorContext, PaletteBlock, categoryName } from "./BlockView";
 import { applyDrop } from "./drop";
 import { MOUTH_INDENT } from "./blockShape";
-import { canConnectValue, type Connection, nearestConnection } from "./snap";
-import {
-  type NewBlock,
-  type ScratchManifest,
-  deleteBlock,
-  deleteBlockChain,
-  attachExistingBlock,
-  detachBlock,
-  insertReporterIntoInput,
-  moveTopLevel,
-  renameParameter,
-  serialize,
-  setField,
-  setInputValue,
-} from "./edit";
-import { blockDefinition, paletteOpcodes, valueConnectionKind } from "./vocabulary";
+import { canConnectValue, type Connection, nearestConnection, type Point } from "./snap";
+import { carriedBlocks, deleteBlock, moveBlockChain, renameParameter, serialize, setField, setInputValue, type ScratchManifest } from "./edit";
+import { flyoutOpcodes, paletteBlockSpec } from "./paletteDefaults";
+import { blockDefinition, categoryColour } from "./vocabulary";
 import { type ScratchJsonResult, type ScratchTarget, orderedTargets, readProject, scriptsOf } from "./project";
 
 type LoadState =
@@ -39,19 +28,15 @@ type SaveResult = { ok: boolean; reason?: string; message?: string };
 const GHOST_OFFSET = { x: 12, y: 12 };
 const PROBE_OFFSET = { x: GHOST_OFFSET.x, y: 0 };
 
-/**
- * Every connection the canvas is offering, in the layout as it stands.
- *
- * Read once when a drag starts, before any gap exists: scratch-blocks measures
- * the blocks' model positions and draws the gap over them, and measuring the
- * drawn layout instead would feed the gap back into what it is measuring.
- */
-function connectionsIn(root: Element | null): Connection[] {
-  if (!root) return [];
+function connectionsIn(root: HTMLElement, drag: Drag, target: ScratchTarget): Connection[] {
   const found: Connection[] = [];
   for (const element of root.querySelectorAll<HTMLElement>("[data-drop]")) {
     const key = element.dataset.drop;
     if (!key) continue;
+    const ownerId = element.closest<HTMLElement>("[data-block-id]")?.dataset.blockId;
+    if (!ownerId || target.blocks[ownerId]?.shadow) continue;
+    if (drag.kind === "canvas" && (drag.carried.has(ownerId) || element.dataset.valueOccupied === "true")) continue;
+    if (key.startsWith("after:") && blockDefinition(target.blocks[ownerId]?.opcode)?.shape === "cap") continue;
     const rect = element.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) continue;
     let depth = 0;
@@ -79,15 +64,9 @@ function connectionsIn(root: Element | null): Connection[] {
   return found;
 }
 
-/** A reporter or boolean can fill a value slot; statement blocks cannot. */
-function canAttachValue(opcode: string, target: Connection["valueKind"]): boolean {
-  const shape = blockDefinition(opcode)?.shape;
-  return target !== undefined && shape !== undefined && canConnectValue(shape, target);
-}
-
-/** A hat has no notch above it and a reporter is not a statement: neither hangs off a stack. */
-function canAttach(opcode: string): boolean {
-  return blockDefinition(opcode)?.shape === "stack";
+function contains(element: HTMLElement | null, { x, y }: Point): boolean {
+  const rect = element?.getBoundingClientRect();
+  return Boolean(rect && x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom);
 }
 
 /**
@@ -107,6 +86,7 @@ export function ScratchEditor({
   saveProject,
   reloadProject,
   onDraggingChange,
+  spriteHost,
 }: {
   readProject: () => Promise<ScratchJsonResult>;
   saveProject?: (payload: { projectJson: string; fileName?: string }) => Promise<SaveResult>;
@@ -120,6 +100,7 @@ export function ScratchEditor({
   reloadProject?: () => Promise<unknown>;
   /** Told when a palette drag starts and settles, so the run controls can wait. */
   onDraggingChange?: (dragging: boolean) => void;
+  spriteHost?: HTMLElement | null;
 }) {
   const [state, setState] = useState<LoadState>({ status: "loading" });
 
@@ -132,7 +113,8 @@ export function ScratchEditor({
           setState({ status: "failed", message: result.message });
           return;
         }
-        setState({ status: "ready", fileName: result.identity.fileName, manifest: result.project as ScratchManifest });
+        const manifest = JSON.parse(result.projectJson) as ScratchManifest;
+        setState({ status: "ready", fileName: result.identity.fileName, manifest });
       })
       .catch((error: unknown) => {
         if (!cancelled) setState({ status: "failed", message: error instanceof Error ? error.message : String(error) });
@@ -151,38 +133,33 @@ export function ScratchEditor({
       saveProject={saveProject}
       reloadProject={reloadProject}
       onDraggingChange={onDraggingChange}
+      spriteHost={spriteHost}
     />
   );
 }
 
-interface Drag {
-  opcode: string;
-  x: number;
-  y: number;
-  drop: string | null;
-}
+type Drag = { opcode: string; pointerId: number; start: Point; grab: Point } & (
+  | { kind: "palette" }
+  | { kind: "canvas"; blockId: string; carried: ReadonlySet<string> }
+);
 
-interface ScriptMove {
-  blockId: string;
-  x: number;
-  y: number;
-  offsetX: number;
-  offsetY: number;
-  drop: string | null;
-}
-/** The loaded project: sprite list, palette and script canvas. */
+type DragPreview = { origin: Point; drop: string | null };
+
+/** One loaded document owns the palette, canvas, and sprite selection. */
 export function ScratchEditorView({
   fileName,
   manifest,
   saveProject,
   reloadProject,
   onDraggingChange,
+  spriteHost,
 }: {
   fileName: string;
   manifest: ScratchManifest;
   saveProject?: (payload: { projectJson: string; fileName?: string }) => Promise<SaveResult>;
   onDraggingChange?: (dragging: boolean) => void;
   reloadProject?: () => Promise<unknown>;
+  spriteHost?: HTMLElement | null;
 }) {
   // Edits mutate the manifest in place, so a revision counter is what tells the
   // view the project it draws has changed.
@@ -199,14 +176,11 @@ export function ScratchEditorView({
    */
   const [note, setNote] = useState("Edits stay in the app until you save");
   const [drag, setDrag] = useState<Drag | null>(null);
-  const [scriptMove, setScriptMove] = useState<ScriptMove | null>(null);
-  const dragOpcode = useRef<string | null>(null);
-  const dragConnections = useRef<Connection[]>([]);
+  const [preview, setPreview] = useState<DragPreview | null>(null);
   const paletteRef = useRef<HTMLElement | null>(null);
   const canvasWrapRef = useRef<HTMLElement | null>(null);
-  const scriptMoveRef = useRef<ScriptMove | null>(null);
-  const pointerRef = useRef({ x: 0, y: 0 });
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const refreshDragConnections = useRef<(() => void) | null>(null);
 
   const targets = useMemo(() => orderedTargets(readProject(manifest)), [manifest, revision]);
   const [selectedName, setSelectedName] = useState<string | null>(
@@ -214,15 +188,23 @@ export function ScratchEditorView({
   );
   const selected = targets.find((target) => target.name === selectedName) ?? targets[0] ?? null;
 
-  const edit = useCallback((change: () => void) => {
-    change();
+  const markEdited = useCallback(() => {
     setDirty(true);
     setSaving("idle");
+    setSaveMessage("");
     setRevision((value) => value + 1);
   }, []);
+  const edit = useCallback((change: () => void) => {
+    change();
+    markEdited();
+  }, [markEdited]);
+
+  const carriedDrag = preview && drag?.kind === "canvas" ? drag : null;
 
   const editor = useMemo<BlockEditor>(
     () => ({
+      carried: carriedDrag?.carried,
+      draggedHead: carriedDrag?.blockId,
       setInput: (blockId, inputName, text) => {
         if (selected) edit(() => setInputValue(manifest, selected.name, blockId, inputName, text));
       },
@@ -238,184 +220,129 @@ export function ScratchEditorView({
         if (selected) edit(() => deleteBlock(manifest, selected.name, blockId));
       },
     }),
-    [manifest, selected, edit],
+    [manifest, selected, edit, carriedDrag],
   );
 
-  const dragging = drag !== null || scriptMove !== null;
+  const dragging = drag !== null;
   useEffect(() => {
     onDraggingChange?.(dragging);
   }, [dragging, onDraggingChange]);
   // A drag cannot outlive the surface it started on, so an unmount settles it.
   useEffect(() => () => onDraggingChange?.(false), [onDraggingChange]);
   useEffect(() => {
-    if ((!drag && !scriptMove) || !selected) return;
-    const refresh = () => {
-      dragConnections.current = connectionsIn(canvasRef.current);
-      const opcode = scriptMoveRef.current ? selected.blocks[scriptMoveRef.current.blockId]?.opcode : dragOpcode.current;
-      if (!opcode) return;
-      const value = blockDefinition(opcode)?.shape === "reporter" || blockDefinition(opcode)?.shape === "boolean";
-      const connections = dragConnections.current.filter((connection) => value ? canAttachValue(opcode, connection.valueKind) : connection.valueKind === undefined);
-      const nextDrop = nearestConnection(connections, { x: pointerRef.current.x + PROBE_OFFSET.x, y: pointerRef.current.y })?.key ?? null;
-      if (scriptMoveRef.current) {
-        scriptMoveRef.current = { ...scriptMoveRef.current, drop: nextDrop };
-        setScriptMove((current) => current ? { ...current, drop: nextDrop } : current);
-      } else {
-        setDrag((current) => current ? { ...current, drop: nextDrop } : current);
+    const canvas = canvasRef.current;
+    const wrap = canvasWrapRef.current;
+    if (!drag || !selected || !canvas || !wrap) return;
+    const shape = blockDefinition(drag.opcode)?.shape ?? "stack";
+    let pointer = drag.start;
+    let moved = false;
+    let connections: Connection[] = [];
+
+    const measure = () => {
+      // The in-flow gap must not shift the geometry it is measured against.
+      canvas.classList.add("sb-canvas--measuring");
+      try {
+        connections = connectionsIn(canvas, drag, selected).filter(({ key, valueKind }) =>
+          valueKind ? canConnectValue(shape, valueKind) :
+            !key.startsWith("input:") && (shape === "stack" || (drag.kind === "canvas" && shape === "cap")),
+        );
+      } finally {
+        canvas.classList.remove("sb-canvas--measuring");
       }
     };
-    const wrap = canvasWrapRef.current;
-    wrap?.addEventListener("scroll", refresh, { passive: true });
-    window.addEventListener("resize", refresh);
-    return () => {
-      wrap?.removeEventListener("scroll", refresh);
-      window.removeEventListener("resize", refresh);
-    };
-  }, [drag, scriptMove, selected]);
-
-  useEffect(() => {
-    if (!drag || !selected) return;
-    const snapTo = (x: number, y: number): string | null => {
-      const opcode = dragOpcode.current;
-      if (!opcode) return null;
-      const value = blockDefinition(opcode)?.shape === "reporter" || blockDefinition(opcode)?.shape === "boolean";
-      if (!value && !canAttach(opcode)) return null;
-      const connections = dragConnections.current.filter((connection) =>
-        value ? canAttachValue(opcode, connection.valueKind) : connection.valueKind === undefined,
-      );
-      const connection = nearestConnection(connections, {
-        x: x + PROBE_OFFSET.x,
-        y: y + PROBE_OFFSET.y,
-      });
-      return connection?.key ?? null;
-    };
-    const place = (x: number, y: number) => {
-      const rect = canvasRef.current?.getBoundingClientRect();
-      const at = rect
-        ? { x: Math.round(x - rect.left - GHOST_OFFSET.x), y: Math.round(y - rect.top - GHOST_OFFSET.y) }
-        : { x: 24, y: 24 };
-      const spec: NewBlock = { opcode: dragOpcode.current ?? "" };
-      if (!spec.opcode) return;
-      edit(() => {
-        const drop = snapTo(x, y);
-        if (drop?.startsWith("input:")) {
-          const [, blockId, inputName] = drop.split(":");
-          insertReporterIntoInput(manifest, selected.name, blockId, inputName, spec);
-        } else {
-          applyDrop(manifest, selected.name, spec, drop, at);
-        }
-      });
+    const dropAt = (point: Point) => contains(wrap, point)
+      ? nearestConnection(connections, drag.kind === "palette" ? { x: point.x + PROBE_OFFSET.x, y: point.y } : point)?.key ?? null
+      : null;
+    const originAt = ({ x, y }: Point) => ({ x: x - drag.grab.x, y: y - drag.grab.y });
+    const updatePreview = () => setPreview({ origin: originAt(pointer), drop: dropAt(pointer) });
+    const refresh = () => {
+      measure();
+      if (moved) updatePreview();
     };
     const move = (event: PointerEvent) => {
-      setDrag((current) =>
-        current ? { ...current, x: event.clientX, y: event.clientY, drop: snapTo(event.clientX, event.clientY) } : current,
-      );
-    };
-    const up = (event: PointerEvent) => {
-      place(event.clientX, event.clientY);
-      dragOpcode.current = null;
-      setDrag(null);
+      if (event.pointerId !== drag.pointerId) return;
+      pointer = { x: event.clientX, y: event.clientY };
+      if (!moved && Math.hypot(pointer.x - drag.start.x, pointer.y - drag.start.y) < 3) return;
+      moved = true;
+      updatePreview();
     };
     const cancel = () => {
-      dragOpcode.current = null;
       setDrag(null);
-    };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", cancel);
-    return () => {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", cancel);
-    };
-  }, [dragging, selected, manifest, edit]);
-  useEffect(() => {
-    if (!scriptMove || !selected) return;
-    const snapTo = (x: number, y: number): string | null => {
-      const opcode = selected.blocks[scriptMove.blockId]?.opcode;
-      if (!opcode) return null;
-      const value = blockDefinition(opcode)?.shape === "reporter" || blockDefinition(opcode)?.shape === "boolean";
-      const connections = dragConnections.current.filter((connection) =>
-        value ? canAttachValue(opcode, connection.valueKind) : connection.valueKind === undefined,
-      );
-      return nearestConnection(connections, { x: x + PROBE_OFFSET.x, y: y + PROBE_OFFSET.y })?.key ?? null;
-    };
-    const move = (event: PointerEvent) => {
-      pointerRef.current = { x: event.clientX, y: event.clientY };
-      const rect = canvasRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      setScriptMove((current) => {
-        if (!current) return current;
-        const next = {
-          ...current,
-          x: Math.max(0, Math.round(event.clientX - rect.left - current.offsetX)),
-          y: Math.max(0, Math.round(event.clientY - rect.top - current.offsetY)),
-          drop: snapTo(event.clientX, event.clientY),
-        };
-        scriptMoveRef.current = next;
-        return next;
-      });
+      setPreview(null);
     };
     const finish = (event: PointerEvent) => {
-      const current = scriptMoveRef.current;
-      const palette = paletteRef.current?.getBoundingClientRect();
-      const overPalette = Boolean(palette && event.clientX >= palette.left && event.clientX <= palette.right && event.clientY >= palette.top && event.clientY <= palette.bottom);
-      if (current) edit(() => {
-        if (overPalette) {
-          deleteBlockChain(manifest, selected.name, current.blockId);
+      if (event.pointerId !== drag.pointerId) return;
+      const point = { x: event.clientX, y: event.clientY };
+      if (!moved && Math.hypot(point.x - drag.start.x, point.y - drag.start.y) < 3) return cancel();
+      if (drag.kind === "canvas" && contains(paletteRef.current, point)) {
+        if (moveBlockChain(manifest, selected.name, drag.blockId, { kind: "delete" })) markEdited();
+      } else if (contains(wrap, point)) {
+        measure();
+        const drop = dropAt(point);
+        const rect = canvas.getBoundingClientRect();
+        const origin = drag.kind === "canvas" ? originAt(point) : { x: point.x - GHOST_OFFSET.x, y: point.y - GHOST_OFFSET.y };
+        const at = { x: Math.max(0, Math.round(origin.x - rect.left)), y: Math.max(0, Math.round(origin.y - rect.top)) };
+        if (drag.kind === "palette") {
+          if (applyDrop(manifest, selected.name, paletteBlockSpec(drag.opcode), drop, at)) markEdited();
         } else {
-          detachBlock(manifest, selected.name, current.blockId);
-          const drop = current.drop;
-          const destination = drop?.startsWith("after:")
-            ? { kind: "after" as const, blockId: drop.slice(6) }
-            : drop?.startsWith("mouth:")
-              ? (() => { const [, blockId, inputName] = drop.split(":"); return { kind: "mouth" as const, blockId, inputName }; })()
-              : drop?.startsWith("input:")
-                ? (() => { const [, blockId, inputName] = drop.split(":"); return { kind: "input" as const, blockId, inputName }; })()
-                : { kind: "topLevel" as const, x: current.x, y: current.y };
-          attachExistingBlock(manifest, selected.name, current.blockId, destination);
+          const [kind, blockId, inputName] = drop?.split(":") ?? [];
+          const destination = kind === "after" ? { kind, blockId: drop!.slice(6) } as const
+            : kind === "mouth" || kind === "input" ? { kind, blockId, inputName } as const
+            : { kind: "free", ...at } as const;
+          if (moveBlockChain(manifest, selected.name, drag.blockId, destination)) markEdited();
         }
-      });
-      scriptMoveRef.current = null;
-      setScriptMove(null);
+      }
+      cancel();
     };
-    const cancel = () => {
-      scriptMoveRef.current = null;
-      setScriptMove(null);
+    const onCancel = (event: PointerEvent) => {
+      if (event.pointerId === drag.pointerId) cancel();
     };
+    measure();
+    refreshDragConnections.current = refresh;
+    wrap.addEventListener("scroll", refresh, { passive: true });
+    window.addEventListener("resize", refresh);
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", finish, { once: true });
-    window.addEventListener("pointercancel", cancel, { once: true });
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", cancel);
     return () => {
+      refreshDragConnections.current = null;
+      wrap.removeEventListener("scroll", refresh);
+      window.removeEventListener("resize", refresh);
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", finish);
-      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", cancel);
     };
-  }, [scriptMove, selected, manifest, edit]);
+  }, [drag, selected, manifest, markEdited]);
 
+  useLayoutEffect(() => {
+    // Lifting a nested reporter changes the size of its parent and source socket.
+    if (carriedDrag) refreshDragConnections.current?.();
+  }, [carriedDrag]);
 
   const startDrag = (opcode: string) => (event: React.PointerEvent) => {
+    if (drag || !selected || event.button !== 0) return;
     event.preventDefault();
-    pointerRef.current = { x: event.clientX, y: event.clientY };
-    dragOpcode.current = opcode;
-    dragConnections.current = connectionsIn(canvasRef.current);
-    setDrag({ opcode, x: event.clientX, y: event.clientY, drop: null });
+    setDrag({ kind: "palette", opcode, pointerId: event.pointerId, start: { x: event.clientX, y: event.clientY }, grab: { x: -GHOST_OFFSET.x, y: -GHOST_OFFSET.y } });
   };
 
-  const startScriptMove = (blockId: string) => (event: React.PointerEvent) => {
-    if ((event.target as HTMLElement).closest("button, input, select, .sb-input-drop, .sb-mouth")) return;
-    const block = selected?.blocks[blockId];
-    const canvas = canvasRef.current;
-    if (!selected || !block || !canvas || block.shadow) return;
-    const rect = canvas.getBoundingClientRect();
-    const x = block.x ?? 24;
-    const y = block.y ?? 24;
-    pointerRef.current = { x: event.clientX, y: event.clientY };
-    const next = { blockId, x, y, offsetX: event.clientX - rect.left - x, offsetY: event.clientY - rect.top - y, drop: null };
+  const startCanvasDrag = (event: React.PointerEvent) => {
+    if (drag || !selected || event.button !== 0 || !(event.target instanceof Element)) return;
+    const surface = event.target.closest<HTMLElement>(".sb-block");
+    if (!surface || event.target.closest("button, input, select")) return;
+    if (event.target.closest(".sb-mouth")?.closest(".sb-block") === surface) return;
+    const blockId = surface.dataset.blockId;
+    const block = blockId ? selected.blocks[blockId] : undefined;
+    if (!blockId || !block || block.shadow) return;
+    const carried = carriedBlocks(manifest, selected.name, blockId);
+    if (!carried) return;
+    const rect = surface.getBoundingClientRect();
+    const start = { x: event.clientX, y: event.clientY };
     event.preventDefault();
-    dragConnections.current = connectionsIn(canvas);
-    scriptMoveRef.current = next;
-    setScriptMove(next);
+    setDrag({ kind: "canvas", opcode: block.opcode, blockId, carried, pointerId: event.pointerId, start, grab: { x: start.x - rect.left, y: start.y - rect.top } });
   };
+
   const save = async () => {
     if (!saveProject) return;
     setSaving("saving");
@@ -461,15 +388,45 @@ export function ScratchEditorView({
     }
   };
 
+  const stage = targets.find((target) => target.isStage);
+  const targetButton = (target: ScratchTarget) => (
+    <button
+      key={target.name}
+      type="button"
+      className="sb-target"
+      aria-pressed={target === selected}
+      title={target.isStage ? "Stage" : target.name}
+      disabled={dragging}
+      onClick={() => setSelectedName(target.name)}
+    >
+      {target.isStage ? "Stage" : target.name}
+    </button>
+  );
+
   return (
     <div className={`sb-editor${dragging ? " sb-editor--dragging" : ""}`}>
-      <header className="sb-editor__bar">
+      <header className="sb-editor__bar" data-tauri-drag-region="deep">
         <span className="sb-editor__file">{fileName}</span>
+        {selected ? (
+          <select
+            className={`sb-editor__target${spriteHost ? " sb-editor__target--docked" : ""}`}
+            aria-label="Sprite or stage"
+            data-tauri-drag-region="false"
+            value={selected.name}
+            disabled={dragging}
+            onChange={(event) => setSelectedName(event.target.value)}
+          >
+            {targets.map((target) => (
+              <option key={target.name} value={target.name}>{target.isStage ? "Stage" : target.name}</option>
+            ))}
+          </select>
+        ) : null}
         {saveMessage ? <span className="sb-editor__save-error">{saveMessage}</span> : null}
         {saveProject ? (
           <button
             type="button"
             className="sb-editor__save"
+            data-tauri-drag-region="false"
             onClick={save}
             disabled={!dirty || saving === "saving"}
             title={dirty ? "Write the project to the .sb3 and restart the run" : "No unsaved edits"}
@@ -482,45 +439,45 @@ export function ScratchEditorView({
         </span>
       </header>
       <div className="sb-editor__body">
-        <aside className="sb-sprites" aria-label="Sprites">
-          {targets.map((target) => (
-            <button
-              key={target.name}
-              type="button"
-              className={`sb-sprite${target.name === selected?.name ? " sb-sprite--active" : ""}`}
-              onClick={() => setSelectedName(target.name)}
-            >
-              {target.isStage ? "Stage" : target.name}
-            </button>
-          ))}
-        </aside>
-        <Palette ref={paletteRef} onDragStart={startDrag} />
+        <Palette paletteRef={paletteRef} onDragStart={startDrag} />
         <EditorContext.Provider value={editor}>
           <ScriptCanvas
             target={selected}
             canvasRef={canvasRef}
             canvasWrapRef={canvasWrapRef}
-            activeDrop={scriptMove?.drop ?? drag?.drop ?? null}
-            markerOpcode={scriptMove ? selected?.blocks[scriptMove.blockId]?.opcode ?? null : drag?.opcode ?? null}
-            onBlockPointerDown={selected ? startScriptMove : undefined}
-            moving={scriptMove}
+            activeDrop={preview?.drop ?? null}
+            markerOpcode={drag?.opcode ?? null}
+            onPointerDown={startCanvasDrag}
           />
         </EditorContext.Provider>
       </div>
-      {drag ? (
-        <div className="sb-ghost" style={{ left: drag.x + 12, top: drag.y + 12 }} aria-hidden="true">
-          <PaletteBlock opcode={drag.opcode} />
+      {spriteHost && selected ? createPortal(
+        <section className="sb-targets" aria-label="Sprites and stage">
+          <h2>Sprites</h2>
+          <div className="sb-targets__body">
+            <div className="sb-targets__sprites">
+              {targets.filter((target) => !target.isStage).map(targetButton)}
+            </div>
+            {stage ? <div className="sb-targets__stage">{targetButton(stage)}</div> : null}
+          </div>
+        </section>,
+        spriteHost,
+      ) : null}
+      {preview && drag ? (
+        <div className="sb-ghost" style={{ left: preview.origin.x, top: preview.origin.y }} aria-hidden="true">
+          {drag.kind === "canvas" && selected ? <BlockStack target={selected} headId={drag.blockId} /> : <PaletteBlock opcode={drag.opcode} />}
         </div>
       ) : null}
     </div>
   );
 }
 
-const Palette = forwardRef<HTMLElement, { onDragStart: (opcode: string) => (event: React.PointerEvent) => void }>(function Palette({ onDragStart }, ref) {
+function Palette({ paletteRef, onDragStart }: { paletteRef: React.RefObject<HTMLElement>; onDragStart: (opcode: string) => React.PointerEventHandler }) {
   const groups = useMemo(() => {
     const byCategory = new Map<string, string[]>();
-    for (const opcode of paletteOpcodes()) {
-      const category = blockDefinition(opcode)?.category ?? "more";
+    for (const opcode of flyoutOpcodes()) {
+      const blockCategory = blockDefinition(opcode)?.category ?? "more";
+      const category = blockCategory === "argument" ? "procedures" : blockCategory;
       const group = byCategory.get(category) ?? [];
       group.push(opcode);
       byCategory.set(category, group);
@@ -529,24 +486,62 @@ const Palette = forwardRef<HTMLElement, { onDragStart: (opcode: string) => (even
       (left, right) => orderOf(left[0]) - orderOf(right[0]) || left[0].localeCompare(right[0]),
     );
   }, []);
+  const [activeCategory, setActiveCategory] = useState<string | undefined>(groups[0]?.[0]);
+
+  const scrollToCategory = (index: number) => {
+    const palette = paletteRef.current;
+    const group = palette?.children[index] as HTMLElement | undefined;
+    const first = palette?.firstElementChild as HTMLElement | null;
+    if (palette && group && first) {
+      palette.scrollTop = group.offsetTop - first.offsetTop;
+      setActiveCategory(group.dataset.category);
+    }
+  };
+
+  const syncCategory = (event: React.UIEvent<HTMLElement>) => {
+    const palette = event.currentTarget;
+    const first = palette.firstElementChild as HTMLElement;
+    for (let group = palette.lastElementChild as HTMLElement | null; group; group = group.previousElementSibling as HTMLElement | null) {
+      if (group.offsetTop <= first.offsetTop + palette.scrollTop + 1) {
+        setActiveCategory(group.dataset.category);
+        break;
+      }
+    }
+  };
 
   return (
-    <aside ref={ref} className="sb-palette" aria-label="Blocks the device runs">
-      {groups.map(([category, opcodes]) => (
-        <section className="sb-group" key={category}>
-          <h2 className="sb-group__title">{categoryName(category)}</h2>
-          <div className="sb-group__blocks">
-            {opcodes.map((opcode) => (
-              <div className="sb-palette__drag" key={opcode} onPointerDown={onDragStart(opcode)}>
-                <PaletteBlock opcode={opcode} />
-              </div>
-            ))}
-          </div>
-        </section>
-      ))}
-    </aside>
+    <>
+      <nav className="sb-categories" aria-label="Block categories">
+        {groups.map(([category], index) => (
+          <button
+            type="button"
+            key={category}
+            className="sb-category"
+            aria-current={category === activeCategory ? "true" : undefined}
+            onClick={() => scrollToCategory(index)}
+          >
+            <span className="sb-category__swatch" style={{ backgroundColor: categoryColour(category).primary }} aria-hidden="true" />
+            {categoryName(category)}
+          </button>
+        ))}
+      </nav>
+      <aside ref={paletteRef} className="sb-palette" aria-label="Blocks the device runs" onScroll={syncCategory}>
+        {groups.map(([category, opcodes]) => (
+          <section className="sb-group" key={category} data-category={category}>
+            <h2 className="sb-group__title">{categoryName(category)}</h2>
+            <div className="sb-group__blocks">
+              {opcodes.map((opcode) => (
+                <div className="sb-palette__drag" key={opcode} onPointerDown={onDragStart(opcode)}>
+                  <PaletteBlock opcode={opcode} />
+                </div>
+              ))}
+            </div>
+          </section>
+        ))}
+      </aside>
+    </>
   );
-});
+}
 
 function orderOf(category: string): number {
   const index = CATEGORY_ORDER.indexOf(category);
@@ -559,16 +554,14 @@ function ScriptCanvas({
   canvasWrapRef,
   activeDrop,
   markerOpcode,
-  onBlockPointerDown,
-  moving,
+  onPointerDown,
 }: {
   target: ScratchTarget | null;
   canvasRef: React.MutableRefObject<HTMLDivElement | null>;
   canvasWrapRef: React.MutableRefObject<HTMLElement | null>;
   activeDrop: string | null;
   markerOpcode: string | null;
-  onBlockPointerDown?: (blockId: string) => (event: React.PointerEvent) => void;
-  moving: ScriptMove | null;
+  onPointerDown: React.PointerEventHandler<HTMLElement>;
 }) {
   const scripts = useMemo(() => (target ? scriptsOf(target) : []), [target]);
   const bounds = useMemo(() => {
@@ -580,20 +573,15 @@ function ScriptCanvas({
   if (!target) return <main className="sb-canvas-wrap sb-editor--message">No sprites in this project.</main>;
 
   return (
-    <main ref={canvasWrapRef} className="sb-canvas-wrap" aria-label={`Scripts for ${target.name}`}>
+    <main ref={canvasWrapRef} className="sb-canvas-wrap" aria-label={`Scripts for ${target.name}`} onPointerDown={onPointerDown}>
       <div className="sb-canvas" ref={canvasRef} style={{ width: bounds.width, height: bounds.height }}>
         {scripts.map((script) => (
-          <div
-            className={`sb-script${moving?.blockId === script.id ? " sb-script--moving" : ""}`}
-            key={script.id}
-            style={{ left: moving?.blockId === script.id ? moving.x : script.x, top: moving?.blockId === script.id ? moving.y : script.y }}
-          >
+          <div className="sb-script" key={script.id} style={{ left: script.x, top: script.y }}>
             <BlockStack
               target={target}
               headId={script.id}
               activeDrop={activeDrop}
               markerOpcode={markerOpcode}
-              onBlockPointerDown={onBlockPointerDown}
             />
           </div>
         ))}

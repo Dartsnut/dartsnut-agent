@@ -4,9 +4,7 @@
  * scratch-blocks draws every block as an SVG path; this editor draws the same
  * silhouette as a CSS `clip-path` over a solid fill, so a notch is a real hole:
  * the tab of the block above shows through it and the two blocks read as joined.
- * The numbers are scratch-blocks' own (`NOTCH_START_PADDING`, `NOTCH_WIDTH`,
- * `NOTCH_HEIGHT`, `STATEMENT_INPUT_EDGE_WIDTH`), scaled to this editor's row
- * height — a 20px notch 4px deep starting 12px in, and a 16px statement mouth.
+ * Dimensions use Scratch GUI's default zoom (0.675) over Scratch Blocks' grid.
  */
 export type BlockEdge =
   /** A plain edge. */
@@ -16,31 +14,29 @@ export type BlockEdge =
   /** A groove cut into this edge, where the tab of the neighbouring piece sits. */
   | { kind: "notch"; x: number };
 
-export const NOTCH_X = 12;
-/** The hat's dome, before it flattens into the top edge. */
-export const HAT_WIDTH = 56;
-export const HAT_HEIGHT = 10;
-/**
- * Half of scratch-blocks' hat curve (`START_HAT_PATH`, a cubic 96 wide and 16
- * tall), sampled and scaled to this row: x as a fraction of the dome's width,
- * y in px down from its peak. Four samples are enough at 12px text; the ramp a
- * single pair of points gave was the one thing that did not read as a hat.
- */
-const HAT_CURVE: Array<[number, number]> = [
-  [0, HAT_HEIGHT],
-  [0.102, 7.65],
-  [0.214, 5.6],
-  [0.459, 2.5],
-  [0.59, 1.41],
-  [0.725, 0.63],
-  [1, 0],
-];
-export const NOTCH_SPAN = 20;
-export const NOTCH_DEPTH = 4;
-export const NOTCH_RUN = 5;
-export const MOUTH_INDENT = 16;
-/** scratch-blocks corners are 4px against a 48px row; ours are 3 against 28. */
-export const CORNER_RADIUS = 3;
+const scale = (px: number) => Math.round(px * 675) / 1000;
+export const NOTCH_X = scale(12);
+export const HAT_WIDTH = scale(96);
+export const HAT_HEIGHT = scale(16.5);
+// Sample the cubic from (0, 0) to (96, 0) with controls (25, -22), (71, -22).
+const HAT_CURVE = Array.from({ length: 13 }, (_, step) => {
+  const t = step / 12;
+  const u = 1 - t;
+  return [
+    (75 * u * u * t + 213 * u * t * t + 96 * t ** 3) / 96,
+    scale(16.5 - 66 * u * t),
+  ];
+});
+export const NOTCH_SPAN = scale(36);
+export const NOTCH_DEPTH = scale(8);
+export const MOUTH_INDENT = scale(16);
+export const CORNER_RADIUS = scale(4);
+const NOTCH = [
+  [0, 0], [2.375, 0.625], [4, 2], [8, 6], [9.625, 7.375], [12, 8],
+  [24, 8], [26.375, 7.375], [28, 6], [32, 2], [33.625, 0.625], [36, 0],
+].map(([x, y]) => [scale(x), scale(y)]);
+
+export const TAB_OUTLINE = `polygon(0 0, 100% 0, ${NOTCH.slice().reverse().map(([x, y]) => `${x}px ${y + 1}px`).join(", ")})`;
 
 export function blockOutline({
   top,
@@ -58,6 +54,7 @@ export function blockOutline({
   const px = (n: number) => `${n}px`;
   const right = (n = 0) => (n > 0 ? `calc(100% - ${n}px)` : "100%");
   const bar = (n = 0) => right(n);
+  const arc = (r: number) => Math.round(r * (1 - Math.SQRT1_2) * 1000) / 1000;
 
   // Down the left edge and across the top, left to right.
   if (top.kind === "hat") {
@@ -68,35 +65,38 @@ export function blockOutline({
   } else {
     if (roundTop > 0) {
       at("0px", px(roundTop));
+      at(px(arc(roundTop)), px(arc(roundTop)));
       at(px(roundTop), "0px");
     } else {
       at("0px", "0px");
     }
     if (top.kind === "notch") {
-      at(px(top.x), "0px");
-      at(px(top.x + NOTCH_RUN), px(NOTCH_DEPTH));
-      at(px(top.x + NOTCH_SPAN - NOTCH_RUN), px(NOTCH_DEPTH));
-      at(px(top.x + NOTCH_SPAN), "0px");
+      for (const [x, y] of NOTCH) at(px(Math.round((top.x + x) * 1000) / 1000), px(y));
     }
   }
   if (roundTop > 0) {
     at(right(roundTop), "0px");
+    at(right(arc(roundTop)), px(arc(roundTop)));
     at("100%", px(roundTop));
   } else {
-    at("100%", "0px");
+    at("100%", top.kind === "hat" ? px(HAT_HEIGHT) : "0px");
   }
 
   // Down the right edge and along the bottom, right to left.
   at("100%", bar(roundBottom));
+  if (roundBottom > 0) at(right(arc(roundBottom)), bar(arc(roundBottom)));
   at(right(roundBottom), bar());
   if (bottom.kind === "notch") {
-    at(px(bottom.x + NOTCH_SPAN), bar());
-    at(px(bottom.x + NOTCH_SPAN - NOTCH_RUN), bar(NOTCH_DEPTH));
-    at(px(bottom.x + NOTCH_RUN), bar(NOTCH_DEPTH));
-    at(px(bottom.x), bar());
+    for (let i = NOTCH.length - 1; i >= 0; i -= 1) {
+      const [x, y] = NOTCH[i];
+      at(px(Math.round((bottom.x + x) * 1000) / 1000), bar(y));
+    }
   }
   at(px(roundBottom), bar());
-  if (roundBottom > 0) at("0px", bar(roundBottom));
+  if (roundBottom > 0) {
+    at(px(arc(roundBottom)), bar(arc(roundBottom)));
+    at("0px", bar(roundBottom));
+  }
 
   return `polygon(${points.join(", ")})`;
 }

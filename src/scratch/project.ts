@@ -44,7 +44,7 @@ export interface ScratchTarget {
 }
 
 export type ScratchJsonResult =
-  | { ok: true; identity: { fileName: string }; project: unknown }
+  | { ok: true; identity: { fileName: string }; projectJson: string }
   | { ok: false; reason: string; message: string };
 
 export interface ScratchProject {
@@ -159,6 +159,14 @@ const primitiveText = (value: unknown): string => {
   return "";
 };
 
+/** The shadow revealed when the authored block is lifted out of a slot. */
+export function uncoveredShadow(input: ScratchInput | undefined): ScratchInput | undefined {
+  const shadow = input?.[0] === 3 ? input[2] : null;
+  if (shadow == null) return undefined;
+  // Older editor saves wrapped the primitive in an extra [1, ...] tuple.
+  return Array.isArray(shadow) && shadow[0] === 1 ? shadow : [1, shadow];
+}
+
 /**
  * What sits in a value input: a block, a literal, or nothing.
  *
@@ -166,8 +174,7 @@ const primitiveText = (value: unknown): string => {
  * slot is `[3, "blockId", [12, …]]`, so the block wins and the shadow is what it
  * obscures. Either may be missing.
  */
-export function inputValue(target: ScratchTarget, block: ScratchBlock, name: string): InlineValue {
-  const input = block.inputs[name];
+export function inputValue(target: ScratchTarget, input: ScratchInput | undefined): InlineValue {
   if (!Array.isArray(input)) return { kind: "empty" };
   const primary = input[1];
   if (typeof primary === "string") {

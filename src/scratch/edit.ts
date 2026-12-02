@@ -13,7 +13,8 @@
  * touched by an explicit save.
  */
 
-import type { ScratchField, ScratchInput, ScratchMutation } from "./project";
+import { blockDefinition } from "./vocabulary";
+import { uncoveredShadow, type ScratchField, type ScratchInput, type ScratchMutation } from "./project";
 
 /** A parsed `project.json`. Values are checked where they are used, as in `project.ts`. */
 export type ScratchManifest = Record<string, unknown>;
@@ -23,6 +24,7 @@ export interface NewBlock {
   fields?: Record<string, ScratchField>;
   inputs?: Record<string, ScratchInput>;
   mutation?: ScratchMutation;
+  shadows?: Record<string, { opcode: string; fields: Record<string, ScratchField> }>;
 }
 
 const asObject = (value: unknown): Record<string, unknown> | null =>
@@ -85,15 +87,11 @@ function statementHead(input: ScratchInput | undefined): string | null {
 /** Ids a block owns: the reporters and stacks plugged into its inputs. */
 function ownedIds(blocks: Record<string, ScratchBlockRecord>, block: ScratchBlockRecord): string[] {
   const owned: string[] = [];
-  const walk = (value: unknown) => {
-    if (typeof value === "string") {
-      if (blocks[value]) owned.push(value);
-      return;
-    }
-    if (Array.isArray(value)) value.forEach(walk);
-    else if (value && typeof value === "object") Object.values(value).forEach(walk);
-  };
-  walk(block.inputs ?? {});
+  for (const input of Object.values(block.inputs ?? {})) {
+    if (!Array.isArray(input)) continue;
+    if (typeof input[1] === "string" && Object.hasOwn(blocks, input[1])) owned.push(input[1]);
+    if (input[0] === 3 && typeof input[2] === "string" && Object.hasOwn(blocks, input[2])) owned.push(input[2]);
+  }
   return owned;
 }
 
@@ -109,13 +107,18 @@ function make(blocks: Record<string, ScratchBlockRecord>, spec: NewBlock, placem
   const id = freshId(blocks);
   blocks[id] = {
     opcode: spec.opcode,
-    inputs: spec.inputs ?? {},
+    inputs: spec.shadows ? { ...spec.inputs } : spec.inputs ?? {},
     fields: spec.fields ?? {},
     next: null,
     parent: null,
     ...(spec.mutation ? { mutation: spec.mutation } : {}),
     ...placement,
   };
+  if (spec.shadows) {
+    for (const [name, shadow] of Object.entries(spec.shadows)) {
+      blocks[id].inputs[name] = [1, make(blocks, shadow, { parent: id, shadow: true })];
+    }
+  }
   return id;
 }
 
@@ -157,14 +160,6 @@ export function insertTopLevel(manifest: ScratchManifest, target: string, spec: 
   return make(blocks, spec, { parent: null, next: null, topLevel: true, x, y });
 }
 
-/** Move an existing top-level script without changing its block structure. */
-export function moveTopLevel(manifest: ScratchManifest, target: string, blockId: string, x: number, y: number): boolean {
-  const block = blocksOf(manifest, target)?.[blockId];
-  if (!block || !block.topLevel || block.parent !== null) return false;
-  block.x = x;
-  block.y = y;
-  return true;
-}
 
 /**
  * Put `spec` at the head of a statement input's stack — the mouth of a C-block.
@@ -200,13 +195,14 @@ export function insertReporterIntoInput(
   const holder = blocks?.[blockId];
   if (!blocks || !holder) return null;
   const input = holder.inputs?.[inputName];
-  const oldId = Array.isArray(input) && input[0] === 3 && typeof input[1] === "string" ? input[1] : null;
-  const shadow = Array.isArray(input) && input[0] === 3 ? input[2] : input;
+  const oldId = Array.isArray(input) && input[0] !== 1 && typeof input[1] === "string" ? input[1] : null;
+  const savedShadow = input?.[0] === 1 ? input[1] : input?.[0] === 3 ? input[2] : null;
+  const shadow = Array.isArray(savedShadow) && savedShadow[0] === 1 ? savedShadow[1] : savedShadow;
   if (oldId && blocks[oldId]) discard(blocks, oldId);
   const id = make(blocks, spec, { parent: blockId });
   holder.inputs = {
     ...(holder.inputs ?? {}),
-    [inputName]: shadow === undefined ? [3, id] : [3, id, shadow],
+    [inputName]: shadow == null ? [2, id] : [3, id, shadow],
   };
   return id;
 }
@@ -251,125 +247,96 @@ export function deleteBlock(manifest: ScratchManifest, target: string, blockId: 
   discard(blocks, blockId);
 }
 
-export type ExistingDestination =
-  | { kind: "topLevel"; x: number; y: number }
+type ExistingDestination =
+  | { kind: "free"; x: number; y: number }
+  | { kind: "delete" }
   | { kind: "after"; blockId: string }
-  | { kind: "mouth"; blockId: string; inputName: string }
-  | { kind: "input"; blockId: string; inputName: string };
+  | { kind: "mouth" | "input"; blockId: string; inputName: string };
 
-function chainEnd(blocks: Record<string, ScratchBlockRecord>, headId: string): string | null {
-  const seen = new Set<string>();
-  let cursor = headId;
-  while (blocks[cursor]?.next && !seen.has(cursor)) {
-    seen.add(cursor);
-    cursor = blocks[cursor].next as string;
-  }
-  return blocks[cursor] ? cursor : null;
-}
-
-/** Detach an existing block and its `next` suffix without deleting any records. */
-export function detachBlock(manifest: ScratchManifest, target: string, blockId: string): boolean {
+/** The picked-up suffix and everything owned by its blocks. */
+export function carriedBlocks(manifest: ScratchManifest, target: string, blockId: string): Set<string> | null {
   const blocks = blocksOf(manifest, target);
-  const block = blocks?.[blockId];
-  if (!blocks || !block || block.shadow) return false;
-  const where = attachmentOf(blocks, blockId);
-  if (where.kind === "next") {
-    const parent = blocks[where.parentId];
-    if (parent.next !== blockId) return false;
-    parent.next = block.next && blocks[block.next] ? block.next : null;
-    if (parent.next) blocks[parent.next].parent = where.parentId;
-  } else if (where.kind === "input") {
-    const parent = blocks[where.parentId];
-    const input = parent.inputs?.[where.inputName];
-    if (!Array.isArray(input) || input[1] !== blockId) return false;
-    const next = block.next && blocks[block.next] ? block.next : null;
-    if (input[0] === 3 && input[2] !== undefined) {
-      parent.inputs = { ...(parent.inputs ?? {}), [where.inputName]: [1, input[2]] };
-    } else if (next) {
-      parent.inputs = { ...(parent.inputs ?? {}), [where.inputName]: [2, next] };
-      blocks[next].parent = where.parentId;
-    } else {
-      const copy = { ...(parent.inputs ?? {}) };
-      delete copy[where.inputName];
-      parent.inputs = copy;
+  if (!blocks || !Object.hasOwn(blocks, blockId) || blocks[blockId].shadow) return null;
+  const carried = new Set<string>();
+  const pending = [blockId];
+  for (let index = 0; index < pending.length; index += 1) {
+    const id = pending[index];
+    if (carried.has(id) || !Object.hasOwn(blocks, id)) return null;
+    carried.add(id);
+    const block = blocks[id];
+    for (const child of ownedIds(blocks, block)) {
+      if (blocks[child].parent !== id) return null;
+      pending.push(child);
+    }
+    if (block.next) {
+      if (blocks[block.next]?.parent !== id) return null;
+      pending.push(block.next);
     }
   }
-  block.parent = null;
-  block.topLevel = true;
-  block.x = block.x ?? 24;
-  block.y = block.y ?? 24;
-  return true;
+  return carried;
 }
 
-/** Attach an existing block chain without allocating or discarding records. */
-export function attachExistingBlock(
-  manifest: ScratchManifest,
-  target: string,
-  blockId: string,
-  destination: ExistingDestination,
-): boolean {
+/** Change only the boundary links of the carried suffix, after validating both ends. */
+export function moveBlockChain(manifest: ScratchManifest, target: string, id: string, destination: ExistingDestination): boolean {
   const blocks = blocksOf(manifest, target);
-  const head = blocks?.[blockId];
-  if (!blocks || !head || !head.topLevel || head.parent !== null) return false;
-  const tailId = chainEnd(blocks, blockId);
-  if (!tailId) return false;
-  if (destination.kind === "topLevel") {
-    head.x = destination.x;
-    head.y = destination.y;
-    return true;
+  const carried = carriedBlocks(manifest, target, id);
+  if (!blocks || !carried) return false;
+  const head = blocks[id];
+  const source = attachmentOf(blocks, id);
+  if (source.kind === "head" && (head.parent != null || !head.topLevel)) return false;
+  const sourceInput = source.kind === "input" ? blocks[source.parentId].inputs[source.inputName] : undefined;
+  if (sourceInput?.[0] === 1) return false;
+
+  let tailId = id;
+  while (blocks[tailId].next) tailId = blocks[tailId].next!;
+  let continuation: string | null = null;
+  let shadow: unknown;
+  if ("blockId" in destination) {
+    const ownerId = destination.blockId;
+    if (!Object.hasOwn(blocks, ownerId) || carried.has(ownerId)) return false;
+    const owner = blocks[ownerId];
+    const shape = blockDefinition(head.opcode)?.shape ?? "stack";
+    if (destination.kind === "input") {
+      // Returning to the source is a no-op because previewing the drag leaves it attached.
+      if (source.kind === "input" && source.parentId === ownerId && source.inputName === destination.inputName) return false;
+      if ((shape !== "reporter" && shape !== "boolean") || head.next) return false;
+      const input = owner.inputs?.[destination.inputName];
+      // Do not discard another authored reporter when moving an existing one.
+      if (input && input[0] !== 1) return false;
+      shadow = input?.[1];
+    } else {
+      if (shape !== "stack" && shape !== "cap") return false;
+      if (destination.kind === "after" && blockDefinition(owner.opcode)?.shape === "cap") return false;
+      continuation = destination.kind === "after" ? owner.next : statementHead(owner.inputs?.[destination.inputName]);
+      if (continuation && (carried.has(continuation) || blocks[continuation]?.parent !== ownerId || blockDefinition(blocks[tailId].opcode)?.shape === "cap")) return false;
+    }
+  } else if (destination.kind === "free" && source.kind === "head" && (head.x ?? 24) === destination.x && (head.y ?? 24) === destination.y) {
+    return false;
   }
-  if (destination.kind === "after") {
+
+  if (source.kind === "next") blocks[source.parentId].next = null;
+  if (source.kind === "input") {
+    const inputs = blocks[source.parentId].inputs;
+    const fallback = uncoveredShadow(sourceInput);
+    if (fallback) inputs[source.inputName] = fallback;
+    else delete inputs[source.inputName];
+  }
+
+  if (destination.kind === "delete") {
+    for (const member of carried) delete blocks[member];
+  } else if (destination.kind === "free") {
+    Object.assign(head, { parent: null, topLevel: true, x: destination.x, y: destination.y });
+  } else {
     const owner = blocks[destination.blockId];
-    if (!owner || owner === head || destination.blockId === tailId) return false;
-    const existing = owner.next;
-    owner.next = blockId;
     head.parent = destination.blockId;
     head.topLevel = false;
     delete head.x;
     delete head.y;
-    blocks[tailId].next = existing ?? null;
-    if (existing && blocks[existing]) blocks[existing].parent = tailId;
-    return true;
+    if (destination.kind === "after") owner.next = id;
+    else (owner.inputs ??= {})[destination.inputName] = shadow == null ? [2, id] : [3, id, shadow];
+    blocks[tailId].next = continuation;
+    if (continuation) blocks[continuation].parent = tailId;
   }
-  if (destination.kind === "input") {
-    const owner = blocks[destination.blockId];
-    if (!owner || owner === head || destination.blockId === tailId || head.next) return false;
-    const input = owner.inputs?.[destination.inputName];
-    if (Array.isArray(input) && typeof input[1] === "string" && blocks[input[1]]) return false;
-    const shadow = Array.isArray(input) && input[0] === 1 ? input[1] : undefined;
-    owner.inputs = { ...(owner.inputs ?? {}), [destination.inputName]: shadow === undefined ? [2, blockId] : [3, blockId, shadow] };
-    head.parent = destination.blockId;
-    head.topLevel = false;
-    delete head.x;
-    delete head.y;
-    return true;
-  }
-  const owner = blocks[destination.blockId];
-  if (!owner || owner === head || destination.blockId === tailId) return false;
-  const existing = statementHead(owner.inputs?.[destination.inputName]);
-  owner.inputs = { ...(owner.inputs ?? {}), [destination.inputName]: [2, blockId] };
-  head.parent = destination.blockId;
-  head.topLevel = false;
-  delete head.x;
-  delete head.y;
-  if (existing && blocks[existing]) blocks[existing].parent = tailId;
-  blocks[tailId].next = existing;
-  return true;
-}
-
-/** Remove a dragged chain, unlike deleteBlock which reconnects its successor. */
-export function deleteBlockChain(manifest: ScratchManifest, target: string, blockId: string): boolean {
-  const blocks = blocksOf(manifest, target);
-  const block = blocks?.[blockId];
-  if (!blocks || !block) return false;
-  const where = attachmentOf(blocks, blockId);
-  if (where.kind === "next") blocks[where.parentId].next = null;
-  if (where.kind === "input") {
-    const inputs = { ...(blocks[where.parentId].inputs ?? {}) };
-    delete inputs[where.inputName];
-    blocks[where.parentId].inputs = inputs;
-  }
-  discard(blocks, blockId);
   return true;
 }
 

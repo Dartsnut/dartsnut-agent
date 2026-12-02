@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type Ref } from "react";
 import { Camera, Flag, List, LoaderCircle, RotateCw, Square, Video, Volume2, VolumeX, X, ZoomIn } from "lucide-react";
 import type { DeployFrameEvent, ProjectType, WidgetConfigSnapshot, WidgetFieldValues } from "@dartsnut/desktop-contracts";
 import {
@@ -126,6 +126,7 @@ export type EmulatorPanelProps = {
   onEmulatorConfigChange: (snapshot: WidgetConfigSnapshot) => void;
   /** The block editor is mid-drag: the flag would start a run of a script still being written. */
   scratchDragging?: boolean;
+  scratchSpriteHostRef?: Ref<HTMLDivElement>;
 };
 
 export function EmulatorPanel({
@@ -140,6 +141,7 @@ export function EmulatorPanel({
   onWidgetValuesChange,
   onEmulatorConfigChange,
   scratchDragging = false,
+  scratchSpriteHostRef,
 }: EmulatorPanelProps) {
   const CANVAS_BASE_WIDTH = 588;
   const CANVAS_BASE_HEIGHT = 800;
@@ -899,7 +901,10 @@ export function EmulatorPanel({
           askingAgent={askingAgentToFix}
         />
       ) : null}
-      <div className="relative flex min-h-0 flex-1 flex-col items-stretch justify-start gap-0 overflow-hidden p-0 text-[var(--color-emulator-canvas-hint)]">
+      <div className={cn(
+        "relative flex min-h-0 flex-col items-stretch justify-start gap-0 p-0 text-[var(--color-emulator-canvas-hint)]",
+        scratchSpriteHostRef ? "overflow-x-hidden overflow-y-auto" : "flex-1 overflow-hidden",
+      )}>
         {runningProcessWorkspaceMismatch ? (
           <div
             className={cn(
@@ -980,7 +985,10 @@ export function EmulatorPanel({
             </div>
           </div>
         ) : null}
-        <div className="box-border flex min-h-0 min-w-0 w-full flex-1 flex-row items-center justify-center gap-2 overflow-hidden p-0">
+        <div className={cn(
+          "box-border flex min-h-0 min-w-0 w-full flex-row items-center justify-center gap-2 p-0",
+          scratchSpriteHostRef ? "shrink-0" : "flex-1 overflow-hidden",
+        )}>
           <div className="flex shrink-0 flex-col items-center gap-2 p-2">
             <div className="emulator-canvas-frame relative">
             <canvas
@@ -1266,6 +1274,7 @@ export function EmulatorPanel({
           </div>
         ) : null}
       </div>
+      {scratchSpriteHostRef ? <div ref={scratchSpriteHostRef} className="flex min-h-0 flex-[1_0_96px] flex-col empty:hidden" /> : null}
       {zoomOpen ? (
         <div
           className="fixed inset-0 z-[2000] flex items-center justify-center bg-[var(--color-zoom-overlay)]"

@@ -1,11 +1,26 @@
 import { Fragment, createContext, type ReactNode, useContext, useState } from "react";
 
 import { blockLayout, proccodeParams, proccodeSegments, type BlockLine, type Segment } from "./blockLabel";
-import { blockOutline, MOUTH_INDENT, NOTCH_X, type BlockEdge } from "./blockShape";
-import { fieldText, inputValue, proccodeOf, stackFrom, substack, type ScratchBlock, type ScratchTarget } from "./project";
+import { blockOutline, HAT_HEIGHT, HAT_WIDTH, MOUTH_INDENT, NOTCH_DEPTH, NOTCH_SPAN, NOTCH_X, TAB_OUTLINE, type BlockEdge } from "./blockShape";
+import { fieldText, inputValue, proccodeOf, stackFrom, substack, uncoveredShadow, type ScratchBlock, type ScratchTarget } from "./project";
 import type { BlockArgument, CategoryColour } from "./vocabulary";
 import { blockDefinition, categoryColour, isNoop, menuLabel, valueConnectionKind } from "./vocabulary";
+import { paletteBlockSpec } from "./paletteDefaults";
+import greenFlag from "./media/green-flag.svg";
+import repeatArrow from "./media/repeat.svg";
+import rotateLeft from "./media/rotate-left.svg";
+import rotateRight from "./media/rotate-right.svg";
 import "./scratchEditor.css";
+
+const BLOCK_ICONS: Record<string, { src: string; alt: string }> = {
+  event_whenflagclicked: { src: greenFlag, alt: "green flag" },
+  motion_turnleft: { src: rotateLeft, alt: "counterclockwise" },
+  motion_turnright: { src: rotateRight, alt: "clockwise" },
+  control_forever: { src: repeatArrow, alt: "" },
+  control_repeat: { src: repeatArrow, alt: "" },
+  control_repeat_until: { src: repeatArrow, alt: "" },
+  control_while: { src: repeatArrow, alt: "" },
+};
 
 /** The colour a category is drawn in, and the name its group carries in the palette. */
 const CATEGORY_NAMES: Record<string, string> = {
@@ -44,6 +59,8 @@ export interface BlockEditor {
   /** Rename a custom block's parameter across its definition, its calls and the reporters that read it. */
   renameParameter(proccode: string, index: number, name: string): void;
   remove(blockId: string): void;
+  carried?: ReadonlySet<string>;
+  draggedHead?: string;
 }
 
 export const EditorContext = createContext<BlockEditor | null>(null);
@@ -51,7 +68,17 @@ export const EditorContext = createContext<BlockEditor | null>(null);
 export const NOOP_REASON = "The device does not run this block. It stays in your project and does nothing when the project runs.";
 
 function colourStyle(colour: CategoryColour): React.CSSProperties {
-  return { "--sb-fill": colour.primary, "--sb-edge": colour.secondary } as React.CSSProperties;
+  return {
+    "--sb-fill": colour.primary,
+    "--sb-secondary": colour.secondary,
+    "--sb-edge": colour.tertiary,
+    "--sb-hat-width": `${HAT_WIDTH}px`,
+    "--sb-hat-height": `${HAT_HEIGHT}px`,
+    "--sb-mouth-indent": `${MOUTH_INDENT}px`,
+    "--sb-tab-width": `${NOTCH_SPAN}px`,
+    "--sb-tab-height": `${NOTCH_DEPTH + 1}px`,
+    "--sb-tab-outline": TAB_OUTLINE,
+  } as React.CSSProperties;
 }
 
 /**
@@ -65,18 +92,16 @@ export function BlockStack({
   headId,
   activeDrop,
   markerOpcode,
-  onBlockPointerDown,
 }: {
   target: ScratchTarget;
   headId: string;
   activeDrop?: string | null;
   /** The block a drag is carrying, drawn as the gap it will leave. */
   markerOpcode?: string | null;
-  onBlockPointerDown?: (blockId: string) => React.PointerEventHandler<HTMLDivElement>;
 }) {
   return (
     <div className="sb-stack">
-      {stackFrom(target, headId).map((id, index) => (
+      {stackFrom(target, headId).map((id) => (
         <Fragment key={id}>
           <BlockSurface
             id={id}
@@ -86,10 +111,8 @@ export function BlockStack({
             inline={false}
             activeDrop={activeDrop}
             markerOpcode={markerOpcode}
-            onPointerDown={onBlockPointerDown?.(id)}
-            onBlockPointerDown={onBlockPointerDown}
           />
-          {markerOpcode && activeDrop === `after:${id}` ? <InsertMarker opcode={markerOpcode} /> : null}
+          {markerOpcode && activeDrop === `after:${id}` ? <InsertMarker opcode={markerOpcode} target={target} /> : null}
         </Fragment>
       ))}
     </div>
@@ -101,10 +124,15 @@ export function BlockStack({
  * land. It sits in the layout rather than over it, so the blocks beneath move
  * down by exactly its height — scratch-blocks' insertion marker.
  */
-function InsertMarker({ opcode }: { opcode: string }) {
+function InsertMarker({ opcode, target }: { opcode: string; target: ScratchTarget | null }) {
+  const headId = useContext(EditorContext)?.draggedHead;
   return (
     <div className="sb-marker" aria-hidden="true">
-      <BlockSurface opcode={opcode} target={null} block={null} inline={false} />
+      {target && headId ? (
+        <EditorContext.Provider value={null}>
+          <BlockStack target={target} headId={headId} />
+        </EditorContext.Provider>
+      ) : <PaletteBlock opcode={opcode} />}
     </div>
   );
 }
@@ -112,10 +140,8 @@ function InsertMarker({ opcode }: { opcode: string }) {
 /**
  * A block as the editor draws it.
  *
- * The palette and the canvas share this: a palette entry has no project block,
- * so its fields and inputs render empty, which is the honest picture of a block
- * that has not been filled in. An opcode the vocabulary has never heard of is
- * still drawn, marked, so a ported script keeps its shape.
+ * The palette and canvas share the silhouette and field rendering. Unknown
+ * opcodes still draw in place with a noop mark.
  *
  * A block is drawn as one bar per line. A block with a mouth is not one filled
  * shape with blocks inside it — it is a C: the bars above and below the mouth,
@@ -129,8 +155,6 @@ function BlockSurface({
   inline,
   activeDrop,
   markerOpcode,
-  onPointerDown,
-  onBlockPointerDown,
 }: {
   id?: string | null;
   opcode: string;
@@ -139,8 +163,6 @@ function BlockSurface({
   inline: boolean;
   activeDrop?: string | null;
   markerOpcode?: string | null;
-  onPointerDown?: React.PointerEventHandler<HTMLDivElement>;
-  onBlockPointerDown?: (blockId: string) => React.PointerEventHandler<HTMLDivElement>;
 }) {
   const editor = useContext(EditorContext);
   const definition = blockDefinition(opcode);
@@ -165,6 +187,7 @@ function BlockSurface({
         ]
       : [{ kind: "row", segments: [{ kind: "text", text: custom || opcode }] }];
   const cBlock = lines.some((line) => line.kind === "mouth");
+  const icon = BLOCK_ICONS[opcode];
   const joined = cBlock || shape === "stack" || shape === "hat" || shape === "cap";
   const headEdge: BlockEdge = shape === "hat" ? { kind: "hat" } : { kind: "notch", x: NOTCH_X };
   const mouthTab = MOUTH_INDENT + NOTCH_X;
@@ -173,14 +196,16 @@ function BlockSurface({
     `sb-block--${shape}`,
     cBlock ? "sb-block--c" : "",
     inline ? "sb-block--inline" : "",
+    block?.shadow ? "sb-block--shadow" : "",
     noop ? "sb-block--noop" : "",
+    id && editor?.carried?.has(id) ? "sb-block--carried" : "",
   ]
     .filter(Boolean)
     .join(" ");
 
   let firstRow = true;
   return (
-    <div className={className} style={colourStyle(colour)} title={noop ? NOOP_REASON : undefined} data-opcode={opcode} onPointerDown={onPointerDown}>
+    <div className={className} style={colourStyle(colour)} title={noop ? NOOP_REASON : undefined} data-opcode={opcode} data-block-id={id ?? undefined}>
       {lines.map((line, index) => {
         if (line.kind === "mouth") {
           const inputName = line.arg.name ?? "";
@@ -189,9 +214,9 @@ function BlockSurface({
           const markerHere = Boolean(markerOpcode && drop && drop === activeDrop);
           return (
             <div className="sb-mouth" key={index} data-drop={drop}>
-              {markerHere && markerOpcode ? <InsertMarker opcode={markerOpcode} /> : null}
+              {markerHere && markerOpcode ? <InsertMarker opcode={markerOpcode} target={target} /> : null}
               {target && childId ? (
-                <BlockStack target={target} headId={childId} activeDrop={activeDrop} markerOpcode={markerOpcode} onBlockPointerDown={onBlockPointerDown} />
+                <BlockStack target={target} headId={childId} activeDrop={activeDrop} markerOpcode={markerOpcode} />
               ) : markerHere ? null : (
                 <div className="sb-mouth__empty" />
               )}
@@ -207,6 +232,7 @@ function BlockSurface({
               top: head ? headEdge : ({ kind: "notch", x: cBlock ? mouthTab : NOTCH_X } as BlockEdge),
               bottom: { kind: "flat" } as BlockEdge,
               roundTop: head && shape !== "hat" ? undefined : 0,
+              // Inside and outside corners are drawn on their respective sides of the mouth.
               roundBottom: cBlock ? 0 : undefined,
             }
           : null;
@@ -224,7 +250,10 @@ function BlockSurface({
             data-tab={tabX === null ? undefined : ""}
             style={barStyle(outline, tabX)}
           >
-            {line.segments.map((segment, position) => (
+            <span className="sb-bar__face" aria-hidden="true" />
+            {line.segments.map((segment, position) => segment.kind === "arg" && segment.arg.icon ? (
+              icon ? <img key={position} className="sb-block-icon" {...icon} draggable={false} /> : null
+            ) : (
               <SegmentView
                 key={position}
                 segment={segment}
@@ -253,9 +282,12 @@ function BlockSurface({
         <div
           className="sb-bar sb-bar--foot"
           data-drop={id ? `after:${id}` : undefined}
-          data-tab=""
-          style={barStyle({ top: { kind: "notch", x: mouthTab }, bottom: { kind: "flat" }, roundTop: 0 }, NOTCH_X)}
-        />
+          data-tab={shape === "cap" ? undefined : ""}
+          style={barStyle({ top: { kind: "notch", x: mouthTab }, bottom: { kind: "flat" }, roundTop: 0 }, shape === "cap" ? null : NOTCH_X)}
+        >
+          <span className="sb-bar__face" aria-hidden="true" />
+          {icon ? <img className="sb-block-icon" {...icon} draggable={false} /> : null}
+        </div>
       ) : null}
     </div>
   );
@@ -333,7 +365,6 @@ function ArgView({
   activeDrop?: string | null;
 }): ReactNode {
   const editor = useContext(EditorContext);
-  if (arg.icon) return null;
   if (arg.type.startsWith("field_")) {
     const name = arg.name ?? "";
     const text = block ? fieldText(block, name) : "";
@@ -342,20 +373,21 @@ function ArgView({
     );
     if (editor && block && blockId && options.length) {
       return (
-        <select
-          className="sb-field sb-field--menu sb-field--editable"
-          value={text}
-          aria-label={name}
-          onChange={(event) => editor.setField(blockId, name, event.target.value)}
-        >
-          {/* the file may hold a value the generated table no longer lists */}
-          {options.some((option) => option[1] === text) ? null : <option value={text}>{text}</option>}
-          {options.map((option, index) => (
-            <option key={index} value={String(option[1] ?? option[0] ?? "")}>
-              {String(option[0] ?? "")}
-            </option>
-          ))}
-        </select>
+        <span className="sb-field sb-field--menu">
+          <select
+            className="sb-field--editable"
+            value={text}
+            aria-label={name}
+            onChange={(event) => editor.setField(blockId, name, event.target.value)}
+          >
+            {options.some((option) => option[1] === text) ? null : <option value={text}>{text}</option>}
+            {options.map((option, index) => (
+              <option key={index} value={String(option[1] ?? option[0] ?? "")}>
+                {String(option[0] ?? "")}
+              </option>
+            ))}
+          </select>
+        </span>
       );
     }
     return (
@@ -364,15 +396,34 @@ function ArgView({
       </span>
     );
   }
+  const valueKind = valueConnectionKind(arg);
+  const booleanSlot = valueKind === "boolean";
   if (target && block) {
-    const value = inputValue(target, block, arg.name ?? "");
+    const original = block.inputs[arg.name ?? ""];
+    const vacated = editor?.draggedHead !== undefined && original?.[1] === editor.draggedHead && original[0] !== 1;
+    const input = vacated ? uncoveredShadow(original) : original;
+    const primitive = Array.isArray(input?.[1]) ? input[1] : null;
+    const square = primitive?.[0] === 10;
+    const value = inputValue(target, input);
     const drop = editor && blockId ? `input:${blockId}:${arg.name ?? ""}` : undefined;
     const active = drop !== undefined && drop === activeDrop;
-    const valueKind = valueConnectionKind(arg);
     const className = `sb-input-drop${active ? " sb-input-drop--active" : ""}`;
     if (value.kind === "block") {
       const inner = target.blocks[value.id];
-      return <span className={className} data-drop={drop} data-value-kind={valueKind ?? undefined}><BlockSurface id={value.id} opcode={inner.opcode} target={target} block={inner} inline activeDrop={activeDrop} /></span>;
+      return (
+        <span className={className} data-drop={drop} data-value-kind={valueKind ?? undefined} data-value-occupied={input?.[0] !== 1 ? "true" : undefined}>
+          <BlockSurface id={value.id} opcode={inner.opcode} target={target} block={inner} inline activeDrop={activeDrop} />
+        </span>
+      );
+    }
+    if (booleanSlot || vacated) {
+      const slotClass = booleanSlot ? "sb-slot sb-slot--empty sb-slot--boolean"
+        : !primitive ? "sb-slot sb-slot--empty" : square ? "sb-slot sb-slot--text" : "sb-slot";
+      return (
+        <span className={className} data-drop={drop} data-value-kind={valueKind ?? undefined}>
+          <span className={slotClass}>{value.kind === "text" ? value.text : null}</span>
+        </span>
+      );
     }
     if (editor && blockId) {
       return (
@@ -381,22 +432,23 @@ function ArgView({
             key={`${blockId}:${arg.name ?? ""}:${value.kind === "text" ? value.text : ""}`}
             text={value.kind === "text" ? value.text : ""}
             placeholder={placeholderText(arg)}
+            square={square}
             onCommit={(text) => editor.setInput(blockId, arg.name ?? "", text)}
           />
         </span>
       );
     }
-    if (value.kind === "text") return <span className="sb-slot">{value.text}</span>;
+    if (value.kind === "text" || primitive) return <span className={`sb-slot${square ? " sb-slot--text" : ""}`}>{value.kind === "text" ? value.text : ""}</span>;
   }
-  return <span className="sb-slot sb-slot--empty">{placeholderText(arg)}</span>;
+  return <span className={`sb-slot sb-slot--empty${booleanSlot ? " sb-slot--boolean" : ""}`}>{placeholderText(arg)}</span>;
 }
 
 /** A literal in a value slot, typed in place. */
-function InlineValue({ text, placeholder, onCommit }: { text: string; placeholder: string; onCommit: (text: string) => void }) {
+function InlineValue({ text, placeholder, square, onCommit }: { text: string; placeholder: string; square?: boolean; onCommit: (text: string) => void }) {
   const [draft, setDraft] = useState(text);
   return (
     <input
-      className="sb-slot sb-slot--input"
+      className={`sb-slot sb-slot--input${square ? " sb-slot--text" : ""}`}
       value={draft}
       placeholder={placeholder}
       size={Math.max(2, Math.min(10, Math.max(draft.length, placeholder.length)))}
@@ -425,7 +477,15 @@ function placeholderText(arg: BlockArgument): string {
   return "";
 }
 
-/** A palette entry: real shape, real label, nothing filled in. */
+const PALETTE_TARGET: ScratchTarget = { name: "", isStage: false, blocks: {}, costumes: [], currentCostume: 0 };
+
 export function PaletteBlock({ opcode }: { opcode: string }) {
-  return <BlockSurface opcode={opcode} target={null} block={null} inline={false} />;
+  const { shadows, ...template } = paletteBlockSpec(opcode);
+  const block = { ...template, parent: null, next: null };
+  const blocks: ScratchTarget["blocks"] = {};
+  for (const [name, shadow] of Object.entries(shadows)) {
+    block.inputs[name] = [1, name];
+    blocks[name] = { ...shadow, parent: null, next: null, inputs: {}, shadow: true };
+  }
+  return <BlockSurface opcode={opcode} target={{ ...PALETTE_TARGET, blocks }} block={block} inline={false} />;
 }

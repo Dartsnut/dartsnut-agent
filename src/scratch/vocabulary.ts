@@ -70,11 +70,11 @@ export function categoryColour(category: string): CategoryColour {
 
 /** Every opcode the palette may offer, sorted so the UI does not reshuffle between loads. */
 export function paletteOpcodes(): string[] {
-  // A block with no label is drawn as an empty bar: the three shadow menus are
-  // drawn inside the block that owns them, and a custom call's shape comes from
-  // its mutation, which a palette entry has not got (#42).
+  // These menus are authored as shadows inside the blocks that own them.
   return Object.keys(blocks)
-    .filter((opcode) => blocks[opcode].implemented && blocks[opcode].label.trim() !== "")
+    .filter((opcode) => blocks[opcode].implemented && blocks[opcode].label.trim() !== ""
+      && !opcode.endsWith("menu") && !opcode.startsWith("pen_menu_")
+      && !["sensing_keyoptions", "looks_costume", "looks_backdrops"].includes(opcode))
     .sort();
 }
 

@@ -6,12 +6,11 @@ distributed. The application itself is MIT licensed; nothing here changes that.
 
 ## Scratch block vocabulary (`src/scratch/vocabulary.json`)
 
-The app conveys no upstream Scratch code: there is no bundled editor, no
-scratch-vm and no scratch-render. The one artifact derived from MIT's projects
-is the block vocabulary, generated at development time by
-`scripts/gen-block-vocabulary.mjs` from the upstream sources below and checked
-in with a sha256 digest of each source it was generated from. It records block
-shapes, labels and argument specs; no upstream source is copied into the app.
+The Scratch block vocabulary is generated from the upstream sources below and
+checked in with their SHA-256 digests. Four glyphs in `src/scratch/media/`
+(`green-flag.svg`, `repeat.svg`, `rotate-left.svg`, and `rotate-right.svg`)
+are from the same Scratch Blocks release and are redistributed under its
+Apache-2.0 license.
 
 | Source | Version | Upstream | License |
 | --- | --- | --- | --- |

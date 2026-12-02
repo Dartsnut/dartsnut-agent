@@ -83,12 +83,12 @@ describe("reading a block's values", () => {
   const ball = readProject(manifest).targets[1];
 
   it("prefers the block plugged into a slot over the shadow it obscures", () => {
-    expect(inputValue(ball, ball.blocks.counter, "VALUE")).toEqual({ kind: "block", id: "reporter" });
+    expect(inputValue(ball, ball.blocks.counter.inputs.VALUE)).toEqual({ kind: "block", id: "reporter" });
   });
 
   it("reads a literal slot, and an empty one as empty", () => {
-    expect(inputValue(ball, ball.blocks.move, "STEPS")).toEqual({ kind: "text", text: "10" });
-    expect(inputValue(ball, ball.blocks.move, "MISSING")).toEqual({ kind: "empty" });
+    expect(inputValue(ball, ball.blocks.move.inputs.STEPS)).toEqual({ kind: "text", text: "10" });
+    expect(inputValue(ball, ball.blocks.move.inputs.MISSING)).toEqual({ kind: "empty" });
   });
 
   it("reads the stack a C-block's mouth holds, and names a custom call by its proccode", () => {

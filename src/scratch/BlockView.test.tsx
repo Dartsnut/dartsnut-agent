@@ -114,12 +114,26 @@ describe("where a C block offers a connection", () => {
 });
 
 describe("drawing a palette entry", () => {
-  it("shows a supported block with its real label and an empty slot", () => {
+  it("shows the classic number shadow in a move block", () => {
     const markup = renderToStaticMarkup(<PaletteBlock opcode="motion_movesteps" />);
     expect(markup).toContain("move");
     expect(markup).toContain("steps");
-    expect(markup).toContain("sb-slot--empty");
+    expect(markup).toContain('class="sb-slot">10</span>');
     expect(markup).not.toContain("sb-block--noop");
+  });
+
+  it("uses the flag and loop glyphs, with no tab below the forever cap", () => {
+    const flag = renderToStaticMarkup(<PaletteBlock opcode="event_whenflagclicked" />);
+    expect(flag).toContain('alt="green flag"');
+    const forever = renderToStaticMarkup(<PaletteBlock opcode="control_forever" />);
+    expect(forever.slice(forever.indexOf('class="sb-bar sb-bar--foot"'))).toContain('<img class="sb-block-icon"');
+    expect(forever.match(/data-tab=/g)).toHaveLength(1);
+  });
+
+  it("draws the go to menu inside the palette block", () => {
+    const markup = renderToStaticMarkup(<PaletteBlock opcode="motion_goto" />);
+    expect(markup).toContain('data-opcode="motion_goto_menu"');
+    expect(markup).toContain("random position");
   });
 });
 
@@ -135,6 +149,42 @@ describe("value-slot drop targets", () => {
       </EditorContext.Provider>,
     );
     expect(markup).toContain('sb-input-drop sb-input-drop--active" data-drop="input:move:STEPS"');
+  });
+
+  it("draws an empty Boolean socket without a text editor in the palette or canvas", () => {
+    const target = readProject({
+      targets: [{ name: "Specimen", blocks: { iff: { opcode: "control_if", inputs: {}, fields: {} } } }],
+    }).targets[0];
+    const markup = renderToStaticMarkup(
+      <EditorContext.Provider value={{ setInput() {}, setField() {}, renameParameter() {}, remove() {} }}>
+        <BlockStack target={target} headId="iff" activeDrop="input:iff:CONDITION" />
+      </EditorContext.Provider>,
+    );
+    expect(markup).toContain('sb-input-drop--active" data-drop="input:iff:CONDITION" data-value-kind="boolean"><span class="sb-slot sb-slot--empty sb-slot--boolean"');
+    expect(markup).not.toContain("<input");
+    expect(renderToStaticMarkup(<PaletteBlock opcode="control_if" />)).toContain("sb-slot--boolean");
+  });
+
+  it.each([
+    { opcode: "control_if", slot: "CONDITION", input: [2, "lifted"], visible: 'data-value-kind="boolean"><span class="sb-slot sb-slot--empty sb-slot--boolean"' },
+    { opcode: "motion_movesteps", slot: "STEPS", input: [2, "lifted"], visible: 'data-value-kind="value"><span class="sb-slot sb-slot--empty"' },
+    { opcode: "motion_movesteps", slot: "STEPS", input: [3, "lifted", [1, [4, "10"]]], visible: '<span class="sb-slot">10</span>' },
+    { opcode: "motion_goto", slot: "TO", input: [3, "lifted", "menu"], visible: 'data-block-id="menu"' },
+  ])("keeps the source socket open when lifting $opcode.$slot with $input", ({ opcode, slot, input, visible }) => {
+    const target = readProject({ targets: [{ name: "Specimen", blocks: {
+      source: { opcode, inputs: { [slot]: input } },
+      lifted: { opcode: opcode === "control_if" ? "operator_equals" : "operator_add", parent: "source" },
+      menu: { opcode: "motion_goto_menu", shadow: true, parent: "source", fields: { TO: ["_random_", null] } },
+    } }] }).targets[0];
+    const markup = renderToStaticMarkup(
+      <EditorContext.Provider value={{ draggedHead: "lifted", setInput() {}, setField() {}, renameParameter() {}, remove() {} }}>
+        <BlockStack target={target} headId="source" activeDrop={`input:source:${slot}`} />
+      </EditorContext.Provider>,
+    );
+    expect(markup).toContain(visible);
+    expect(markup).toContain(`sb-input-drop--active" data-drop="input:source:${slot}"`);
+    expect(markup).not.toMatch(/data-value-occupied|data-block-id="lifted"/);
+    expect(target.blocks.source.inputs[slot]).toEqual(input);
   });
   it("exposes inputs inside a nested reporter", () => {
     const target = readProject({

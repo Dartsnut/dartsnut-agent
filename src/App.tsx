@@ -1015,6 +1015,7 @@ export function App() {
   // A block mid-drag means the script being written is not the script a run
   // would execute, so the flag waits for the drag to settle (#38).
   const [scratchDragging, setScratchDragging] = useState(false);
+  const [scratchSpriteHost, setScratchSpriteHost] = useState<HTMLDivElement | null>(null);
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
   const [projectTree, setProjectTree] = useState<ProjectTree>({ projects: [], chats: [] });
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
@@ -3165,8 +3166,7 @@ export function App() {
     }
   }
 
-  // The emulator pane is written once and mounted by one branch: the body for a
-  // Scratch project, the side pane for a Python one.
+  // The emulator stays mounted as the selected workspace's side pane.
   const emulatorPane = (
     <EmulatorPanel
       workspacePath={bootstrap?.workspaceRoot ?? ""}
@@ -3180,6 +3180,7 @@ export function App() {
       onWidgetValuesChange={updateWidgetValues}
       onEmulatorConfigChange={acceptWidgetConfig}
       scratchDragging={scratchDragging}
+      scratchSpriteHostRef={showScratchEditor ? setScratchSpriteHost : undefined}
     />
   );
 
@@ -3481,6 +3482,7 @@ export function App() {
             saveProject={api.saveScratchJson}
             reloadProject={() => api.sendEmulatorCommand({ type: "reload_widget" })}
             onDraggingChange={setScratchDragging}
+            spriteHost={scratchSpriteHost}
           />
           {emulatorSplitter}
         </section>
