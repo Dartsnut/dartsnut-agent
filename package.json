@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "node scripts/run-tauri-dev.mjs",
     "dev:renderer": "vite --host 127.0.0.1 --port 5173 --strictPort",
+    "prepare:scratch-engine": "node scripts/prepare-scratch-engine.mjs",
     "build:contracts": "pnpm --dir packages/desktop-contracts run build && pnpm --dir packages/emulator-protocol run build",
     "build:renderer": "vite build",
     "build:tauri": "pnpm run build:contracts && tauri build",

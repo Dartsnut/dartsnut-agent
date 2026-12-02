@@ -10,6 +10,8 @@
 __pycache__
 .venv
 .cache/
+/src-tauri/resources/scratch-engine/darwin-arm64/
+/src-tauri/resources/scratch-engine/win-x64/
 
 **/release/
 openspec/

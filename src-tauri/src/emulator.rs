@@ -472,46 +472,34 @@ fn launch_args(
 /// virtualenv. Unset means the packaged resolution, which #29 owns.
 pub const SCRATCH_ENGINE_DEV: &str = "DARTSNUT_SCRATCH_ENGINE_DEV";
 
-/// The interpreter inside an engine environment, wherever the platform puts it.
-fn engine_python(venv: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        venv.join("Scripts").join("python.exe")
+async fn resolve_scratch_python(
+    runtime: &crate::runtime::ManagedRuntimePaths,
+    resources: &Path,
+    app_data: &Path,
+    dev_override: Option<&Path>,
+) -> Result<PathBuf, String> {
+    if let Some(venv) = dev_override {
+        let python = crate::runtime::scratch_engine_python(venv);
+        return if python.is_file() {
+            Ok(python)
+        } else {
+            Err(format!(
+                "{SCRATCH_ENGINE_DEV} has no interpreter at {}",
+                python.display()
+            ))
+        };
     }
-    #[cfg(not(windows))]
-    {
-        venv.join("bin").join("python")
-    }
+    crate::runtime::ensure_scratch_engine(runtime, resources, app_data).await
 }
 
-/// What starts a Scratch workspace: a program and its argv.
-///
-/// Not a `uv run` of a workspace file — a Scratch workspace has no entry point
-/// of its own (ADR-0001). The program is the engine environment's interpreter,
-/// resolved from the developer override; every refusal names the variable so a
-/// developer reads the fix instead of the symptom.
+/// Arguments for the Scratch game preview and its desktop control file (ADR-0005).
 fn scratch_launch(
     payload: Option<&Path>,
     shm: &str,
     data_store: Option<&Path>,
-    engine_override: Option<&Path>,
+    python: PathBuf,
     seed: Option<&str>,
 ) -> Result<(PathBuf, Vec<String>), String> {
-    let engine = engine_override
-        .filter(|path| !path.as_os_str().is_empty())
-        .ok_or_else(|| {
-            format!(
-                "no launch entry point for project kind scratch: set {SCRATCH_ENGINE_DEV} to a \
-             local pydartsnut-scratch environment"
-            )
-        })?;
-    let python = engine_python(engine);
-    if !python.is_file() {
-        return Err(format!(
-            "{SCRATCH_ENGINE_DEV} has no interpreter at {}",
-            python.display()
-        ));
-    }
     let payload = payload.ok_or_else(|| "a scratch workspace has no .sb3 to run".to_owned())?;
     let mut args = vec![
         "-m".to_owned(),
@@ -716,6 +704,8 @@ async fn terminate_widget(child: &mut Child) {
 struct EmulatorCore {
     workspace_root: PathBuf,
     runtime: crate::runtime::ManagedRuntimePaths,
+    app_data: PathBuf,
+    scratch_resources: PathBuf,
     state: EmulatorState,
     current_path: Option<PathBuf>,
     current_params: Value,
@@ -764,8 +754,21 @@ impl EmulatorCore {
             .state::<crate::commands::AppState>()
             .runtime
             .require_ready()?;
+        let scratch_resources = app
+            .path()
+            .resource_dir()
+            .map_err(|error| error.to_string())?
+            .join("scratch-engine");
+        #[cfg(debug_assertions)]
+        let scratch_resources = if scratch_resources.join("dependency-wheels.json").is_file() {
+            scratch_resources
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/scratch-engine")
+        };
         let core = Self {
             workspace_root: repo_root(app),
+            app_data: app.path().app_data_dir().map_err(|error| error.to_string())?,
+            scratch_resources,
             runtime,
             state: EmulatorState::default(),
             current_path: None,
@@ -990,27 +993,30 @@ impl EmulatorCore {
             .clone()
             .ok_or_else(|| "No widget path is configured".to_owned())?;
         self.load_config(&path, self.current_params.clone())?;
-        // The classification load_config just stored decides the launch kind:
-        // re-scanning would read the archive twice, so only `python` gets an
-        // entry point and a `scratch` workspace is refused by name rather than
-        // by a missing main.py.
+        // `load_config` has already classified the workspace and resolved its payload.
         let kind: &'static str = match self.state.widget_type.as_deref() {
             Some("scratch") => "scratch",
             _ => "python",
         };
         let params = serde_json::to_string(&self.current_params).map_err(|e| e.to_string())?;
         let seed = std::env::var("DARTSNUT_SCRATCH_SEED").ok();
-        // A value, not an early return: the refusal for a kind with no entry
-        // point, and the venv failure that may follow, are both reported from
-        // behind the stop.
         let launch: Result<(PathBuf, Vec<String>), String> = if kind == "scratch" {
-            scratch_launch(
-                self.payload_path.as_deref(),
-                &self.pdi.name,
-                self.data_store_path.as_deref(),
+            resolve_scratch_python(
+                &self.runtime,
+                &self.scratch_resources,
+                &self.app_data,
                 engine_override().as_deref(),
-                seed.as_deref(),
             )
+            .await
+            .and_then(|python| {
+                scratch_launch(
+                    self.payload_path.as_deref(),
+                    &self.pdi.name,
+                    self.data_store_path.as_deref(),
+                    python,
+                    seed.as_deref(),
+                )
+            })
         } else {
             launch_args(
                 kind,
@@ -2384,19 +2390,17 @@ mod tests {
     }
 
     #[test]
-    fn a_local_engine_runs_the_module_with_the_payload_and_the_shm() {
-        let engine = std::env::temp_dir().join(format!("dartsnut-engine-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(engine.join(engine_python(Path::new("")).parent().unwrap())).unwrap();
-        fs::write(engine_python(&engine), b"").unwrap();
+    fn scratch_game_preview_launch_keeps_the_desktop_control_protocol() {
+        let python = PathBuf::from("/engine/python");
         let (program, args) = scratch_launch(
             Some(Path::new("/ws/tracer/game.sb3")),
             "pdi_0123456789abcdef0123",
             Some(Path::new("/ws/user/guest/game")),
-            Some(&engine),
+            python.clone(),
             Some("7"),
         )
         .unwrap();
-        assert_eq!(program, engine_python(&engine));
+        assert_eq!(program, python);
         assert_eq!(
             args,
             [
@@ -2412,36 +2416,29 @@ mod tests {
                 "7",
             ]
         );
-        let _ = fs::remove_dir_all(engine);
     }
 
-    #[test]
-    fn a_scratch_launch_without_the_override_names_the_variable() {
-        let error = scratch_launch(
-            Some(Path::new("/ws/tracer/game.sb3")),
-            "pdi_0123456789abcdef0123",
-            None,
-            None,
-            None,
-        )
-        .unwrap_err();
-        assert!(error.contains(SCRATCH_ENGINE_DEV), "{error}");
-    }
+    #[tokio::test]
+    async fn a_developer_engine_override_takes_precedence_over_packaged_resources() {
+        let root = std::env::temp_dir().join(format!("dartsnut-engine-dev-{}", uuid::Uuid::new_v4()));
+        let python = crate::runtime::scratch_engine_python(&root);
+        let managed = crate::runtime::ManagedRuntimePaths {
+            python: root.join("managed-python"),
+            uv: root.join("uv"),
+            environment_dir: root.join("managed-env"),
+        };
+        let resources = root.join("missing-resources");
+        let error = resolve_scratch_python(&managed, &resources, &root, Some(&root))
+            .await
+            .unwrap_err();
+        assert!(error.contains(SCRATCH_ENGINE_DEV) && error.contains("no interpreter"), "{error}");
 
-    #[test]
-    fn an_engine_directory_without_an_interpreter_is_named() {
-        let engine =
-            std::env::temp_dir().join(format!("dartsnut-engine-empty-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&engine).unwrap();
-        let error = scratch_launch(
-            Some(Path::new("/ws/tracer/game.sb3")),
-            "pdi_0123456789abcdef0123",
-            None,
-            Some(&engine),
-            None,
-        )
-        .unwrap_err();
-        assert!(error.contains("no interpreter"), "{error}");
-        let _ = fs::remove_dir_all(engine);
+        fs::create_dir_all(python.parent().unwrap()).unwrap();
+        fs::write(&python, []).unwrap();
+        let resolved = resolve_scratch_python(&managed, &resources, &root, Some(&root))
+            .await
+            .unwrap();
+        assert_eq!(resolved, python);
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -22,6 +22,9 @@ pub const TARGET_PYTHON_RELEASE: &str = "20260901";
 pub const TARGET_UV_VERSION: &str = "0.12.8";
 pub const PILLOW_VERSION: &str = "12.1.1";
 
+const SCRATCH_ENGINE_VERSION: &str = "0.2.0";
+static SCRATCH_ENGINE_INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 const RUNTIME_SCHEMA_VERSION: u32 = 1;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
@@ -977,6 +980,159 @@ pub fn managed_environment(paths: &ManagedRuntimePaths) -> Vec<(String, String)>
     values
 }
 
+pub(crate) fn scratch_engine_python(venv: &Path) -> PathBuf {
+    venv.join(if cfg!(windows) {
+        "Scripts/python.exe"
+    } else {
+        "bin/python"
+    })
+}
+
+fn scratch_engine_ready(venv: &Path, stamp: &Path, python: &Path) -> bool {
+    fs::symlink_metadata(venv).is_ok_and(|metadata| metadata.is_dir())
+        && fs::symlink_metadata(stamp).is_ok_and(|metadata| metadata.is_file())
+        && python.is_file()
+}
+
+/// Install the bundled Scratch engine into an isolated, content-keyed environment.
+pub async fn ensure_scratch_engine(
+    paths: &ManagedRuntimePaths,
+    resources: &Path,
+    app_data: &Path,
+) -> Result<PathBuf, String> {
+    let target = match RuntimePlatform::current()? {
+        RuntimePlatform::DarwinArm64 => "darwin-arm64",
+        RuntimePlatform::WinX64 => "win-x64",
+    };
+    let read_bundle = |filename: &str| {
+        let path = resources.join(filename);
+        fs::read(&path).map_err(|error| {
+            format!("Could not read bundled Scratch engine file {}: {error}", path.display())
+        })
+    };
+    let mut key = Sha256::new();
+    key.update(read_bundle("dependency-wheels.json")?);
+    let wheel_sums = read_bundle("SHA256SUMS")?;
+    key.update(&wheel_sums);
+    let key = key.finalize();
+    let root = app_data.join("engine");
+    fs::create_dir_all(&root).map_err(|error| {
+        format!("Could not create Scratch engine directory {}: {error}", root.display())
+    })?;
+    if !fs::symlink_metadata(&root).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(format!(
+            "Scratch engine path {} must be a directory inside application data",
+            root.display()
+        ));
+    }
+    let venv = root.join(format!(
+        "{SCRATCH_ENGINE_VERSION}-python-{TARGET_PYTHON_VERSION}-{TARGET_PYTHON_RELEASE}-{target}-{key:x}"
+    ));
+    let python = scratch_engine_python(&venv);
+    let stamp = venv.join(".ready");
+    if scratch_engine_ready(&venv, &stamp, &python) {
+        return Ok(python);
+    }
+
+    let wheel_name = format!("pydartsnut_scratch-{SCRATCH_ENGINE_VERSION}-py3-none-any.whl");
+    let wheel = resources.join(&wheel_name);
+    let wheelhouse = resources.join(target);
+    let paths = paths.clone();
+    // Keep the lock until uv exits even if the caller stops waiting for it.
+    tokio::spawn(async move {
+        let _install = SCRATCH_ENGINE_INSTALL.lock().await;
+        if scratch_engine_ready(&venv, &stamp, &python) {
+            return Ok(python);
+        }
+
+        let mut fields = std::str::from_utf8(&wheel_sums)
+            .map_err(|error| format!("Invalid bundled Scratch engine checksum: {error}"))?
+            .split_whitespace();
+        let expected = fields
+            .next()
+            .filter(|_| fields.next() == Some(wheel_name.as_str()) && fields.next().is_none())
+            .ok_or_else(|| format!("Missing bundled Scratch engine checksum for {wheel_name}"))?;
+        if !verify_sha256(&wheel, expected).map_err(|error| {
+            format!("Could not read bundled Scratch engine wheel {}: {error}", wheel.display())
+        })? {
+            return Err(format!("Bundled Scratch engine wheel {} failed its checksum", wheel.display()));
+        }
+
+        // Virtual environments contain absolute paths. Build at the final path and publish readiness last.
+        remove_if_exists(&venv)
+            .and_then(|()| fs::create_dir(&venv).map_err(|error| error.to_string()))
+            .map_err(|error| {
+                format!("Could not prepare Scratch engine environment {}: {error}", venv.display())
+            })?;
+        let mut environment = sanitized_environment();
+        environment.retain(|(key, _)| {
+            let key = key.to_ascii_uppercase();
+            !key.starts_with("UV_")
+                && !key.starts_with("PIP_")
+                && !key.starts_with("PYTHON")
+                && key != "__PYVENV_LAUNCHER__"
+        });
+        let mut args = Vec::from(
+            ["--offline", "--no-config", "--no-cache", "--no-python-downloads"].map(OsString::from),
+        );
+        let shared_args = args.len();
+        args.extend([
+            "venv".into(),
+            "--python".into(),
+            paths.python.as_os_str().to_owned(),
+            venv.as_os_str().to_owned(),
+        ]);
+        run_checked(&paths.uv, &args, Some(environment.clone()))
+            .await
+            .map_err(|error| format!("Could not create Scratch engine environment: {error}"))?;
+
+        args.truncate(shared_args);
+        args.extend([
+            "pip".into(),
+            "install".into(),
+            "--no-index".into(),
+            "--only-binary".into(),
+            ":all:".into(),
+            "--find-links".into(),
+            wheelhouse.into_os_string(),
+            "--python".into(),
+            python.as_os_str().to_owned(),
+            wheel.into_os_string(),
+        ]);
+        run_checked(&paths.uv, &args, Some(environment.clone()))
+            .await
+            .map_err(|error| format!("Could not install Scratch engine from bundled wheels: {error}"))?;
+
+        let probe = run_checked(
+            &python,
+            &[
+                "-IB".into(),
+                "-c".into(),
+                "import pydartsnut_scratch, numpy, skia; from importlib.metadata import version; print(version('pydartsnut-scratch'))".into(),
+            ],
+            Some(environment),
+        )
+        .await
+        .map_err(|error| format!("Could not verify Scratch engine installation: {error}"))?;
+        if probe.stdout.trim() != SCRATCH_ENGINE_VERSION {
+            return Err(format!(
+                "Expected Scratch engine {SCRATCH_ENGINE_VERSION}, got {}",
+                probe.stdout.trim()
+            ));
+        }
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&stamp)
+            .map_err(|error| {
+                format!("Could not mark Scratch engine environment ready at {}: {error}", stamp.display())
+            })?;
+        Ok(python)
+    })
+    .await
+    .map_err(|error| format!("Scratch engine installation was interrupted: {error}"))?
+}
+
 /// Install image tooling only when an asset workflow needs it.
 ///
 /// Runtime startup deliberately validates only the Python/uv bootstrap. The
@@ -1440,5 +1596,53 @@ mod tests {
                 ("LANG".to_owned(), "en_US.UTF-8".to_owned()),
             ]
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires packaged wheels and DARTSNUT_TEST_PYTHON / DARTSNUT_TEST_UV paths"]
+    async fn scratch_engine_offline_install() {
+        let python = PathBuf::from(env::var_os("DARTSNUT_TEST_PYTHON").expect("managed Python path"));
+        let paths = ManagedRuntimePaths {
+            environment_dir: python.parent().unwrap().parent().unwrap().to_owned(),
+            python,
+            uv: PathBuf::from(env::var_os("DARTSNUT_TEST_UV").expect("managed uv path")),
+        };
+        let resources = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/scratch-engine");
+        let root = env::temp_dir().join(format!("dartsnut-scratch-{}", uuid::Uuid::new_v4()));
+        let app_data = root.join("app-data");
+        let incomplete = root.join("incomplete-resources");
+        fs::create_dir_all(&incomplete).unwrap();
+        for filename in [
+            "pydartsnut_scratch-0.2.0-py3-none-any.whl",
+            "dependency-wheels.json",
+            "SHA256SUMS",
+        ] {
+            fs::copy(resources.join(filename), incomplete.join(filename)).unwrap();
+        }
+
+        let failed = ensure_scratch_engine(&paths, &incomplete, &app_data)
+            .await
+            .unwrap_err();
+        assert!(failed.contains("Could not install Scratch engine"), "{failed}");
+
+        let (first, concurrent) = tokio::join!(
+            ensure_scratch_engine(&paths, &resources, &app_data),
+            ensure_scratch_engine(&paths, &resources, &app_data),
+        );
+        let installed = first.unwrap();
+        assert_eq!(concurrent.unwrap(), installed);
+        assert!(installed.starts_with(&app_data) && installed.is_file());
+
+        let without_uv = ManagedRuntimePaths {
+            uv: root.join("not-installed-uv"),
+            ..paths
+        };
+        assert_eq!(
+            ensure_scratch_engine(&without_uv, &incomplete, &app_data)
+                .await
+                .unwrap(),
+            installed
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }
