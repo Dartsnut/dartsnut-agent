@@ -298,3 +298,26 @@ describe("drawing a custom block", () => {
     expect(edits).toEqual([]);
   });
 });
+
+it("shows scoped variables by id and identifies dangling compact reporters", () => {
+  const project = readProject({ targets: [
+    { name: "Stage", isStage: true, variables: { score: ["points", 42] }, lists: { turns: ["turns", [1]] } },
+    { name: "Cat", variables: { lives: ["lives", 3] }, blocks: {
+      set: { opcode: "data_setvariableto", fields: { VARIABLE: ["old name", "score"] }, inputs: { VALUE: [2, [13, "old list", "deleted-id"]] } },
+      loose: [12, "points", "score", 20, 30],
+    } },
+  ] });
+  const target = project.targets[1];
+  const markup = renderToStaticMarkup(
+    <EditorContext.Provider value={{ setInput() {}, setField() {}, renameParameter() {}, remove() {} }}>
+      <BlockStack target={target} headId="set" />
+      <BlockStack target={target} headId="loose" />
+    </EditorContext.Provider>,
+  );
+  expect(markup).toContain('<option value="score" selected="">points</option>');
+  expect(markup).toContain('<option value="lives">lives</option>');
+  expect(markup).not.toContain('<option value="turns">');
+  expect(markup).toContain('data-opcode="data_listcontents"');
+  expect(markup).toContain('sb-field--missing">old list (missing)');
+  expect(markup).toContain('data-opcode="data_variable" data-block-id="loose"');
+});

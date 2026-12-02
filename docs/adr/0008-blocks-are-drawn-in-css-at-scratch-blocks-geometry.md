@@ -19,3 +19,7 @@ The editor groups its continuous palette behind a category rail. Sprite and Stag
 The sprite panel uses the remaining height after the emulator viewport and controls. The palette uses the classic core-block order, with the device's additional supported blocks following their category. Static menus are nested as SB3 shadows in both the preview and the saved block.
 
 The Scratch header is a Tauri drag region. Save and the toolbar sprite selector opt out so their clicks reach the controls.
+
+The Variables palette exposes stage-wide and sprite-local variables and lists, including their saved initial values. Data fields keep native SB3 IDs. Renames update references while preserving their representation. Deletion keeps referenced blocks in the scripts and marks their missing data fields. The stage area draws no monitors.
+
+Its flyout follows Scratch's order: make a variable, one reporter per variable sorted by name, the set and change blocks bound to the first, make a list, one reporter per list, then the list blocks. Renaming and deleting a definition live in a collapsed panel after the flyout rather than in Scratch's per-block context menu.

@@ -14,7 +14,7 @@
  */
 
 import { blockDefinition } from "./vocabulary";
-import { uncoveredShadow, type ScratchField, type ScratchInput, type ScratchMutation } from "./project";
+import { compactReporter, uncoveredShadow, type ScratchField, type ScratchInput, type ScratchMutation } from "./project";
 
 /** A parsed `project.json`. Values are checked where they are used, as in `project.ts`. */
 export type ScratchManifest = Record<string, unknown>;
@@ -71,7 +71,7 @@ function attachmentOf(blocks: Record<string, ScratchBlockRecord>, id: string): A
   const parent = blocks[parentId];
   if (parent.next === id) return { kind: "next", parentId };
   for (const [inputName, input] of Object.entries(parent.inputs ?? {})) {
-    if (Array.isArray(input) && input[1] === id) return { kind: "input", parentId, inputName };
+    if (Array.isArray(input) && input[0] !== 12 && input[0] !== 13 && input[1] === id) return { kind: "input", parentId, inputName };
   }
   // A parent that points at neither is a file the editor did not write; treating
   // the block as a head is the reading that loses the least.
@@ -88,7 +88,7 @@ function statementHead(input: ScratchInput | undefined): string | null {
 function ownedIds(blocks: Record<string, ScratchBlockRecord>, block: ScratchBlockRecord): string[] {
   const owned: string[] = [];
   for (const input of Object.values(block.inputs ?? {})) {
-    if (!Array.isArray(input)) continue;
+    if (!Array.isArray(input) || input[0] === 12 || input[0] === 13) continue;
     if (typeof input[1] === "string" && Object.hasOwn(blocks, input[1])) owned.push(input[1]);
     if (input[0] === 3 && typeof input[2] === "string" && Object.hasOwn(blocks, input[2])) owned.push(input[2]);
   }
@@ -195,7 +195,7 @@ export function insertReporterIntoInput(
   const holder = blocks?.[blockId];
   if (!blocks || !holder) return null;
   const input = holder.inputs?.[inputName];
-  const oldId = Array.isArray(input) && input[0] !== 1 && typeof input[1] === "string" ? input[1] : null;
+  const oldId = (input?.[0] === 2 || input?.[0] === 3) && typeof input[1] === "string" ? input[1] : null;
   const savedShadow = input?.[0] === 1 ? input[1] : input?.[0] === 3 ? input[2] : null;
   const shadow = Array.isArray(savedShadow) && savedShadow[0] === 1 ? savedShadow[1] : savedShadow;
   if (oldId && blocks[oldId]) discard(blocks, oldId);
@@ -257,6 +257,7 @@ type ExistingDestination =
 export function carriedBlocks(manifest: ScratchManifest, target: string, blockId: string): Set<string> | null {
   const blocks = blocksOf(manifest, target);
   if (!blocks || !Object.hasOwn(blocks, blockId) || blocks[blockId].shadow) return null;
+  if (compactReporter(blocks[blockId])) return new Set([blockId]);
   const carried = new Set<string>();
   const pending = [blockId];
   for (let index = 0; index < pending.length; index += 1) {
@@ -281,7 +282,14 @@ export function moveBlockChain(manifest: ScratchManifest, target: string, id: st
   const blocks = blocksOf(manifest, target);
   const carried = carriedBlocks(manifest, target, id);
   if (!blocks || !carried) return false;
-  const head = blocks[id];
+  const rawHead = blocks[id];
+  const compact = Array.isArray(rawHead) ? rawHead : null;
+  const reporter = compactReporter(compact);
+  const head: ScratchBlockRecord = reporter ? { ...reporter, topLevel: true } : rawHead;
+  if (reporter && compact) {
+    head.x = typeof compact[3] === "number" ? compact[3] : undefined;
+    head.y = typeof compact[4] === "number" ? compact[4] : undefined;
+  }
   const source = attachmentOf(blocks, id);
   if (source.kind === "head" && (head.parent != null || !head.topLevel)) return false;
   const sourceInput = source.kind === "input" ? blocks[source.parentId].inputs[source.inputName] : undefined;
@@ -324,9 +332,13 @@ export function moveBlockChain(manifest: ScratchManifest, target: string, id: st
 
   if (destination.kind === "delete") {
     for (const member of carried) delete blocks[member];
+  } else if (destination.kind === "free" && compact) {
+    compact[3] = destination.x;
+    compact[4] = destination.y;
   } else if (destination.kind === "free") {
     Object.assign(head, { parent: null, topLevel: true, x: destination.x, y: destination.y });
   } else {
+    if (compact) blocks[id] = head;
     const owner = blocks[destination.blockId];
     head.parent = destination.blockId;
     head.topLevel = false;
@@ -358,12 +370,12 @@ export function setInputValue(manifest: ScratchManifest, target: string, blockId
   block.inputs = { ...(block.inputs ?? {}), [inputName]: [1, [type, text]] };
 }
 
-/** Set a dropdown's value, keeping the id a variable field carries beside it. */
-export function setField(manifest: ScratchManifest, target: string, blockId: string, fieldName: string, value: string): void {
+/** A data dropdown writes its selected name and id together. */
+export function setField(manifest: ScratchManifest, target: string, blockId: string, fieldName: string, value: string, dataId?: string): void {
   const block = blocksOf(manifest, target)?.[blockId];
   if (!block) return;
   const existing = block.fields?.[fieldName];
-  const id = Array.isArray(existing) && existing.length > 1 ? existing[1] : null;
+  const id = dataId ?? (Array.isArray(existing) && existing.length > 1 ? existing[1] : null);
   block.fields = { ...(block.fields ?? {}), [fieldName]: [value, id] };
 }
 

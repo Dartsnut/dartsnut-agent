@@ -7,6 +7,8 @@
  * that shows the rest of the project.
  */
 
+import { scratchDataOf, type ScratchData } from "./data";
+
 export type ScratchField = unknown[] | null;
 
 /** `[inputType, blockIdOrPrimitive, maybeObscuredShadow]`, as scratch-vm writes it. */
@@ -39,6 +41,7 @@ export interface ScratchTarget {
   name: string;
   isStage: boolean;
   blocks: Record<string, ScratchBlock>;
+  data: ScratchData[] | null;
   currentCostume: number;
   costumes: ScratchCostume[];
 }
@@ -55,7 +58,27 @@ export interface ScratchProject {
 const asObject = (value: unknown): Record<string, unknown> | null =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 
+/** Scratch stores variable and list reporters as primitives as well as block objects. */
+export function compactReporter(value: unknown): ScratchBlock | null {
+  if (!Array.isArray(value) || value.length < 3 || typeof value[1] !== "string" || (value[0] !== 12 && value[0] !== 13)) return null;
+  const variable = value[0] === 12;
+  return {
+    opcode: variable ? "data_variable" : "data_listcontents",
+    parent: null,
+    next: null,
+    fields: { [variable ? "VARIABLE" : "LIST"]: value.slice(1, 3) },
+    inputs: {},
+  };
+}
+
 function readBlock(id: string, value: unknown): [string, ScratchBlock] | null {
+  const reporter = compactReporter(value);
+  if (reporter && Array.isArray(value)) {
+    reporter.topLevel = true;
+    if (typeof value[3] === "number") reporter.x = value[3];
+    if (typeof value[4] === "number") reporter.y = value[4];
+    return [id, reporter];
+  }
   const block = asObject(value);
   if (!block || typeof block.opcode !== "string") return null;
   const inputs = asObject(block.inputs) ? (block.inputs as Record<string, ScratchInput>) : {};
@@ -98,6 +121,7 @@ function readTarget(value: unknown): ScratchTarget | null {
     name: target.name,
     isStage: target.isStage === true,
     blocks,
+    data: scratchDataOf(target),
     currentCostume: typeof target.currentCostume === "number" ? target.currentCostume : 0,
     costumes,
   };
@@ -107,11 +131,12 @@ function readTarget(value: unknown): ScratchTarget | null {
 export function readProject(value: unknown): ScratchProject {
   const project = asObject(value);
   if (!project || !Array.isArray(project.targets)) return { targets: [] };
-  return {
-    targets: project.targets
-      .map(readTarget)
-      .filter((target): target is ScratchTarget => target !== null),
-  };
+  const targets = project.targets.map(readTarget).filter((target): target is ScratchTarget => target !== null);
+  const globals = targets.find((target) => target.isStage)?.data ?? [];
+  for (const target of targets) {
+    if (!target.isStage) target.data = [...globals, ...(target.data ?? [])];
+  }
+  return { targets };
 }
 
 /** The stage first, then sprites in file order — the order the sprite list uses. */
@@ -150,6 +175,7 @@ export function stackFrom(target: ScratchTarget, headId: string): string[] {
 
 export type InlineValue =
   | { kind: "block"; id: string }
+  | { kind: "reporter"; block: ScratchBlock }
   | { kind: "text"; text: string }
   | { kind: "empty" };
 
@@ -170,13 +196,15 @@ export function uncoveredShadow(input: ScratchInput | undefined): ScratchInput |
 /**
  * What sits in a value input: a block, a literal, or nothing.
  *
- * A shadow primitive is `[12, "10", "10"]`-shaped; a reporter plugged into the
- * slot is `[3, "blockId", [12, …]]`, so the block wins and the shadow is what it
+ * A shadow primitive is `[4, "10"]`-shaped; a reporter plugged into the
+ * slot is `[3, "blockId", [4, …]]`, so the block wins and the shadow is what it
  * obscures. Either may be missing.
  */
 export function inputValue(target: ScratchTarget, input: ScratchInput | undefined): InlineValue {
   if (!Array.isArray(input)) return { kind: "empty" };
   const primary = input[1];
+  const reporter = compactReporter(input) ?? compactReporter(primary);
+  if (reporter) return { kind: "reporter", block: reporter };
   if (typeof primary === "string") {
     return target.blocks[primary] ? { kind: "block", id: primary } : { kind: "empty" };
   }

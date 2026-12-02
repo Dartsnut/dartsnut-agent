@@ -6,6 +6,7 @@ import { fieldText, inputValue, proccodeOf, stackFrom, substack, uncoveredShadow
 import type { BlockArgument, CategoryColour } from "./vocabulary";
 import { blockDefinition, categoryColour, isNoop, menuLabel, valueConnectionKind } from "./vocabulary";
 import { paletteBlockSpec } from "./paletteDefaults";
+import type { NewBlock } from "./edit";
 import greenFlag from "./media/green-flag.svg";
 import repeatArrow from "./media/repeat.svg";
 import rotateLeft from "./media/rotate-left.svg";
@@ -55,7 +56,7 @@ export function categoryName(category: string): string {
  */
 export interface BlockEditor {
   setInput(blockId: string, inputName: string, text: string): void;
-  setField(blockId: string, fieldName: string, value: string): void;
+  setField(blockId: string, fieldName: string, value: string, dataId?: string): void;
   /** Rename a custom block's parameter across its definition, its calls and the reporters that read it. */
   renameParameter(proccode: string, index: number, name: string): void;
   remove(blockId: string): void;
@@ -368,6 +369,32 @@ function ArgView({
   if (arg.type.startsWith("field_")) {
     const name = arg.name ?? "";
     const text = block ? fieldText(block, name) : "";
+    if (arg.type === "field_variable" || arg.type === "field_variable_getter") {
+      const kind = name === "LIST" ? "list" : "variable";
+      const entries = target?.data?.filter((entry) => entry.kind === kind);
+      const id = block?.fields[name]?.[1];
+      const match = typeof id === "string" && id
+        ? entries?.find((entry) => entry.id === id)
+        : entries?.find((entry) => !entry.isStage && entry.name === text) ?? entries?.find((entry) => entry.name === text);
+      const missing = entries !== undefined && !match;
+      const label = match?.name ?? (missing ? (text ? `${text} (missing)` : `Missing ${kind}`) : text);
+      const warning = missing ? " sb-field--missing" : "";
+      if (arg.type === "field_variable" && editor && blockId && entries?.length) {
+        return (
+          <span className={`sb-field sb-field--menu${warning}`}>
+            <select className="sb-field--editable" aria-label={kind === "list" ? "List" : "Variable"} value={match?.id ?? ""} onChange={(event) => {
+              const entry = entries.find((candidate) => candidate.id === event.target.value);
+              if (entry) editor.setField(blockId, name, entry.name, entry.id);
+            }}>
+              {missing ? <option value="" disabled>{label}</option> : null}
+              {entries.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
+            </select>
+          </span>
+        );
+      }
+      const menu = arg.type === "field_variable" ? " sb-field--menu" : "";
+      return <span className={`sb-field${menu}${warning}`}>{label}</span>;
+    }
     const options = (arg.options ?? []).filter(
       (option): option is (string | null)[] => Array.isArray(option),
     );
@@ -400,7 +427,7 @@ function ArgView({
   const booleanSlot = valueKind === "boolean";
   if (target && block) {
     const original = block.inputs[arg.name ?? ""];
-    const vacated = editor?.draggedHead !== undefined && original?.[1] === editor.draggedHead && original[0] !== 1;
+    const vacated = editor?.draggedHead !== undefined && (original?.[0] === 2 || original?.[0] === 3) && original[1] === editor.draggedHead;
     const input = vacated ? uncoveredShadow(original) : original;
     const primitive = Array.isArray(input?.[1]) ? input[1] : null;
     const square = primitive?.[0] === 10;
@@ -413,6 +440,13 @@ function ArgView({
       return (
         <span className={className} data-drop={drop} data-value-kind={valueKind ?? undefined} data-value-occupied={input?.[0] !== 1 ? "true" : undefined}>
           <BlockSurface id={value.id} opcode={inner.opcode} target={target} block={inner} inline activeDrop={activeDrop} />
+        </span>
+      );
+    }
+    if (value.kind === "reporter") {
+      return (
+        <span className={className} data-drop={drop} data-value-kind={valueKind ?? undefined} data-value-occupied={!vacated ? "true" : undefined}>
+          <BlockSurface opcode={value.block.opcode} target={target} block={value.block} inline />
         </span>
       );
     }
@@ -477,13 +511,13 @@ function placeholderText(arg: BlockArgument): string {
   return "";
 }
 
-const PALETTE_TARGET: ScratchTarget = { name: "", isStage: false, blocks: {}, costumes: [], currentCostume: 0 };
+const PALETTE_TARGET: ScratchTarget = { name: "", isStage: false, blocks: {}, data: null, costumes: [], currentCostume: 0 };
 
-export function PaletteBlock({ opcode }: { opcode: string }) {
-  const { shadows, ...template } = paletteBlockSpec(opcode);
-  const block = { ...template, parent: null, next: null };
+export function PaletteBlock({ opcode, spec = paletteBlockSpec(opcode) }: { opcode: string; spec?: NewBlock }) {
+  const { shadows, ...template } = spec;
+  const block = { ...template, fields: template.fields ?? {}, inputs: { ...template.inputs }, parent: null, next: null };
   const blocks: ScratchTarget["blocks"] = {};
-  for (const [name, shadow] of Object.entries(shadows)) {
+  for (const [name, shadow] of Object.entries(shadows ?? {})) {
     block.inputs[name] = [1, name];
     blocks[name] = { ...shadow, parent: null, next: null, inputs: {}, shadow: true };
   }

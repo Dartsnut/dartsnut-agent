@@ -790,7 +790,7 @@
   "data_itemnumoflist": {
    "category": "data",
    "label": "item # of %1 in %2",
-   "shape": "stack",
+   "shape": "reporter",
    "args": [
     {
      "slot": 0,
@@ -809,7 +809,7 @@
   "data_itemoflist": {
    "category": "data",
    "label": "item %1 of %2",
-   "shape": "stack",
+   "shape": "reporter",
    "args": [
     {
      "slot": 0,

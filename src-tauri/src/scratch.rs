@@ -52,6 +52,15 @@ pub fn is_scratch_at(root: impl AsRef<Path>) -> bool {
     )
 }
 
+/// True when the folder presents any `.sb3` at its root, usable or not.
+///
+/// The workspace kind is decided from this once and then frozen, so this reads
+/// the directory and nothing else: opening the archive belongs to
+/// `scan_workspace`, at a point where the answer is already being acted on.
+pub fn offers_scratch(root: impl AsRef<Path>) -> bool {
+    !workspace_candidates(root.as_ref()).is_empty()
+}
+
 /// The refusal code for a folder, or `None` when it is not refused.
 pub fn open_refusal_reason(root: &Path) -> Option<&'static str> {
     match scan_workspace(root) {

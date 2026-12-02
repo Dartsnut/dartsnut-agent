@@ -411,3 +411,16 @@ describe("renaming a custom block's parameter", () => {
     expect(cat.blocks.reader.fields.VALUE).toEqual(["power", null]);
   });
 });
+
+it("moves an imported standalone reporter and keeps its binding when attached", () => {
+  const sprite = { name: "Cat", blocks: {
+    loose: [12, "score", "score-id", 30, 40],
+    say: { opcode: "looks_say", next: null, parent: null, inputs: { MESSAGE: [1, [10, "Hi"]] }, fields: {} },
+  } };
+  const manifest = { targets: [sprite] };
+  expect(moveBlockChain(manifest, "Cat", "loose", { kind: "free", x: 55, y: 60 })).toBe(true);
+  expect(sprite.blocks.loose).toEqual([12, "score", "score-id", 55, 60]);
+  expect(moveBlockChain(manifest, "Cat", "loose", { kind: "input", blockId: "say", inputName: "MESSAGE" })).toBe(true);
+  expect(sprite.blocks.say.inputs.MESSAGE).toEqual([3, "loose", [10, "Hi"]]);
+  expect(sprite.blocks.loose).toMatchObject({ parent: "say", fields: { VARIABLE: ["score", "score-id"] } });
+});

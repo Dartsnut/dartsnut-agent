@@ -199,7 +199,8 @@ function runDefinition(type, definition) {
 
   const extensions = Array.isArray(raw.extensions) ? raw.extensions.map(plain) : [];
   const declaredShape = extensions.map((name) => SHAPE_BY_EXTENSION[name]).find(Boolean);
-  const shape = declaredShape ?? (raw.output ? "reporter" : raw.previousStatement !== undefined || raw.nextStatement !== undefined ? "stack" : "stack");
+  // Blockly makes an output connection for null too (an untyped output).
+  const shape = declaredShape ?? (raw.output !== undefined ? "reporter" : "stack");
 
   const prefix = type.includes("_") ? type.slice(0, type.indexOf("_")) : type;
   return {

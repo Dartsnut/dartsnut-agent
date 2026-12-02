@@ -5,8 +5,10 @@ import { BlockStack, CATEGORY_ORDER, type BlockEditor, EditorContext, NOOP_REASO
 import { applyDrop } from "./drop";
 import { MOUTH_INDENT } from "./blockShape";
 import { canConnectValue, type Connection, nearestConnection, type Point } from "./snap";
-import { carriedBlocks, deleteBlock, moveBlockChain, renameParameter, serialize, setField, setInputValue, type ScratchManifest } from "./edit";
-import { flyoutOpcodes, paletteBlockSpec } from "./paletteDefaults";
+import { carriedBlocks, deleteBlock, moveBlockChain, renameParameter, serialize, setField, setInputValue, type NewBlock, type ScratchManifest } from "./edit";
+import { dataPaletteBlocks, flyoutOpcodes, paletteBlockSpec } from "./paletteDefaults";
+import { createData, dataReferences, deleteData, renameData } from "./data";
+import { DataControls } from "./DataControls";
 import { blockDefinition, categoryColour, isNoop } from "./vocabulary";
 import { type ScratchJsonResult, type ScratchTarget, orderedTargets, readProject, scriptsOf } from "./project";
 
@@ -139,7 +141,7 @@ export function ScratchEditor({
 }
 
 type Drag = { opcode: string; pointerId: number; start: Point; grab: Point } & (
-  | { kind: "palette" }
+  | { kind: "palette"; spec: NewBlock }
   | { kind: "canvas"; blockId: string; carried: ReadonlySet<string> }
 );
 
@@ -194,9 +196,10 @@ export function ScratchEditorView({
     setSaveMessage("");
     setRevision((value) => value + 1);
   }, []);
-  const edit = useCallback((change: () => void) => {
-    change();
-    markEdited();
+  const edit = useCallback(<T,>(change: () => T): T => {
+    const result = change();
+    if (result !== false && result !== null) markEdited();
+    return result;
   }, [markEdited]);
 
   const carriedDrag = preview && drag?.kind === "canvas" ? drag : null;
@@ -208,8 +211,8 @@ export function ScratchEditorView({
       setInput: (blockId, inputName, text) => {
         if (selected) edit(() => setInputValue(manifest, selected.name, blockId, inputName, text));
       },
-      setField: (blockId, fieldName, value) => {
-        if (selected) edit(() => setField(manifest, selected.name, blockId, fieldName, value));
+      setField: (blockId, fieldName, value, dataId) => {
+        if (selected) edit(() => setField(manifest, selected.name, blockId, fieldName, value, dataId));
       },
       renameParameter: (proccode, index, name) => {
         // A custom block is callable from any sprite, so this one walks every
@@ -283,7 +286,7 @@ export function ScratchEditorView({
         const origin = drag.kind === "canvas" ? originAt(point) : { x: point.x - GHOST_OFFSET.x, y: point.y - GHOST_OFFSET.y };
         const at = { x: Math.max(0, Math.round(origin.x - rect.left)), y: Math.max(0, Math.round(origin.y - rect.top)) };
         if (drag.kind === "palette") {
-          if (applyDrop(manifest, selected.name, paletteBlockSpec(drag.opcode), drop, at)) markEdited();
+          if (applyDrop(manifest, selected.name, drag.spec, drop, at)) markEdited();
         } else {
           const [kind, blockId, inputName] = drop?.split(":") ?? [];
           const destination = kind === "after" ? { kind, blockId: drop!.slice(6) } as const
@@ -321,10 +324,10 @@ export function ScratchEditorView({
     if (carriedDrag) refreshDragConnections.current?.();
   }, [carriedDrag]);
 
-  const startDrag = (opcode: string) => (event: React.PointerEvent) => {
+  const startDrag = (spec: NewBlock) => (event: React.PointerEvent) => {
     if (drag || !selected || event.button !== 0) return;
     event.preventDefault();
-    setDrag({ kind: "palette", opcode, pointerId: event.pointerId, start: { x: event.clientX, y: event.clientY }, grab: { x: -GHOST_OFFSET.x, y: -GHOST_OFFSET.y } });
+    setDrag({ kind: "palette", spec, opcode: spec.opcode, pointerId: event.pointerId, start: { x: event.clientX, y: event.clientY }, grab: { x: -GHOST_OFFSET.x, y: -GHOST_OFFSET.y } });
   };
 
   const startCanvasDrag = (event: React.PointerEvent) => {
@@ -439,7 +442,29 @@ export function ScratchEditorView({
         </span>
       </header>
       <div className="sb-editor__body">
-        <Palette paletteRef={paletteRef} onDragStart={startDrag} />
+        <Palette
+          paletteRef={paletteRef}
+          onDragStart={startDrag}
+          dataControls={selected ? (opcodes) => {
+            const blocks = dataPaletteBlocks(opcodes, selected.data ?? []);
+            return (
+              <DataControls
+                key={selected.name}
+                data={selected.data ?? []}
+                variableBlocks={blocks.filter((spec) => typeof spec.fields?.VARIABLE?.[1] === "string")}
+                listBlocks={blocks.filter((spec) => typeof spec.fields?.LIST?.[1] === "string")}
+                targetName={selected.name}
+                stageName={stage?.name}
+                disabled={dragging || saving === "saving"}
+                onCreate={(owner, kind, name) => edit(() => createData(manifest, owner, kind, name))}
+                onRename={(entry, name) => edit(() => renameData(manifest, entry, name))}
+                onDelete={(entry) => edit(() => deleteData(manifest, entry))}
+                countReferences={(entry) => dataReferences(manifest, entry)}
+                onDragStart={startDrag}
+              />
+            );
+          } : undefined}
+        />
         <EditorContext.Provider value={editor}>
           <ScriptCanvas
             target={selected}
@@ -465,14 +490,20 @@ export function ScratchEditorView({
       ) : null}
       {preview && drag ? (
         <div className="sb-ghost" style={{ left: preview.origin.x, top: preview.origin.y }} aria-hidden="true">
-          {drag.kind === "canvas" && selected ? <BlockStack target={selected} headId={drag.blockId} /> : <PaletteBlock opcode={drag.opcode} />}
+          {drag.kind === "canvas"
+            ? selected && <BlockStack target={selected} headId={drag.blockId} />
+            : <PaletteBlock opcode={drag.opcode} spec={drag.spec} />}
         </div>
       ) : null}
     </div>
   );
 }
 
-function Palette({ paletteRef, onDragStart }: { paletteRef: React.RefObject<HTMLElement>; onDragStart: (opcode: string) => React.PointerEventHandler }) {
+function Palette({ paletteRef, onDragStart, dataControls }: {
+  paletteRef: React.RefObject<HTMLElement>;
+  onDragStart: (spec: NewBlock) => React.PointerEventHandler;
+  dataControls?: (opcodes: string[]) => React.ReactNode;
+}) {
   const groups = useMemo(() => {
     const byCategory = new Map<string, string[]>();
     for (const opcode of flyoutOpcodes()) {
@@ -529,13 +560,18 @@ function Palette({ paletteRef, onDragStart }: { paletteRef: React.RefObject<HTML
         {groups.map(([category, opcodes]) => (
           <section className="sb-group" key={category} data-category={category}>
             <h2 className="sb-group__title">{categoryName(category)}</h2>
-            <div className="sb-group__blocks">
-              {opcodes.map((opcode) => (
-                <div className="sb-palette__drag" key={opcode} onPointerDown={onDragStart(opcode)}>
-                  <PaletteBlock opcode={opcode} />
-                </div>
-              ))}
-            </div>
+            {category === "data" ? dataControls?.(opcodes) : (
+              <div className="sb-group__blocks">
+                {opcodes.map((opcode) => {
+                  const spec = paletteBlockSpec(opcode);
+                  return (
+                    <div className="sb-palette__drag" key={opcode} onPointerDown={onDragStart(spec)}>
+                      <PaletteBlock opcode={opcode} spec={spec} />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </section>
         ))}
       </aside>

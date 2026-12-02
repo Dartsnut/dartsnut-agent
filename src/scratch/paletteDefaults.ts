@@ -1,3 +1,4 @@
+import type { ScratchData } from "./data";
 import type { NewBlock } from "./edit";
 import { blockDefinition, paletteOpcodes } from "./vocabulary";
 
@@ -46,6 +47,15 @@ const LITERALS: Record<string, Record<string, [type: number, value: string]>> = 
   operator_mod: { NUM1: [4, ""], NUM2: [4, ""] },
   operator_round: { NUM: [4, ""] },
   operator_mathop: { NUM: [4, ""] },
+  data_setvariableto: { VALUE: [10, "0"] },
+  data_changevariableby: { VALUE: [4, "1"] },
+  data_addtolist: { ITEM: [10, "thing"] },
+  data_deleteoflist: { INDEX: [7, "1"] },
+  data_insertatlist: { INDEX: [7, "1"], ITEM: [10, "thing"] },
+  data_replaceitemoflist: { INDEX: [7, "1"], ITEM: [10, "thing"] },
+  data_itemoflist: { INDEX: [7, "1"] },
+  data_itemnumoflist: { ITEM: [10, "thing"] },
+  data_listcontainsitem: { ITEM: [10, "thing"] },
 };
 
 // Scratch GUI 4.0.4's flyout order. Engine-supported legacy blocks follow
@@ -67,6 +77,35 @@ export function flyoutOpcodes(): string[] {
   return paletteOpcodes().sort((a, b) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity));
 }
 
+// Scratch Blocks' data flyout order, omitting the monitor controls.
+const DATA_FLYOUT = [
+  { kind: "variable", reporter: "data_variable", operations: ["data_setvariableto", "data_changevariableby"] },
+  {
+    kind: "list",
+    reporter: "data_listcontents",
+    operations: [
+      "data_addtolist", "data_deleteoflist", "data_deletealloflist", "data_insertatlist", "data_replaceitemoflist",
+      "data_itemoflist", "data_itemnumoflist", "data_lengthoflist", "data_listcontainsitem",
+    ],
+  },
+] as const;
+
+export function dataPaletteBlocks(opcodes: readonly string[], data: readonly ScratchData[]): NewBlock[] {
+  const blocks: NewBlock[] = [];
+  for (const { kind, reporter, operations } of DATA_FLYOUT) {
+    const entries = data.filter((entry) => entry.kind === kind).sort((left, right) => left.name.localeCompare(right.name));
+    const first = entries[0];
+    if (!first) continue;
+    if (opcodes.includes(reporter)) {
+      for (const entry of entries) blocks.push(paletteBlockSpec(reporter, entry));
+    }
+    for (const opcode of operations) {
+      if (opcodes.includes(opcode)) blocks.push(paletteBlockSpec(opcode, first));
+    }
+  }
+  return blocks;
+}
+
 const MENUS: Record<string, Record<string, [opcode: string, value?: string]>> = {
   motion_goto: { TO: ["motion_goto_menu", "_random_"] },
   motion_glideto: { TO: ["motion_glideto_menu", "_random_"] },
@@ -78,15 +117,19 @@ const MENUS: Record<string, Record<string, [opcode: string, value?: string]>> = 
 };
 
 /** The flyout and its dropped copy share the same starting fields and shadows. */
-export function paletteBlockSpec(opcode: string) {
+export function paletteBlockSpec(opcode: string, data?: ScratchData) {
   const fields: NonNullable<NewBlock["fields"]> = {};
   const inputs: NonNullable<NewBlock["inputs"]> = {};
   const shadows: NonNullable<NewBlock["shadows"]> = {};
+  const dataField = data?.kind === "list" ? "LIST" : "VARIABLE";
   for (const arg of blockDefinition(opcode)?.args ?? []) {
     if (!arg.name) continue;
     const option = arg.options?.[0];
     if (arg.type === "field_dropdown" && Array.isArray(option) && typeof option[1] === "string") {
       fields[arg.name] = [option[1], null];
+    }
+    if (data && arg.name === dataField && (arg.type === "field_variable" || arg.type === "field_variable_getter")) {
+      fields[arg.name] = [data.name, data.id];
     }
     const literal = LITERALS[opcode]?.[arg.name];
     if (literal) inputs[arg.name] = [1, [...literal]];

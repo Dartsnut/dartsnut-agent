@@ -19,13 +19,16 @@ import {
   Archive,
   ArrowDown,
   ArrowLeft,
+  Blocks,
   ArrowUp,
   Check,
   ChevronDown,
   CircleAlert,
+  FileCode2,
   Folder,
   FolderOpen,
   FolderPlus,
+  FolderX,
   Code2,
   Compass,
   Palette,
@@ -3289,15 +3292,29 @@ export function App() {
             <span>Projects</span>
           </button>
           {(expandedProjects.__all ?? true) ? projectTree.projects.map((project) => {
-            const open = expandedProjects[project.id] ?? true;
-            const projectChats = projectTree.chats.filter((chat) => chat.projectId === project.id);
+            // A Scratch workspace has no chats: its header opens the editor
+            // instead of toggling a submenu, and the row never expands.
+            const scratch = project.kind === "scratch";
+            const open = !scratch && (expandedProjects[project.id] ?? true);
+            const projectChats = scratch ? [] : projectTree.chats.filter((chat) => chat.projectId === project.id);
             return <div key={project.id} className="workspace-menu__project-group">
               <div className="workspace-menu__project-row" onContextMenu={(event) => handleWorkspaceContextMenu(event, project.id)}>
-                <button type="button" className="workspace-menu__project" onClick={() => { setExpandedProjects((p) => ({ ...p, [project.id]: !open })); void handleSelectProject(project.id); }}>
-                  <FolderOpen className="workspace-menu__project-icon" size={16} aria-hidden />
+                <button
+                  type="button"
+                  className="workspace-menu__project"
+                  aria-expanded={scratch ? undefined : open}
+                  onClick={() => {
+                    if (scratch) { void handleSelectProject(project.id); return; }
+                    setExpandedProjects((p) => ({ ...p, [project.id]: !open }));
+                  }}
+                >
+                  {project.missing
+                    ? <FolderX className="workspace-menu__project-icon" size={16} aria-hidden />
+                    : scratch ? <Blocks className="workspace-menu__project-icon" size={16} aria-hidden />
+                    : <FileCode2 className="workspace-menu__project-icon" size={16} aria-hidden />}
                   <span className="truncate">{project.name}</span>
                 </button>
-                <button
+                {scratch ? null : <button
                   type="button"
                   className="workspace-menu__project-new-chat"
                   onClick={(event) => { event.stopPropagation(); void handleNewChatForProject(project.id); }}
@@ -3308,7 +3325,7 @@ export function App() {
                   data-analytics-area="project"
                 >
                   <SquarePen size={14} aria-hidden />
-                </button>
+                </button>}
                 <button
                   type="button"
                   className="workspace-menu__project-remove"

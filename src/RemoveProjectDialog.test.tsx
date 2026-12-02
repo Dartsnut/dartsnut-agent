@@ -9,7 +9,9 @@ const project: ProjectRecord = {
   folderPath: "/projects/force_updater",
   createdAt: "2026-08-18T00:00:00.000Z",
   updatedAt: "2026-08-18T00:00:00.000Z",
-  lastOpenedAt: "2026-08-18T00:00:00.000Z"
+  lastOpenedAt: "2026-08-18T00:00:00.000Z",
+  kind: "python",
+  missing: false
 };
 
 describe("remove project dialog", () => {

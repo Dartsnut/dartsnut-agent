@@ -25,9 +25,17 @@ describe("the generated block vocabulary", () => {
     expect(blockDefinition("event_whenflagclicked")?.shape).toBe("hat");
     expect(blockDefinition("operator_and")?.shape).toBe("boolean");
     expect(blockDefinition("looks_costumenumbername")?.shape).toBe("reporter");
+    expect(blockDefinition("data_itemoflist")?.shape).toBe("reporter");
+    expect(blockDefinition("data_itemnumoflist")?.shape).toBe("reporter");
     // `forever` takes no block beneath it, and its mouth is the statement input.
     expect(blockDefinition("control_forever")?.shape).toBe("cap");
     expect(blockDefinition("control_forever")?.args).toContainEqual(expect.objectContaining({ type: "input_statement", slot: 1 }));
+  });
+
+  it("still describes imported variable and list monitor controls", () => {
+    for (const opcode of ["data_showvariable", "data_hidevariable", "data_showlist", "data_hidelist"]) {
+      expect(blockDefinition(opcode)).toMatchObject({ category: "data", shape: "stack" });
+    }
   });
 
   it("gives every block the engine runs a colour to be drawn in", () => {
