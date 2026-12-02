@@ -1,3 +1,4 @@
+import { Pencil, Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
@@ -9,6 +10,8 @@ import { carriedBlocks, deleteBlock, moveBlockChain, renameParameter, serialize,
 import { dataPaletteBlocks, flyoutOpcodes, paletteBlockSpec } from "./paletteDefaults";
 import { createData, dataReferences, deleteData, renameData } from "./data";
 import { DataControls } from "./DataControls";
+import { SpriteDialog } from "./SpriteDialog";
+import { addSprite, deleteSprite, renameSprite } from "./sprites";
 import { blockDefinition, categoryColour, isNoop } from "./vocabulary";
 import { type ScratchJsonResult, type ScratchTarget, orderedTargets, readProject, scriptsOf } from "./project";
 
@@ -178,6 +181,7 @@ export function ScratchEditorView({
    */
   const [note, setNote] = useState("Edits stay in the app until you save");
   const [drag, setDrag] = useState<Drag | null>(null);
+  const [spriteDialog, setSpriteDialog] = useState<"rename" | "delete" | null>(null);
   const [preview, setPreview] = useState<DragPreview | null>(null);
   const paletteRef = useRef<HTMLElement | null>(null);
   const canvasWrapRef = useRef<HTMLElement | null>(null);
@@ -392,6 +396,7 @@ export function ScratchEditorView({
   };
 
   const stage = targets.find((target) => target.isStage);
+  const spriteActionsDisabled = dragging || saving === "saving";
   const targetButton = (target: ScratchTarget) => (
     <button
       key={target.name}
@@ -424,6 +429,18 @@ export function ScratchEditorView({
             ))}
           </select>
         ) : null}
+        <div className="sb-editor__sprite-actions" role="group" aria-label="Sprite actions" data-tauri-drag-region="false">
+          <button type="button" aria-label="Add blank sprite" title="Add blank sprite" disabled={spriteActionsDisabled} onClick={() => {
+            const name = edit(() => addSprite(manifest));
+            if (name) setSelectedName(name);
+          }}><Plus size={15} aria-hidden /></button>
+          {selected && !selected.isStage ? (
+            <>
+              <button type="button" aria-label="Rename sprite" title="Rename sprite" disabled={spriteActionsDisabled} onClick={() => setSpriteDialog("rename")}><Pencil size={14} aria-hidden /></button>
+              <button type="button" aria-label="Delete sprite" title="Delete sprite" disabled={spriteActionsDisabled} onClick={() => setSpriteDialog("delete")}><Trash2 size={14} aria-hidden /></button>
+            </>
+          ) : null}
+        </div>
         {saveMessage ? <span className="sb-editor__save-error">{saveMessage}</span> : null}
         {saveProject ? (
           <button
@@ -487,6 +504,23 @@ export function ScratchEditorView({
           </div>
         </section>,
         spriteHost,
+      ) : null}
+      {spriteDialog && selected && !selected.isStage ? (
+        <SpriteDialog
+          mode={spriteDialog}
+          sprite={selected.name}
+          onClose={() => setSpriteDialog(null)}
+          onApply={(name) => {
+            const changed = spriteDialog === "rename"
+              ? edit(() => renameSprite(manifest, selected.name, name))
+              : edit(() => deleteSprite(manifest, selected.name));
+            if (changed) {
+              setSpriteDialog(null);
+              setSelectedName(spriteDialog === "rename" ? name : targets.find((target) => !target.isStage && target !== selected)?.name ?? stage?.name ?? null);
+            }
+            return changed;
+          }}
+        />
       ) : null}
       {preview && drag ? (
         <div className="sb-ghost" style={{ left: preview.origin.x, top: preview.origin.y }} aria-hidden="true">

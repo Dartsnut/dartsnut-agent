@@ -100,6 +100,33 @@
   color: inherit;
   font: inherit;
 }
+.sb-editor__sprite-actions {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+.sb-editor__sprite-actions button {
+  display: grid;
+  width: 26px;
+  height: 26px;
+  place-items: center;
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  background: var(--color-surface-elevated);
+  color: inherit;
+  cursor: pointer;
+}
+.sb-editor__sprite-actions button:hover:not(:disabled) {
+  background: var(--color-surface-elevated-hover);
+}
+.sb-editor__sprite-actions button:focus-visible {
+  outline: 2px solid var(--color-focus-ring-border);
+  outline-offset: -2px;
+}
+.sb-editor__sprite-actions button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
 @media (min-width: 1100px) {
   .sb-editor__target--docked {
     display: none;
@@ -346,6 +373,23 @@
   background: var(--color-surface-elevated, #221c19);
   color: var(--color-text-primary, #f3e9e0);
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+}
+.sb-sprite-dialog {
+  --sb-dialog-accent: var(--color-neon-coral, #ff785b);
+  position: fixed;
+  inset: 0;
+  width: min(380px, calc(100% - 32px));
+  margin: auto;
+}
+.sb-sprite-dialog:not([open]) {
+  display: none;
+}
+.sb-sprite-dialog::backdrop {
+  background: rgba(12, 10, 9, 0.62);
+}
+.sb-sprite-dialog form {
+  display: grid;
+  gap: 16px;
 }
 .sb-dialog--variable {
   --sb-dialog-accent: #ff8c1a;
