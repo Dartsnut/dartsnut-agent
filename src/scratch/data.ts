@@ -66,6 +66,54 @@ export function createData(manifest: ScratchManifest, owner: string, kind: Scrat
   return id;
 }
 
+function someBlockDataReference(raw: unknown, kind: ScratchDataKind, matches: (tuple: unknown[], index: number) => boolean): boolean {
+  const { field, primitive } = DATA[kind];
+  const compact = (value: unknown): boolean => {
+    while (Array.isArray(value) && value[0] === 1) value = value[1];
+    return Array.isArray(value) && value.length >= 3 && value[0] === primitive && matches(value, 1);
+  };
+  const block = asObject(raw);
+  if (!block) return compact(raw);
+  const value = asObject(block.fields)?.[field];
+  if (Array.isArray(value) && matches(value, 0)) return true;
+  for (const input of Object.values(asObject(block.inputs) ?? {})) {
+    if (!Array.isArray(input)) continue;
+    if (compact(input[0] === primitive ? input : input[1]) || (input[0] === 3 && compact(input[2]))) return true;
+  }
+  return false;
+}
+
+/** Reject a move if the engine would resolve a reference to different data. */
+export function transferDataError(manifest: ScratchManifest, source: RecordValue, destination: RecordValue, blocks: readonly unknown[]): string | null {
+  const stage = targetsOf(manifest).find((target) => target.isStage === true);
+  for (const kind of kinds) {
+    const from = dataMap(source, kind);
+    const to = dataMap(destination, kind);
+    const shared = stage && dataMap(stage, kind);
+    const lookup = (map: RecordValue | null | undefined, name: string, id: string) => {
+      if (!map) return undefined;
+      const entry = Object.hasOwn(map, id) ? map[id] : undefined;
+      return isDefinition(entry) ? entry : Object.values(map).find((item) => isDefinition(item) && item[0] === name);
+    };
+    for (const block of blocks) {
+      let error: string | null = null;
+      someBlockDataReference(block, kind, (tuple, index) => {
+        const name = tuple[index];
+        if (typeof name !== "string") return false;
+        const fieldId = tuple[index + 1];
+        const id = typeof fieldId === "string" && fieldId ? fieldId : name;
+        const global = lookup(shared, name, id);
+        const original = lookup(from, name, id) ?? global;
+        if (original && original === (lookup(to, name, id) ?? global)) return false;
+        error = `The ${kind} “${name}” would not refer to the same data on ${destination.name}.`;
+        return true;
+      });
+      if (error) return error;
+    }
+  }
+  return null;
+}
+
 /** Visit the name and ID in each native field or compact reporter, counting each block once. */
 function visitReferences(
   targets: RecordValue[],
@@ -74,34 +122,23 @@ function visitReferences(
   name: string,
   visit?: (tuple: unknown[], nameIndex: number) => void,
 ): number {
-  const { field, primitive } = DATA[data.kind];
   let count = 0;
   for (const target of targets) {
     if (target !== owner && !data.isStage) continue;
     const localShadowsName = target !== owner && Object.values(dataMap(target, data.kind) ?? {}).some((entry) =>
       isDefinition(entry) && entry[0] === name,
     );
-    const reference = (tuple: unknown, nameIndex: number): boolean => {
-      if (!Array.isArray(tuple) || typeof tuple[nameIndex] !== "string") return false;
-      const id = tuple[nameIndex + 1];
-      const matches = typeof id === "string" && id ? id === data.id : !localShadowsName && tuple[nameIndex] === name;
-      if (!matches) return false;
-      visit?.(tuple, nameIndex);
-      return true;
-    };
-    const compact = (value: unknown): boolean => {
-      // Older editor saves used an extra shadow wrapper.
-      while (Array.isArray(value) && value[0] === 1) value = value[1];
-      return Array.isArray(value) && value.length >= 3 && value[0] === primitive && reference(value, 1);
-    };
     for (const raw of Object.values(asObject(target.blocks) ?? {})) {
-      const block = asObject(raw);
-      let found = block ? reference(asObject(block.fields)?.[field], 0) : compact(raw);
-      for (const input of Object.values(asObject(block?.inputs) ?? {})) {
-        if (!Array.isArray(input)) continue;
-        found = compact(input[0] === primitive ? input : input[1]) || found;
-        if (input[0] === 3) found = compact(input[2]) || found;
-      }
+      let found = false;
+      someBlockDataReference(raw, data.kind, (tuple, nameIndex) => {
+        if (typeof tuple[nameIndex] !== "string") return false;
+        const id = tuple[nameIndex + 1];
+        const matches = typeof id === "string" && id ? id === data.id : !localShadowsName && tuple[nameIndex] === name;
+        if (!matches) return false;
+        found = true;
+        visit?.(tuple, nameIndex);
+        return !visit;
+      });
       if (found) count += 1;
     }
   }

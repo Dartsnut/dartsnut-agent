@@ -223,6 +223,14 @@
   background: var(--color-surface-elevated-hover);
   font-weight: 700;
 }
+.sb-targets__tile[data-drop-active="true"] .sb-target {
+  border-color: var(--color-focus-ring-border, #60a5fa);
+  background: var(--color-surface-elevated-hover, #263145);
+  box-shadow: inset 0 0 0 1px var(--color-focus-ring-border, #60a5fa);
+}
+.sb-targets__tile[data-sprite-drop] .sb-target:disabled {
+  pointer-events: none;
+}
 .sb-target:disabled {
   cursor: default;
 }

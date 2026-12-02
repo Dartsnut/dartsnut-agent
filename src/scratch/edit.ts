@@ -14,6 +14,7 @@
  */
 
 import { blockDefinition } from "./vocabulary";
+import { transferDataError } from "./data";
 import { compactReporter, uncoveredShadow, type ScratchField, type ScratchInput, type ScratchMutation } from "./project";
 
 /** A parsed `project.json`. Values are checked where they are used, as in `project.ts`. */
@@ -76,6 +77,16 @@ function attachmentOf(blocks: Record<string, ScratchBlockRecord>, id: string): A
   // A parent that points at neither is a file the editor did not write; treating
   // the block as a head is the reading that loses the least.
   return { kind: "head" };
+}
+
+function detachBlock(blocks: Record<string, ScratchBlockRecord>, source: Attachment, sourceInput?: ScratchInput): void {
+  if (source.kind === "next") blocks[source.parentId].next = null;
+  if (source.kind === "input") {
+    const inputs = blocks[source.parentId].inputs;
+    const fallback = uncoveredShadow(sourceInput);
+    if (fallback) inputs[source.inputName] = fallback;
+    else delete inputs[source.inputName];
+  }
 }
 
 /** The id a statement input holds, when it holds a stack rather than a literal. */
@@ -322,13 +333,7 @@ export function moveBlockChain(manifest: ScratchManifest, target: string, id: st
     return false;
   }
 
-  if (source.kind === "next") blocks[source.parentId].next = null;
-  if (source.kind === "input") {
-    const inputs = blocks[source.parentId].inputs;
-    const fallback = uncoveredShadow(sourceInput);
-    if (fallback) inputs[source.inputName] = fallback;
-    else delete inputs[source.inputName];
-  }
+  detachBlock(blocks, source, sourceInput);
 
   if (destination.kind === "delete") {
     for (const member of carried) delete blocks[member];
@@ -350,6 +355,74 @@ export function moveBlockChain(manifest: ScratchManifest, target: string, id: st
     if (continuation) blocks[continuation].parent = tailId;
   }
   return true;
+}
+
+/** Move records intact. Return a reason without mutating either sprite if the drop is unsafe. */
+export function moveBlockChainToSprite(manifest: ScratchManifest, target: string, id: string, destination: string): string | null {
+  const targets = Array.isArray(manifest.targets) ? manifest.targets.map(asObject) : [];
+  const sourceTarget = targets.find((entry) => entry?.name === target);
+  const destinationTarget = targets.find((entry) => entry?.name === destination);
+  const blocks = blocksOf(manifest, target);
+  const to = blocksOf(manifest, destination);
+  const carried = carriedBlocks(manifest, target, id);
+  if (!sourceTarget || !destinationTarget || destinationTarget.isStage === true || target === destination || !blocks || !to || !carried) {
+    return "Choose another sprite to move these blocks.";
+  }
+  const head = blocks[id];
+  const compact = Array.isArray(head) && compactReporter(head) ? head : null;
+  const source = attachmentOf(blocks, id);
+  const sourceInput = source.kind === "input" ? blocks[source.parentId].inputs[source.inputName] : undefined;
+  if ((!compact && source.kind === "head" && (head.parent != null || !head.topLevel)) || sourceInput?.[0] === 1) {
+    return "This block cannot be detached from its script.";
+  }
+  const members: ScratchBlockRecord[] = [];
+  for (const member of carried) {
+    if (member in to) return "That sprite already contains a block with the same ID.";
+    members.push(blocks[member]);
+  }
+  // shortcut: custom blocks are sprite-local, support transfer once definitions and their callers can move together.
+  if (members.some(({ opcode }) => typeof opcode === "string" && (opcode.startsWith("procedures_") || opcode.startsWith("argument_reporter_")))) {
+    return "Custom blocks and their inputs belong to the sprite that defines them.";
+  }
+  const dataError = transferDataError(manifest, sourceTarget, destinationTarget, members);
+  if (dataError) return dataError;
+
+  const sourceComments = asObject(sourceTarget.comments);
+  const commentIds = new Set(members.map((block) => block.comment).filter((value): value is string => typeof value === "string"));
+  const comments = Object.entries(sourceComments ?? {}).filter(([commentId, comment]) => {
+    const blockId = asObject(comment)?.blockId;
+    return commentIds.has(commentId) || (typeof blockId === "string" && carried.has(blockId));
+  });
+  const destinationComments = asObject(destinationTarget.comments) ?? {};
+  if (comments.some(([commentId]) => commentId in destinationComments)) return "That sprite already contains a comment with the same ID.";
+
+  // Leave room to the right of existing script origins, using the canvas's horizontal allowance.
+  let x = 24;
+  for (const block of Object.values(to)) {
+    if (block.topLevel || (Array.isArray(block) && compactReporter(block))) {
+      const left = Array.isArray(block) ? block[3] : block.x;
+      x = Math.max(x, (typeof left === "number" && Number.isFinite(left) ? left : 24) + 460);
+    }
+  }
+  detachBlock(blocks, source, sourceInput);
+  if (compact) {
+    compact[3] = x;
+    compact[4] = 24;
+  } else {
+    Object.assign(head, { parent: null, topLevel: true, x, y: 24 });
+  }
+  for (const member of carried) {
+    to[member] = blocks[member];
+    delete blocks[member];
+  }
+  if (sourceComments && comments.length > 0) {
+    for (const [commentId, comment] of comments) {
+      destinationComments[commentId] = comment;
+      delete sourceComments[commentId];
+    }
+    destinationTarget.comments = destinationComments;
+  }
+  return null;
 }
 
 /**

@@ -7,6 +7,7 @@ import {
   insertReporterIntoInput,
   insertTopLevel,
   moveBlockChain,
+  moveBlockChainToSprite,
   renameParameter,
   serialize,
   setField,
@@ -173,6 +174,82 @@ describe("moving existing block chains", () => {
     const before = serialize(manifest);
     expect(moveBlockChain(manifest, "Cat", reporter, { kind: "input", blockId: "move", inputName: "STEPS" })).toBe(false);
     expect(serialize(manifest)).toBe(before);
+  });
+});
+
+describe("moving a block chain to another sprite", () => {
+  function project() {
+    const manifest = fixture();
+    const [stage, cat] = manifest.targets as (FixtureTarget & Record<string, unknown>)[];
+    const dog = { name: "Dog", blocks: { greet: { opcode: "looks_show", topLevel: true, parent: null, x: 24, y: 24 } }, comments: {} };
+    manifest.targets = [stage, cat, dog];
+    return { manifest, stage, cat, dog };
+  }
+
+  it("moves a C-block with both mouths, reporter, obscured shadow and comment, preserving other edits through reopen", () => {
+    const { manifest, cat, dog } = project();
+    cat.blocks.turn.inputs.DEGREES = [1, [4, "91"]];
+    cat.blocks.ifelse.inputs.CONDITION = [3, "lt", "fallback"];
+    cat.blocks.fallback = { opcode: "operator_equals", parent: "ifelse", next: null, shadow: true, fields: {}, inputs: {} };
+    cat.blocks.ifelse.comment = "linked";
+    cat.comments = { linked: { blockId: "ifelse", text: "Check both branches" }, free: { blockId: null, text: "Stay here" } };
+    expect(moveBlockChainToSprite(manifest, "Cat", "ifelse", "Dog")).toBeNull();
+    const reopened = JSON.parse(serialize(manifest));
+    expect(blocksOf(reopened)).toMatchObject({ turn: { inputs: { DEGREES: [1, [4, "91"]] } } });
+    for (const id of ["ifelse", "show", "hide", "lt", "fallback"]) expect(blocksOf(reopened)[id]).toBeUndefined();
+    const destination = blocksOf(reopened, "Dog");
+    expect(destination.greet).toEqual(dog.blocks.greet);
+    expect(destination.ifelse).toMatchObject({ parent: null, topLevel: true, inputs: { CONDITION: [3, "lt", "fallback"], SUBSTACK: [2, "show"], SUBSTACK2: [2, "hide"] }, comment: "linked" });
+    for (const id of ["show", "hide", "lt", "fallback"]) expect(destination[id].parent).toBe("ifelse");
+    expect(reopened.targets[1].comments).toEqual({ free: { blockId: null, text: "Stay here" } });
+    expect(reopened.targets[2].comments).toEqual({ linked: { blockId: "ifelse", text: "Check both branches" } });
+  });
+
+  it("detaches a suffix and restores a value shadow when its reporter is transferred separately", () => {
+    const { manifest, cat } = project();
+    const reporter = insertReporterIntoInput(manifest, "Cat", "turn", "DEGREES", { opcode: "operator_add" })!;
+    expect(moveBlockChainToSprite(manifest, "Cat", reporter, "Dog")).toBeNull();
+    expect(cat.blocks.turn.inputs.DEGREES).toEqual([1, [4, "15"]]);
+    expect(moveBlockChainToSprite(manifest, "Cat", "move", "Dog")).toBeNull();
+    expect(cat.blocks.hat.next).toBeNull();
+    expect(blocksOf(manifest, "Dog")).toMatchObject({
+      move: { parent: null, topLevel: true, next: "turn" },
+      turn: { parent: "move" },
+      [reporter]: { parent: null, topLevel: true },
+    });
+  });
+
+  it("preserves shared data references and refuses local or shadowed data without changing either sprite", () => {
+    const { manifest, stage, cat, dog } = project();
+    stage.variables = { score: ["Score", 1] };
+    cat.lists = { local: ["Items", []] };
+    cat.blocks.move.inputs.STEPS = [1, [12, "Score", "score"]];
+    cat.blocks.turn.inputs.DEGREES = [1, [13, "Items", "local"]];
+    const before = serialize(manifest);
+    expect(moveBlockChainToSprite(manifest, "Cat", "move", "Dog")).toContain("Items");
+    expect(serialize(manifest)).toBe(before);
+    cat.blocks.turn.inputs.DEGREES = [1, [4, "15"]];
+    Object.assign(dog, { variables: { other: ["Score", 2] } });
+    const shadowed = serialize(manifest);
+    expect(moveBlockChainToSprite(manifest, "Cat", "move", "Dog")).toContain("Score");
+    expect(serialize(manifest)).toBe(shadowed);
+    Object.assign(dog, { variables: {} });
+    expect(moveBlockChainToSprite(manifest, "Cat", "move", "Dog")).toBeNull();
+    expect(blocksOf(manifest, "Dog").move.inputs.STEPS).toEqual([1, [12, "Score", "score"]]);
+  });
+
+  it("preserves the project when the destination already owns an ID or the chain depends on a custom block", () => {
+    const { manifest, cat, dog } = project();
+    Object.assign(dog.blocks, { turn: dog.blocks.greet });
+    const collision = serialize(manifest);
+    expect(moveBlockChainToSprite(manifest, "Cat", "hat", "Dog")).toContain("same ID");
+    expect(serialize(manifest)).toBe(collision);
+    cat.blocks.show.opcode = "procedures_call";
+    const custom = serialize(manifest);
+    expect(moveBlockChainToSprite(manifest, "Cat", "ifelse", "Dog")).toContain("Custom blocks");
+    expect(moveBlockChainToSprite(manifest, "Cat", "hat", "Stage")).toContain("another sprite");
+    expect(moveBlockChainToSprite(manifest, "Cat", "hat", "Cat")).toContain("another sprite");
+    expect(serialize(manifest)).toBe(custom);
   });
 });
 

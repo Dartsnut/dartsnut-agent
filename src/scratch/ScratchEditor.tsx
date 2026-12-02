@@ -6,7 +6,7 @@ import { BlockStack, CATEGORY_ORDER, type BlockEditor, EditorContext, NOOP_REASO
 import { applyDrop } from "./drop";
 import { MOUTH_INDENT } from "./blockShape";
 import { canConnectValue, type Connection, nearestConnection, type Point } from "./snap";
-import { carriedBlocks, deleteBlock, moveBlockChain, renameParameter, serialize, setField, setInputValue, type NewBlock, type ScratchManifest } from "./edit";
+import { carriedBlocks, deleteBlock, moveBlockChain, moveBlockChainToSprite, renameParameter, serialize, setField, setInputValue, type NewBlock, type ScratchManifest } from "./edit";
 import { dataPaletteBlocks, flyoutOpcodes, paletteBlockSpec } from "./paletteDefaults";
 import { createData, dataReferences, deleteData, renameData } from "./data";
 import { DataControls } from "./DataControls";
@@ -148,7 +148,7 @@ type Drag = { opcode: string; pointerId: number; start: Point; grab: Point } & (
   | { kind: "canvas"; blockId: string; carried: ReadonlySet<string> }
 );
 
-type DragPreview = { origin: Point; drop: string | null };
+type DragPreview = { origin: Point; drop: string | null; sprite: string | null };
 
 /** One loaded document owns the palette, canvas, and sprite selection. */
 export function ScratchEditorView({
@@ -182,6 +182,7 @@ export function ScratchEditorView({
   const [note, setNote] = useState("Edits stay in the app until you save");
   const [drag, setDrag] = useState<Drag | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [transferError, setTransferError] = useState<string | null>(null);
   const [invalidSpriteName, setInvalidSpriteName] = useState<string | null>(null);
   const spriteNameErrorId = useId();
   const [narrow, setNarrow] = useState(false);
@@ -197,16 +198,26 @@ export function ScratchEditorView({
   const canvasWrapRef = useRef<HTMLElement | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const refreshDragConnections = useRef<(() => void) | null>(null);
+  const spritePanelRef = useRef<HTMLElement | null>(null);
+  const revealMovedBlock = useRef<string | null>(null);
 
   const targets = useMemo(() => orderedTargets(readProject(manifest)), [manifest, revision]);
   const [selectedName, setSelectedName] = useState<string | null>(
     targets.find((target) => !target.isStage)?.name ?? targets[0]?.name ?? null,
   );
   const selected = targets.find((target) => target.name === selectedName) ?? targets[0] ?? null;
+  useLayoutEffect(() => {
+    canvasWrapRef.current?.scrollTo(0, 0);
+    const id = revealMovedBlock.current;
+    if (id === null) return;
+    revealMovedBlock.current = null;
+    canvasRef.current?.querySelector(`[data-block-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [selected?.name]);
 
   const markEdited = useCallback(() => {
     setDirty(true);
     setSaving("idle");
+    setTransferError(null);
     setSaveMessage("");
     setRevision((value) => value + 1);
   }, []);
@@ -271,7 +282,12 @@ export function ScratchEditorView({
       ? nearestConnection(connections, drag.kind === "palette" ? { x: point.x + PROBE_OFFSET.x, y: point.y } : point)?.key ?? null
       : null;
     const originAt = ({ x, y }: Point) => ({ x: x - drag.grab.x, y: y - drag.grab.y });
-    const updatePreview = () => setPreview({ origin: originAt(pointer), drop: dropAt(pointer) });
+    const spriteAt = ({ x, y }: Point): string | null => {
+      if (drag.kind !== "canvas") return null;
+      const tile = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-sprite-drop]");
+      return tile && spritePanelRef.current?.contains(tile) ? tile.dataset.spriteDrop ?? null : null;
+    };
+    const updatePreview = () => setPreview({ origin: originAt(pointer), drop: dropAt(pointer), sprite: spriteAt(pointer) });
     const refresh = () => {
       measure();
       if (moved) updatePreview();
@@ -291,7 +307,16 @@ export function ScratchEditorView({
       if (event.pointerId !== drag.pointerId) return;
       const point = { x: event.clientX, y: event.clientY };
       if (!moved && Math.hypot(point.x - drag.start.x, point.y - drag.start.y) < 3) return cancel();
-      if (drag.kind === "canvas" && contains(paletteRef.current, point)) {
+      const sprite = spriteAt(point);
+      if (drag.kind === "canvas" && sprite !== null) {
+        const error = moveBlockChainToSprite(manifest, selected.name, drag.blockId, sprite);
+        if (error) setTransferError(error);
+        else {
+          revealMovedBlock.current = drag.blockId;
+          markEdited();
+          setSelectedName(sprite);
+        }
+      } else if (drag.kind === "canvas" && contains(paletteRef.current, point)) {
         if (moveBlockChain(manifest, selected.name, drag.blockId, { kind: "delete" })) markEdited();
       } else if (contains(wrap, point)) {
         measure();
@@ -314,6 +339,9 @@ export function ScratchEditorView({
     const onCancel = (event: PointerEvent) => {
       if (event.pointerId === drag.pointerId) cancel();
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") cancel();
+    };
     measure();
     refreshDragConnections.current = refresh;
     wrap.addEventListener("scroll", refresh, { passive: true });
@@ -321,6 +349,7 @@ export function ScratchEditorView({
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", finish);
     window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKeyDown);
     window.addEventListener("blur", cancel);
     return () => {
       refreshDragConnections.current = null;
@@ -329,6 +358,7 @@ export function ScratchEditorView({
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", finish);
       window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("blur", cancel);
     };
   }, [drag, selected, manifest, markEdited]);
@@ -345,7 +375,7 @@ export function ScratchEditorView({
   };
 
   const startCanvasDrag = (event: React.PointerEvent) => {
-    if (drag || !selected || event.button !== 0 || !(event.target instanceof Element)) return;
+    if (drag || saving === "saving" || !selected || event.button !== 0 || !(event.target instanceof Element)) return;
     const surface = event.target.closest<HTMLElement>(".sb-block");
     if (!surface || event.target.closest("button, input, select")) return;
     if (event.target.closest(".sb-mouth")?.closest(".sb-block") === surface) return;
@@ -357,6 +387,7 @@ export function ScratchEditorView({
     const rect = surface.getBoundingClientRect();
     const start = { x: event.clientX, y: event.clientY };
     event.preventDefault();
+    setTransferError(null);
     setDrag({ kind: "canvas", opcode: block.opcode, blockId, carried, pointerId: event.pointerId, start, grab: { x: start.x - rect.left, y: start.y - rect.top } });
   };
 
@@ -424,7 +455,7 @@ export function ScratchEditorView({
   const selectedSprite = selected && !selected.isStage ? selected : null;
   const nameInvalid = selectedSprite !== null && invalidSpriteName === selectedSprite.name;
   const spritePanel = (
-    <section className={`sb-targets${dock ? "" : " sb-targets--inline"}`} aria-label="Sprites and stage">
+    <section ref={spritePanelRef} className={`sb-targets${dock ? "" : " sb-targets--inline"}`} aria-label="Sprites and stage">
       <label className="sb-targets__info">
         Sprite
         <input
@@ -464,7 +495,7 @@ export function ScratchEditorView({
         <div className="sb-targets__list">
           <div className="sb-targets__sprites">
             {targets.filter((target) => !target.isStage).map((target) => (
-              <div className="sb-targets__tile" key={target.name}>
+              <div className="sb-targets__tile" key={target.name} data-sprite-drop={target === selected ? undefined : target.name} data-drop-active={preview?.sprite === target.name ? "true" : undefined}>
                 {targetButton(target)}
                 {target === selectedSprite ? (
                   <button type="button" className="sb-target-action sb-target-action--delete" aria-label={`Delete sprite ${target.name}`} title="Delete sprite" disabled={spriteActionsDisabled} onClick={() => setConfirmDelete(true)}>
@@ -498,12 +529,13 @@ export function ScratchEditorView({
             className="sb-editor__save"
             data-tauri-drag-region="false"
             onClick={save}
-            disabled={!dirty || saving === "saving"}
+            disabled={!dirty || dragging || saving === "saving"}
             title={dirty ? "Write the project to the .sb3 and restart the run" : "No unsaved edits"}
           >
             {saving === "saving" ? "Saving…" : dirty ? "Save" : "Saved"}
           </button>
         ) : null}
+        {transferError ? <span className="sb-editor__save-error" role="alert">{transferError}</span> : null}
         <span className="sb-editor__note" role="status" aria-live="polite">
           {dirty ? "Unsaved edits" : note}
         </span>
