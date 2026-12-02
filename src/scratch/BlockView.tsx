@@ -65,7 +65,7 @@ export interface BlockEditor {
 
 export const EditorContext = createContext<BlockEditor | null>(null);
 
-export const NOOP_REASON = "The device does not run this block. It stays in your project and does nothing when the project runs.";
+export const NOOP_REASON = "The device skips blocks marked noop. They stay in the project.";
 
 function colourStyle(colour: CategoryColour): React.CSSProperties {
   return {

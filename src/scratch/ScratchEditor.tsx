@@ -1,13 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { BlockStack, CATEGORY_ORDER, type BlockEditor, EditorContext, PaletteBlock, categoryName } from "./BlockView";
+import { BlockStack, CATEGORY_ORDER, type BlockEditor, EditorContext, NOOP_REASON, PaletteBlock, categoryName } from "./BlockView";
 import { applyDrop } from "./drop";
 import { MOUTH_INDENT } from "./blockShape";
 import { canConnectValue, type Connection, nearestConnection, type Point } from "./snap";
 import { carriedBlocks, deleteBlock, moveBlockChain, renameParameter, serialize, setField, setInputValue, type ScratchManifest } from "./edit";
 import { flyoutOpcodes, paletteBlockSpec } from "./paletteDefaults";
-import { blockDefinition, categoryColour } from "./vocabulary";
+import { blockDefinition, categoryColour, isNoop } from "./vocabulary";
 import { type ScratchJsonResult, type ScratchTarget, orderedTargets, readProject, scriptsOf } from "./project";
 
 type LoadState =
@@ -564,6 +564,9 @@ function ScriptCanvas({
   onPointerDown: React.PointerEventHandler<HTMLElement>;
 }) {
   const scripts = useMemo(() => (target ? scriptsOf(target) : []), [target]);
+  const showNoopLegend = useMemo(() => target && Object.values(target.blocks)
+    .some((block) => !block.shadow && isNoop(block.opcode)), [target]);
+  const legendId = useId();
   const bounds = useMemo(() => {
     const right = scripts.reduce((widest, script) => Math.max(widest, script.x + 460), 800);
     const bottom = scripts.reduce((deepest, script) => Math.max(deepest, script.y + 400), 600);
@@ -573,22 +576,31 @@ function ScriptCanvas({
   if (!target) return <main className="sb-canvas-wrap sb-editor--message">No sprites in this project.</main>;
 
   return (
-    <main ref={canvasWrapRef} className="sb-canvas-wrap" aria-label={`Scripts for ${target.name}`} onPointerDown={onPointerDown}>
-      <div className="sb-canvas" ref={canvasRef} style={{ width: bounds.width, height: bounds.height }}>
-        {scripts.map((script) => (
-          <div className="sb-script" key={script.id} style={{ left: script.x, top: script.y }}>
-            <BlockStack
-              target={target}
-              headId={script.id}
-              activeDrop={activeDrop}
-              markerOpcode={markerOpcode}
-            />
-          </div>
-        ))}
-        {scripts.length === 0 ? (
-          <p className="sb-canvas__empty">This {target.isStage ? "stage" : "sprite"} has no scripts.</p>
-        ) : null}
-      </div>
-    </main>
+    <div className="sb-script-pane">
+      {showNoopLegend ? <p id={legendId} className="sb-noop-legend">{NOOP_REASON}</p> : null}
+      <main
+        ref={canvasWrapRef}
+        className="sb-canvas-wrap"
+        aria-label={`Scripts for ${target.name}`}
+        aria-describedby={showNoopLegend ? legendId : undefined}
+        onPointerDown={onPointerDown}
+      >
+        <div className="sb-canvas" ref={canvasRef} style={{ width: bounds.width, height: bounds.height }}>
+          {scripts.map((script) => (
+            <div className="sb-script" key={script.id} style={{ left: script.x, top: script.y }}>
+              <BlockStack
+                target={target}
+                headId={script.id}
+                activeDrop={activeDrop}
+                markerOpcode={markerOpcode}
+              />
+            </div>
+          ))}
+          {scripts.length === 0 ? (
+            <p className="sb-canvas__empty">This {target.isStage ? "stage" : "sprite"} has no scripts.</p>
+          ) : null}
+        </div>
+      </main>
+    </div>
   );
 }

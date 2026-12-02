@@ -9,3 +9,5 @@ A third-party `.sb3` opened in the app is never rewritten to remove content the 
 *Consequences:* the vocabulary becomes a statement about what the engine runs, not a gate on what may be opened. Unsupported blocks stay byte-for-byte in the project on save, so a project opened here and reopened in Scratch loses nothing. The deploy archive ships the workspace as it is; there is no backup directory to exclude (#34). Marking needs the vocabulary inside the renderer, so the generated artifact reaches TypeScript as well as the engine's table (#33). Running a project with noop blocks is not silent: the emulator status names them once per run (#37).
 
 The manifest crosses into the editor as JSON text. Its `blocks` object order is significant because Scratch starts hats in that order. A read through a sorted JSON map can change the order of scripts on the next save, even when those scripts were untouched.
+
+The scripts pane shows the noop reason whenever the selected sprite or stage has unsupported authored blocks. The legend sits above the scrolling scripts, and each affected block retains its own mark.
