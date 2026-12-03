@@ -56,3 +56,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+strip = "symbols"

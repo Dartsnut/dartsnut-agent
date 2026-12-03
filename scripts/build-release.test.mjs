@@ -8,7 +8,7 @@ import { loadBuildEnv, parseArgs, parseEnvFile } from "./build-release.mjs";
 import { prepareScratchEngine, scratchWheelPlatform } from "./prepare-scratch-engine.mjs";
 import { loadLocalBuildEnvironment, resolveUpdaterEndpoint, updaterConfigOverride } from "./run-tauri-build.mjs";
 
-test("the desktop bundle includes Scratch 0.2.0 and an offline wheel lock for each supported target", () => {
+test("the desktop bundle includes Scratch 0.3.0 and an offline wheel lock for each supported target", () => {
   const tauri = new URL("../src-tauri/", import.meta.url);
   const config = JSON.parse(fs.readFileSync(new URL("tauri.conf.json", tauri), "utf8"));
   const resource = Object.keys(config.bundle.resources).find(
@@ -18,8 +18,8 @@ test("the desktop bundle includes Scratch 0.2.0 and an offline wheel lock for ea
   const root = new URL(`${resource}/`, tauri);
   const pin = fs.readFileSync(new URL("SHA256SUMS", root), "utf8").trim();
   const [expected, wheel] = pin.split(/\s+/);
-  assert.equal(wheel, "pydartsnut_scratch-0.2.0-py3-none-any.whl");
-  assert.equal(expected, "b75a3e5cd58ec6fcf6edf3d15990dd0db41b7e73dd9afca6c28bc06f80e065b4");
+  assert.equal(wheel, "pydartsnut_scratch-0.3.0-py3-none-any.whl");
+  assert.equal(expected, "f3749a58d97764fc4df742f569c7203342d59c405709228a27d7cd58fd469c38");
   assert.deepEqual(fs.readdirSync(root).filter((name) => name.endsWith(".whl")), [wheel]);
   const actual = createHash("sha256").update(fs.readFileSync(new URL(wheel, root))).digest("hex");
   assert.equal(actual, expected);
@@ -62,7 +62,7 @@ test("Scratch wheel preparation reuses valid wheels and rejects a corrupt replac
   const cached = path.join(wheelhouse, filename);
   const bytes = "pinned bytes";
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  const engine = "pydartsnut_scratch-0.2.0-py3-none-any.whl";
+  const engine = "pydartsnut_scratch-0.3.0-py3-none-any.whl";
   fs.mkdirSync(wheelhouse, { recursive: true });
   fs.writeFileSync(path.join(root, engine), bytes);
   fs.writeFileSync(path.join(root, "SHA256SUMS"), `${sha256}  ${engine}\n`);

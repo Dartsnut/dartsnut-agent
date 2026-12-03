@@ -13,6 +13,8 @@ const emulatorProtocolEntry = path.resolve(__dirname, "packages/emulator-protoco
 export default defineConfig({
   base: "./",
   envDir: __dirname,
+  // All renderer assets are imported; don't copy a retired Scratch GUI from an old checkout.
+  publicDir: false,
   server: {
     // Cargo rewrites and locks Windows DLLs while compiling. Vite does not need
     // to watch Rust build artifacts (Tauri watches the Rust sources itself).
