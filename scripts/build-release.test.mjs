@@ -32,7 +32,7 @@ test("the desktop bundle includes Scratch 0.4.0 and an offline wheel lock for ea
       `miniaudio-1.73-cp314-cp314-${tag}.whl`,
       `numpy-2.5.5-cp314-cp314-${tag}.whl`,
       "pybind11-3.1.0-py3-none-any.whl",
-      "pycparser-3.12-py3-none-any.whl",
+      "pycparser-3.11-py3-none-any.whl",
       "pydartsnut-1.4.0-py3-none-any.whl",
       `skia_python-144.1-cp314-cp314-${tag}.whl`,
     ]);
