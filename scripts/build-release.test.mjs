@@ -28,7 +28,7 @@ test("the desktop bundle includes Scratch 0.4.0 and an offline wheel lock for ea
   assert.deepEqual(Object.keys(lock).sort(), ["darwin-arm64", "win-x64"]);
   for (const [platform, tag] of [["darwin-arm64", "macosx_11_0_arm64"], ["win-x64", "win_amd64"]]) {
     assert.deepEqual(lock[platform].map(({ filename }) => filename).sort(), [
-      `cffi-2.1.1-cp314-cp314-${tag}.whl`,
+      `cffi-2.0.0-cp314-cp314-${tag}.whl`,
       `miniaudio-1.73-cp314-cp314-${tag}.whl`,
       `numpy-2.5.5-cp314-cp314-${tag}.whl`,
       "pybind11-3.1.0-py3-none-any.whl",
