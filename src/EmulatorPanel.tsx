@@ -248,6 +248,7 @@ export function EmulatorPanel({
   // a foreign one, so that control must not inherit the fault gate.
   const canReloadCurrentWorkspace = canStartOrReloadEmulator(workspacePath);
   const [retryingWorkspace, setRetryingWorkspace] = useState(false);
+  const [retryingScratchSetup, setRetryingScratchSetup] = useState(false);
   const [askingAgentToFix, setAskingAgentToFix] = useState(false);
 
   useEffect(() => {
@@ -841,6 +842,14 @@ export function EmulatorPanel({
       setRetryingWorkspace(false);
     }
   }
+  async function retryScratchSetup() {
+    setRetryingScratchSetup(true);
+    try {
+      await applyWidgetPathAndReload(workspacePath);
+    } finally {
+      setRetryingScratchSetup(false);
+    }
+  }
 
   /**
    * Hands the fault to the agent as a normal user message, so the run is visible
@@ -1061,6 +1070,23 @@ export function EmulatorPanel({
                 <span className="min-w-0 truncate">{venvPrepMessage}</span>
               </div>
             ) : null}
+            {state.widgetType === "scratch" && state.scratchSetupError ? (
+              <div
+                className="absolute inset-x-3 bottom-3 z-20 rounded-md border border-[var(--color-error-border)] bg-[var(--color-error-bg)] p-3 text-left text-xs text-[var(--color-error-text)] shadow-lg"
+                role="alert"
+              >
+                <div className="font-semibold">Scratch engine setup failed</div>
+                <div className="mt-1 break-words">{state.scratchSetupError}</div>
+                <button
+                  type="button"
+                  className={cn(emuToolbarBtn, "mt-2")}
+                  disabled={retryingScratchSetup}
+                  onClick={() => void retryScratchSetup()}
+                >
+                  {retryingScratchSetup ? "Retrying…" : "Retry setup"}
+                </button>
+              </div>
+            ) : null}
             {showStaleFrameMarker ? (
               <div
                 className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-2 border-b border-[var(--color-error-border)] bg-[var(--color-error-bg)] px-3 py-1 text-[10px] font-medium uppercase tracking-wide text-[var(--color-error-text)]"
@@ -1126,7 +1152,7 @@ export function EmulatorPanel({
             <button
               type="button"
               className={emuToolbarIconBtn}
-              disabled={!canStartEmulator || scratchDragging}
+              disabled={!canStartEmulator || scratchDragging || retryingScratchSetup}
               onClick={() => void applyWidgetPathAndReload(workspacePath)}
               aria-label="Start or reload"
               data-analytics-id="emulator_start_reload"

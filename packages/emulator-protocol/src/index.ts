@@ -77,6 +77,7 @@ export type EmulatorStateSnapshot = {
   status: string;
   audioMuted: boolean;
   lastError?: string;
+  scratchSetupError?: string;
   lastCapturePath?: string | null;
   gifRecording?: boolean;
   gifSaving?: boolean;

@@ -78,7 +78,7 @@ Before a Python game or widget launch, the emulator runs:
 
 Workspace launch performs `uv sync --directory <workspace>` on demand; this is where project dependencies such as `pygame-ce`, `numpy`, and `pydartsnut` are installed. Image preprocessing installs pinned `Pillow` (`12.1.1`) on first use if `import PIL` fails, then launches the preprocessor. Repeated launches skip already-importable Pillow. Package-index selection belongs to the workspace/tool workflow; startup does not probe PyPI or persist a package index.
 
-The desktop bundle includes the Scratch engine wheel and the pinned dependency wheels for its platform. After managed Python and uv are ready, the first Scratch launch installs a versioned engine environment from those files offline. Later launches reuse it. If setup fails, use Start / Reload to retry. Developers can set `DARTSNUT_SCRATCH_ENGINE_DEV` to the path of an existing engine environment.
+The desktop bundle includes the Scratch engine wheel and the pinned dependency wheels for its platform. After managed Python and uv are ready, the first Scratch launch installs a versioned engine environment from those files offline. Later launches reuse it. If setup fails, the emulator shows the error and a **Retry setup** button. Developers can set `DARTSNUT_SCRATCH_ENGINE_DEV` to the path of an existing engine environment.
 
 ## Version bump checklist
 

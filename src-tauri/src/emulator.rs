@@ -274,6 +274,8 @@ struct EmulatorState {
     #[serde(skip_serializing_if = "Option::is_none")]
     last_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    scratch_setup_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     last_capture_path: Option<String>,
     gif_recording: bool,
     gif_saving: bool,
@@ -291,6 +293,7 @@ impl Default for EmulatorState {
             status: "Idle".to_owned(),
             audio_muted: false,
             last_error: None,
+            scratch_setup_error: None,
             last_capture_path: None,
             gif_recording: false,
             gif_saving: false,
@@ -929,6 +932,7 @@ impl EmulatorCore {
         } else {
             None
         };
+        self.state.scratch_setup_error = None;
         self.config = Some(classification.config.clone());
         self.state.widget_path = Some(path.to_string_lossy().into_owned());
         self.state.widget_id = Some(classification.app_id);
@@ -1032,22 +1036,27 @@ impl EmulatorCore {
         let params = serde_json::to_string(&self.current_params).map_err(|e| e.to_string())?;
         let seed = std::env::var("DARTSNUT_SCRATCH_SEED").ok();
         let launch: Result<(PathBuf, Vec<String>), String> = if kind == "scratch" {
-            resolve_scratch_python(
+            let python = match resolve_scratch_python(
                 &self.runtime,
                 &self.scratch_resources,
                 &self.app_data,
                 engine_override().as_deref(),
             )
             .await
-            .and_then(|python| {
-                scratch_launch(
-                    self.payload_path.as_deref(),
-                    &self.pdi.name,
-                    self.data_store_path.as_deref(),
-                    python,
-                    seed.as_deref(),
-                )
-            })
+            {
+                Ok(python) => python,
+                Err(error) => {
+                    self.state.scratch_setup_error = Some(error.clone());
+                    return Err(error);
+                }
+            };
+            scratch_launch(
+                self.payload_path.as_deref(),
+                &self.pdi.name,
+                self.data_store_path.as_deref(),
+                python,
+                seed.as_deref(),
+            )
         } else {
             launch_args(
                 kind,
@@ -1369,7 +1378,12 @@ impl EmulatorCore {
     fn fail(&mut self, action: &str, error: &str) {
         self.queue_log(format!("{action} failed: {error}"), "stderr");
         self.state.last_error = Some(error.to_owned());
-        self.state.status = "Command failed".to_owned();
+        self.state.status = if self.state.scratch_setup_error.as_deref() == Some(error) {
+            "Scratch setup failed"
+        } else {
+            "Command failed"
+        }
+        .to_owned();
     }
 
     fn zoom(value: u32) -> Result<u32, String> {
