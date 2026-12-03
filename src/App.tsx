@@ -1283,6 +1283,8 @@ export function App() {
   const scratchProjectId = bootstrap?.activeProjectId ?? undefined;
   const saveScratchProject = useCallback((payload: { projectJson: string; fileName?: string }) =>
     api.saveScratchJson({ ...payload, projectId: scratchProjectId }), [api, scratchProjectId]);
+  const importScratchAsset = useCallback((payload: { fileName: string; kind: "costume" | "sound"; targetName: string; bytesBase64: string }) =>
+    api.importScratchAsset({ ...payload, projectId: scratchProjectId }), [api, scratchProjectId]);
 
   useEffect(() => api.onFlushBeforeQuit(() => {
     const reply = async () => {
@@ -3545,6 +3547,7 @@ export function App() {
             key={bootstrap?.activeProjectId ?? "no-workspace"}
             readProject={api.readScratchJson}
             saveProject={saveScratchProject}
+            importAsset={importScratchAsset}
             onDraggingChange={setScratchDragging}
             flushRef={scratchFlushRef}
             spriteHost={scratchSpriteHost}

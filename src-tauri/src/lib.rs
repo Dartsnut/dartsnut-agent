@@ -281,6 +281,7 @@ pub fn run() {
             commands::scratch_flush_ack,
             commands::read_scratch_json_for_editor,
             scratch_project::save_scratch_json,
+            scratch_project::import_scratch_asset,
             desktop_commands::copy_startup_diagnostics,
             desktop_commands::reset_renderer_state,
             desktop_commands::restart_app,

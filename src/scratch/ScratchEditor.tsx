@@ -14,6 +14,7 @@ import { DataControls } from "./DataControls";
 import { SpriteDialog } from "./SpriteDialog";
 import { addSprite, deleteSprite, renameSprite } from "./sprites";
 import { blockDefinition, categoryColour, isNoop } from "./vocabulary";
+import { bytesToBase64 } from "./assetImport";
 import { type ScratchJsonResult, type ScratchTarget, orderedTargets, readProject, scriptsOf } from "./project";
 
 type LoadState =
@@ -22,6 +23,9 @@ type LoadState =
   | { status: "ready"; fileName: string; manifest: ScratchManifest };
 
 type SaveResult = { ok: boolean; reason?: string; message?: string };
+type AssetKind = "costume" | "sound";
+type ImportAssetResult = { ok: true; projectJson: string } | { ok: false; reason: string; message: string };
+type ImportAsset = (payload: { fileName: string; kind: AssetKind; targetName: string; bytesBase64: string }) => Promise<ImportAssetResult>;
 
 export type ScratchEditorHandle = {
   flush: () => Promise<boolean>;
@@ -95,12 +99,14 @@ function contains(element: HTMLElement | null, { x, y }: Point): boolean {
 export function ScratchEditor({
   readProject: load,
   saveProject,
+  importAsset,
   onDraggingChange,
   flushRef,
   spriteHost,
 }: {
   readProject: () => Promise<ScratchJsonResult>;
   saveProject?: (payload: { projectJson: string; fileName?: string }) => Promise<SaveResult>;
+  importAsset?: ImportAsset;
   /** Told when a palette drag starts and settles, so the run controls can wait. */
   onDraggingChange?: (dragging: boolean) => void;
   flushRef?: React.MutableRefObject<ScratchEditorHandle | null>;
@@ -135,7 +141,7 @@ export function ScratchEditor({
       fileName={state.fileName}
       manifest={state.manifest}
       saveProject={saveProject}
-      onDraggingChange={onDraggingChange}
+      importAsset={importAsset}
       flushRef={flushRef}
       spriteHost={spriteHost}
     />
@@ -154,6 +160,7 @@ export function ScratchEditorView({
   fileName,
   manifest: initialManifest,
   saveProject,
+  importAsset,
   onDraggingChange,
   flushRef,
   spriteHost,
@@ -161,6 +168,7 @@ export function ScratchEditorView({
   fileName: string;
   manifest: ScratchManifest;
   saveProject?: (payload: { projectJson: string; fileName?: string }) => Promise<SaveResult>;
+  importAsset?: ImportAsset;
   onDraggingChange?: (dragging: boolean) => void;
   flushRef?: React.MutableRefObject<ScratchEditorHandle | null>;
   spriteHost?: HTMLElement | null;
@@ -177,6 +185,10 @@ export function ScratchEditorView({
   const [transferError, setTransferError] = useState<string | null>(null);
   const [invalidSpriteName, setInvalidSpriteName] = useState<string | null>(null);
   const spriteNameErrorId = useId();
+  const [importingAsset, setImportingAsset] = useState<AssetKind | null>(null);
+  const [assetError, setAssetError] = useState<string | null>(null);
+  const costumeInputRef = useRef<HTMLInputElement | null>(null);
+  const soundInputRef = useRef<HTMLInputElement | null>(null);
   const [narrow, setNarrow] = useState(false);
   useLayoutEffect(() => {
     const query = window.matchMedia("(max-width: 1100px)");
@@ -444,7 +456,7 @@ export function ScratchEditorView({
   }, [flush, flushRef]);
 
   const stage = targets.find((target) => target.isStage);
-  const spriteActionsDisabled = dragging || saving;
+  const spriteActionsDisabled = dragging || saving || importingAsset !== null;
   const targetButton = (target: ScratchTarget) => (
     <button
       key={target.name}
@@ -452,7 +464,7 @@ export function ScratchEditorView({
       className="sb-target"
       aria-pressed={target === selected}
       title={target.isStage ? "Stage" : target.name}
-      disabled={dragging}
+      disabled={spriteActionsDisabled}
       onClick={() => setSelectedName(target.name)}
     >
       {target.isStage ? "Stage" : target.name}
@@ -461,6 +473,28 @@ export function ScratchEditorView({
   const dock = narrow ? null : spriteHost;
   const selectedSprite = selected && !selected.isStage ? selected : null;
   const nameInvalid = selectedSprite !== null && invalidSpriteName === selectedSprite.name;
+  const importAssetFile = async (kind: AssetKind, file: File) => {
+    if (!importAsset || !selectedSprite) return;
+    setAssetError(null);
+    setImportingAsset(kind);
+    try {
+      const result = await importAsset({ fileName: file.name, kind, targetName: selectedSprite.name, bytesBase64: bytesToBase64(new Uint8Array(await file.arrayBuffer())) });
+      if (!result.ok) throw new Error(result.message || result.reason);
+      const nextManifest = JSON.parse(result.projectJson) as ScratchManifest;
+      if (!nextManifest || !Array.isArray(nextManifest.targets)) throw new Error("The imported project manifest is invalid.");
+      setManifest(nextManifest);
+      session.record(result.projectJson);
+    } catch (error: unknown) {
+      setAssetError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setImportingAsset(null);
+    }
+  };
+  const onAssetFile = (kind: AssetKind) => (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (file) void importAssetFile(kind, file);
+  };
   const spritePanel = (
     <section ref={attachSpritePanel} className={`sb-targets${dock ? "" : " sb-targets--inline"}`} aria-label="Sprites and stage">
       <label className="sb-targets__info">
@@ -498,6 +532,13 @@ export function ScratchEditorView({
         />
       </label>
       {nameInvalid ? <p id={spriteNameErrorId} className="sb-targets__error" role="alert">Choose a non-empty, available sprite name.</p> : null}
+      {assetError ? <p className="sb-targets__error" role="alert">Could not import asset. {assetError}</p> : null}
+      <div className="sb-targets__assets" aria-label="Import assets">
+        <button type="button" className="sb-targets__asset" disabled={!selectedSprite || spriteActionsDisabled || !importAsset} onClick={() => costumeInputRef.current?.click()}>{importingAsset === "costume" ? "Importing costume…" : "Import costume"}</button>
+        <input ref={costumeInputRef} className="sb-targets__file" type="file" accept=".png,.svg,.jpg,.jpeg,.gif,.bmp" aria-label="Choose costume file" disabled={!selectedSprite || spriteActionsDisabled || !importAsset} onChange={onAssetFile("costume")} />
+        <button type="button" className="sb-targets__asset" disabled={!selectedSprite || spriteActionsDisabled || !importAsset} onClick={() => soundInputRef.current?.click()}>{importingAsset === "sound" ? "Importing sound…" : "Import sound"}</button>
+        <input ref={soundInputRef} className="sb-targets__file" type="file" accept=".wav" aria-label="Choose sound file" disabled={!selectedSprite || spriteActionsDisabled || !importAsset} onChange={onAssetFile("sound")} />
+      </div>
       <div className="sb-targets__body">
         <div className="sb-targets__list">
           <div className="sb-targets__sprites">

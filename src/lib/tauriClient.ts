@@ -148,6 +148,7 @@ export function createTauriClient() {
     openWorkspaceFolder: (projectId: string) => invoke<void>("open_workspace_folder", projectId),
     readScratchJson: () => invoke<ScratchJsonResult>("read_scratch_json"),
     saveScratchJson: (payload: { projectJson: string; projectId?: string; fileName?: string }) => invoke<{ ok: boolean; fileName?: string; reason?: string; message?: string }>("save_scratch_json", payload),
+    importScratchAsset: (payload: { projectId?: string; fileName: string; kind: "costume" | "sound"; targetName: string; bytesBase64: string }) => invoke<{ ok: true; projectJson: string } | { ok: false; reason: string; message: string }>("import_scratch_asset", payload),
     copyStartupDiagnostics: () => invoke<void>("copy_startup_diagnostics"),
     resetRendererState: () => invoke<void>("reset_renderer_state"),
     restartApp: () => invoke<void>("restart_app"),
