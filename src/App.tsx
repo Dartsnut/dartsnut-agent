@@ -112,7 +112,7 @@ import {
 } from "./DeployAuthGate";
 import { DeployPanel } from "./DeployPanel";
 import { EmulatorPanel } from "./EmulatorPanel";
-import { ScratchEditor } from "./scratch/ScratchEditor";
+import { ScratchEditor, type ScratchEditorHandle } from "./scratch/ScratchEditor";
 import { resolveWorkspaceSurface, shouldShowEmulatorPane } from "./workspaceSurface";
 import { MyGamesPanel } from "./MyGamesPanel";
 import {
@@ -1019,6 +1019,9 @@ export function App() {
   // would execute, so the flag waits for the drag to settle (#38).
   const [scratchDragging, setScratchDragging] = useState(false);
   const [scratchSpriteHost, setScratchSpriteHost] = useState<HTMLDivElement | null>(null);
+  const scratchFlushRef = useRef<ScratchEditorHandle | null>(null);
+  const scratchTransition = useRef(false);
+  const releaseScratchQuitLock = useRef<(() => void) | null>(null);
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
   const [projectTree, setProjectTree] = useState<ProjectTree>({ projects: [], chats: [] });
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
@@ -1263,15 +1266,49 @@ export function App() {
 
   const api = tauriClient;
 
-  // The quit path asks the renderer to flush before the webview is destroyed.
-  // Nothing holds unsaved project bytes until the in-app editor lands (#38), but
-  // the ack must still arrive or a quit would hang.
-  useEffect(() => {
-    const stop = api.onFlushBeforeQuit(() => {
-      void api.ackQuitFlush();
-    });
-    return stop;
-  }, [api]);
+  const withScratchSave = useCallback(async <T,>(action: () => T | Promise<T>): Promise<T | null> => {
+    if (scratchTransition.current) return null;
+    const editor = scratchFlushRef.current;
+    if (!editor) return action();
+    scratchTransition.current = true;
+    try {
+      editor.lock(true);
+      if (!(await editor.flush())) return null;
+      return await action();
+    } finally {
+      editor.lock(false);
+      scratchTransition.current = false;
+    }
+  }, []);
+  const scratchProjectId = bootstrap?.activeProjectId ?? undefined;
+  const saveScratchProject = useCallback((payload: { projectJson: string; fileName?: string }) =>
+    api.saveScratchJson({ ...payload, projectId: scratchProjectId }), [api, scratchProjectId]);
+
+  useEffect(() => api.onFlushBeforeQuit(() => {
+    const reply = async () => {
+      if (scratchTransition.current) return api.ackQuitFlush(false);
+      const editor = scratchFlushRef.current;
+      if (!editor) return api.ackQuitFlush(true);
+      scratchTransition.current = true;
+      const unlock = () => {
+        editor.lock(false);
+        scratchTransition.current = false;
+        releaseScratchQuitLock.current = null;
+      };
+      try {
+        editor.lock(true);
+        const saved = await editor.flush();
+        if (saved) releaseScratchQuitLock.current = unlock;
+        else unlock();
+        await api.ackQuitFlush(saved);
+      } catch (error: unknown) {
+        unlock();
+        await api.ackQuitFlush(false);
+        throw error;
+      }
+    };
+    void reply().catch(console.error);
+  }), [api]);
 
   useEffect(() => {
     if (bootstrap) personaController.syncBootstrap(bootstrap);
@@ -1501,6 +1538,7 @@ export function App() {
         );
       }
     }).catch((error: unknown) => {
+      releaseScratchQuitLock.current?.();
       const message = error instanceof Error ? error.message : "Could not start the update.";
       setAppUpdate((current) => current ? { ...current, installing: false, error: message } : current);
     });
@@ -2820,16 +2858,21 @@ export function App() {
 
   async function handleSubmitCreateProject() {
     if (sending || !createProjectFolder) return;
+    const folderPath = createProjectFolder;
     setCreateProjectError(null);
     try {
       const carriedAgentProfileId = personaState.phase === "creating-project"
         ? personaState.profileId
         : null;
-      const result = await api.createProject({
-        folderPath: createProjectFolder,
+      const result = await withScratchSave(() => api.createProject({
+        folderPath,
         name: createProjectName,
         agentProfileId: carriedAgentProfileId ?? undefined
-      });
+      }));
+      if (!result) {
+        setCreateProjectError("Could not leave the Scratch project. Retry the save in the editor.");
+        return;
+      }
       closeCreateProjectDialog(true);
       setBootstrap(result.state);
       setProjectTree(result.tree);
@@ -2845,8 +2888,8 @@ export function App() {
 
   async function handleSelectProject(projectId: string) {
     if (sending || projectSwitchProgress.active) return;
-    const result = await api.selectProject({ projectId });
-    if (result.accepted) {
+    const result = await withScratchSave(() => api.selectProject({ projectId }));
+    if (result?.accepted) {
       setBootstrap(result.state);
       setProjectTree(result.tree);
       resetChatSessionUi();
@@ -2898,7 +2941,11 @@ export function App() {
     setRemovingProject(true);
     setRemoveProjectError(null);
     try {
-      const result = await api.removeProject(projectId);
+      const result = await withScratchSave(() => api.removeProject(projectId));
+      if (!result) {
+        setRemoveProjectError("Could not leave the Scratch project. Retry the save in the editor.");
+        return;
+      }
       setBootstrap(result.state);
       setProjectTree(result.tree);
       setRemoveProjectTarget(null);
@@ -2916,8 +2963,8 @@ export function App() {
 
   async function handleNoProject() {
     if (sending || projectSwitchProgress.active) return;
-    const result = await api.selectProject({ projectId: null });
-    if (result.accepted) {
+    const result = await withScratchSave(() => api.selectProject({ projectId: null }));
+    if (result?.accepted) {
       setBootstrap(result.state);
       setProjectTree(result.tree);
       resetChatSessionUi();
@@ -2932,8 +2979,8 @@ export function App() {
 
   async function handleSelectChat(chatId: string) {
     if (sending) return;
-    const result = await api.selectChat(chatId);
-    if (!result.accepted) return;
+    const result = await withScratchSave(() => api.selectChat(chatId));
+    if (!result?.accepted) return;
     setBootstrap(result.state);
     setProjectTree(result.tree);
     resetChatSessionUi();
@@ -2951,9 +2998,9 @@ export function App() {
     }
   }
 
-  function handleOpenSettings() {
-    setScreen((current) => current === "settings" ? "main" : "settings");
-  }
+  const handleOpenSettings = useCallback(() => {
+    void withScratchSave(() => setScreen((current) => current === "settings" ? "main" : "settings"));
+  }, [withScratchSave]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -2964,7 +3011,7 @@ export function App() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [handleOpenSettings]);
 
   async function handleSaveProviderSettings() {
     setProviderSettingsError(null);
@@ -3183,6 +3230,7 @@ export function App() {
       onWidgetValuesChange={updateWidgetValues}
       onEmulatorConfigChange={acceptWidgetConfig}
       scratchDragging={scratchDragging}
+      withScratchSave={withScratchSave}
       scratchSpriteHostRef={showScratchEditor ? setScratchSpriteHost : undefined}
     />
   );
@@ -3496,9 +3544,9 @@ export function App() {
           <ScratchEditor
             key={bootstrap?.activeProjectId ?? "no-workspace"}
             readProject={api.readScratchJson}
-            saveProject={api.saveScratchJson}
-            reloadProject={() => api.sendEmulatorCommand({ type: "reload_widget" })}
+            saveProject={saveScratchProject}
             onDraggingChange={setScratchDragging}
+            flushRef={scratchFlushRef}
             spriteHost={scratchSpriteHost}
           />
           {emulatorSplitter}

@@ -558,6 +558,32 @@ fn run_control(
     .map(|_| ())
 }
 
+#[derive(PartialEq, Eq)]
+struct ScratchArchiveStamp {
+    modified: SystemTime,
+    len: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl ScratchArchiveStamp {
+    fn read(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let metadata = fs::metadata(path).ok()?;
+        Some(Self {
+            modified: metadata.modified().ok()?,
+            len: metadata.len(),
+            #[cfg(unix)]
+            inode: metadata.ino(),
+        })
+    }
+
+    fn requires_reload(path: &Path, loaded: Option<&Self>) -> bool {
+        loaded.is_none() || Self::read(path).as_ref() != loaded
+    }
+}
+
 /// Every command the renderer may send. The protocol type in
 /// `packages/emulator-protocol` is the source of truth; this list exists because
 /// the payload arrives as arbitrary JSON, and a command missing here is refused
@@ -712,6 +738,7 @@ struct EmulatorCore {
     config: Option<Value>,
     /// The `.sb3` this workspace runs, when its kind runs one.
     payload_path: Option<PathBuf>,
+    loaded_scratch_archive: Option<ScratchArchiveStamp>,
     /// The control file the engine polls, for the kinds that run one.
     control: Option<crate::control_file::ControlFile>,
     data_store_path: Option<PathBuf>,
@@ -775,6 +802,7 @@ impl EmulatorCore {
             current_params: Value::Object(Default::default()),
             config: None,
             payload_path: None,
+            loaded_scratch_archive: None,
             control: None,
             data_store_path: None,
             transient_darts: Vec::new(),
@@ -881,6 +909,9 @@ impl EmulatorCore {
         let classification = classify_workspace(&path)?;
         self.current_path = Some(path.clone());
         self.current_params = params;
+        if self.payload_path != classification.payload {
+            self.loaded_scratch_archive = None;
+        }
         self.payload_path = classification.payload;
         self.data_store_path = Some(
             self.workspace_root
@@ -1085,6 +1116,7 @@ impl EmulatorCore {
             format!("launch command cwd={} argv={args:?}", path.display()),
             "stdout",
         );
+        let archive_stamp = self.payload_path.as_deref().and_then(ScratchArchiveStamp::read);
         let mut child = command.spawn().map_err(|e| e.to_string())?;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -1092,6 +1124,7 @@ impl EmulatorCore {
         self.spawn_reader(stderr, "stderr");
         let pid = child.id();
         self.child = Some(child);
+        self.loaded_scratch_archive = archive_stamp;
         // The engine boots with its project loaded and its hats silent; the flag
         // is what runs them, so a start raises it once the process exists.
         if drives_control_file(kind) {
@@ -1297,6 +1330,13 @@ impl EmulatorCore {
                 self.darts = [(-1, -1); 12];
                 self.write_darts()
                     .map(|_| self.state.status = "All darts cleared".to_owned())
+            }
+            "green_flag"
+                if self.payload_path.as_deref().is_some_and(|path| {
+                    ScratchArchiveStamp::requires_reload(path, self.loaded_scratch_archive.as_ref())
+                }) =>
+            {
+                self.start_widget().await
             }
             "green_flag" => run_control(
                 self.state.widget_type.as_deref().unwrap_or(""),
@@ -2285,6 +2325,24 @@ mod tests {
             "pyproject.toml was not found"
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn scratch_green_flag_reloads_after_archive_replacement() {
+        let root = std::env::temp_dir().join(format!("dartsnut-scratch-flag-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let archive = root.join("game.sb3");
+        fs::write(&archive, b"first archive").unwrap();
+        let loaded = ScratchArchiveStamp::read(&archive);
+        assert!(!ScratchArchiveStamp::requires_reload(&archive, loaded.as_ref()));
+
+        let edited = root.join("save.tmp");
+        fs::write(&edited, b"edited archive").unwrap();
+        fs::rename(&edited, &archive).unwrap();
+        assert!(ScratchArchiveStamp::requires_reload(&archive, loaded.as_ref()));
+        let reloaded = ScratchArchiveStamp::read(&archive);
+        assert!(!ScratchArchiveStamp::requires_reload(&archive, reloaded.as_ref()));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

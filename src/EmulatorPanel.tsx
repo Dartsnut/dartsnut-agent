@@ -126,6 +126,7 @@ export type EmulatorPanelProps = {
   onEmulatorConfigChange: (snapshot: WidgetConfigSnapshot) => void;
   /** The block editor is mid-drag: the flag would start a run of a script still being written. */
   scratchDragging?: boolean;
+  withScratchSave?: <T>(action: () => Promise<T>) => Promise<T | null>;
   scratchSpriteHostRef?: Ref<HTMLDivElement>;
 };
 
@@ -141,6 +142,7 @@ export function EmulatorPanel({
   onWidgetValuesChange,
   onEmulatorConfigChange,
   scratchDragging = false,
+  withScratchSave = (action) => action(),
   scratchSpriteHostRef,
 }: EmulatorPanelProps) {
   const CANVAS_BASE_WIDTH = 588;
@@ -795,9 +797,11 @@ export function EmulatorPanel({
    * panel's own log is the place that shows up.
    */
   function sendRunControl(type: "green_flag" | "stop") {
-    void tauriClient.sendEmulatorCommand({ type }).then(
+    const send = () => tauriClient.sendEmulatorCommand({ type });
+    const request = type === "green_flag" && !runningProcessWorkspaceMismatch ? withScratchSave(send) : send();
+    void request.then(
       (reply) => {
-        if ((reply as { ok?: boolean } | undefined)?.ok === false) {
+        if (reply?.ok === false) {
           console.error(`emulator refused ${type}`, reply);
         }
       },
@@ -806,16 +810,19 @@ export function EmulatorPanel({
   }
 
   async function applyWidgetPathAndReload(nextPath: string) {
-    setEmulatorLogs([]);
-    await tauriClient.sendEmulatorCommand({ type: "set_path", path: nextPath });
-    await tauriClient.sendEmulatorCommand({ type: "reload_widget" });
-    try {
-      const nextConfig = await tauriClient.getWidgetConfig("emulator");
-      onEmulatorConfigChange(nextConfig);
-    } catch {
-      // Emulator state still reports reload failures.
-    }
-    setDartCoords(Array.from({ length: 12 }, () => null));
+    if (scratchDragging) return;
+    await withScratchSave(async () => {
+      setEmulatorLogs([]);
+      await tauriClient.sendEmulatorCommand({ type: "set_path", path: nextPath });
+      await tauriClient.sendEmulatorCommand({ type: "reload_widget" });
+      try {
+        const nextConfig = await tauriClient.getWidgetConfig("emulator");
+        onEmulatorConfigChange(nextConfig);
+      } catch {
+        // Emulator state still reports reload failures.
+      }
+      setDartCoords(Array.from({ length: 12 }, () => null));
+    });
   }
 
   /**
@@ -917,7 +924,7 @@ export function EmulatorPanel({
             <button
               type="button"
               className="shrink-0 rounded-md border border-[rgba(245,158,11,0.5)] bg-[rgba(245,158,11,0.14)] px-2 py-1 text-[11px] font-medium text-[var(--color-warning-text)] transition-colors hover:bg-[rgba(245,158,11,0.24)] disabled:cursor-not-allowed disabled:opacity-50"
-              disabled={!canReloadCurrentWorkspace}
+              disabled={!canReloadCurrentWorkspace || scratchDragging}
               onClick={() => void applyWidgetPathAndReload(workspacePath)}
             >
               Reload current workspace
@@ -1119,7 +1126,7 @@ export function EmulatorPanel({
             <button
               type="button"
               className={emuToolbarIconBtn}
-              disabled={!canStartEmulator}
+              disabled={!canStartEmulator || scratchDragging}
               onClick={() => void applyWidgetPathAndReload(workspacePath)}
               aria-label="Start or reload"
               data-analytics-id="emulator_start_reload"

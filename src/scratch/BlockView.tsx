@@ -488,16 +488,16 @@ function InlineValue({ text, placeholder, square, onCommit }: { text: string; pl
       size={Math.max(2, Math.min(10, Math.max(draft.length, placeholder.length)))}
       onFocus={(event) => event.currentTarget.select()}
       onChange={(event) => setDraft(event.target.value)}
-      onBlur={() => onCommit(draft)}
+      onBlur={(event) => {
+        if (event.currentTarget.value !== text) onCommit(event.currentTarget.value);
+      }}
       onKeyDown={(event) => {
-        if (event.key === "Enter") {
-          onCommit(draft);
-          event.currentTarget.blur();
-        }
+        if (event.nativeEvent.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
         if (event.key === "Escape") {
+          event.currentTarget.value = text;
           setDraft(text);
-          event.currentTarget.blur();
         }
+        event.currentTarget.blur();
       }}
     />
   );

@@ -188,7 +188,7 @@ export function createTauriClient() {
     onBootstrapStateChanged: (listener: Listener<BootstrapState>) => subscribe("agent:bootstrap-state-changed", listener),
     /** The window is closing. Flush pending work, then call `ackQuitFlush`. */
     onFlushBeforeQuit: (listener: () => void) => subscribeNoPayload("app:flush-before-quit", listener),
-    ackQuitFlush: () => invoke<void>("scratch_flush_ack"),
+    ackQuitFlush: (saved: boolean) => invoke<void>("scratch_flush_ack", saved),
     onPythonRuntimeStatus: (listener: Listener<string | null>) => subscribe("agent:python-runtime-status", listener),
     onPythonRuntimeProgress: (listener: Listener<PythonRuntimeProgress>) => subscribe("agent:python-runtime-progress", listener),
     sendEmulatorCommand: (command: EmulatorCommand) => invoke<{ ok: boolean }>("emulator_command", command),

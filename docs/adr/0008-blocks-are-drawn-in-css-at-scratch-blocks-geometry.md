@@ -18,7 +18,7 @@ The editor groups its continuous palette behind a category rail. Sprite and Stag
 
 The sprite panel uses the remaining height after the emulator viewport and controls. The palette uses the classic core-block order, with the device's additional supported blocks following their category. Static menus are nested as SB3 shadows in both the preview and the saved block.
 
-The Scratch header is a Tauri drag region. Save and the toolbar sprite selector opt out so their clicks reach the controls.
+The Scratch header is a Tauri drag region. Undo, Redo, and Retry save opt out so their clicks reach the controls. Scratch saves edits to the archive after they settle. The green flag flushes pending edits and reloads the emulator when the archive has changed.
 
 The Variables palette exposes stage-wide and sprite-local variables and lists, including their saved initial values. Data fields keep native SB3 IDs. Renames update references while preserving their representation. Deletion keeps referenced blocks in the scripts and marks their missing data fields. The stage area draws no monitors.
 

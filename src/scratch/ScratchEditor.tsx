@@ -7,6 +7,7 @@ import { applyDrop } from "./drop";
 import { MOUTH_INDENT } from "./blockShape";
 import { canConnectValue, type Connection, nearestConnection, type Point } from "./snap";
 import { carriedBlocks, deleteBlock, moveBlockChain, moveBlockChainToSprite, renameParameter, serialize, setField, setInputValue, type NewBlock, type ScratchManifest } from "./edit";
+import { createEditorSession } from "./editorSession";
 import { dataPaletteBlocks, flyoutOpcodes, paletteBlockSpec } from "./paletteDefaults";
 import { createData, dataReferences, deleteData, renameData } from "./data";
 import { DataControls } from "./DataControls";
@@ -21,6 +22,11 @@ type LoadState =
   | { status: "ready"; fileName: string; manifest: ScratchManifest };
 
 type SaveResult = { ok: boolean; reason?: string; message?: string };
+
+export type ScratchEditorHandle = {
+  flush: () => Promise<boolean>;
+  lock: (locked: boolean) => void;
+};
 
 /**
  * Where the dragged block is drawn relative to the pointer.
@@ -89,22 +95,15 @@ function contains(element: HTMLElement | null, { x, y }: Point): boolean {
 export function ScratchEditor({
   readProject: load,
   saveProject,
-  reloadProject,
   onDraggingChange,
+  flushRef,
   spriteHost,
 }: {
   readProject: () => Promise<ScratchJsonResult>;
   saveProject?: (payload: { projectJson: string; fileName?: string }) => Promise<SaveResult>;
-  /**
-   * Restart the running project so the flag runs what was just saved.
-   *
-   * The engine read the archive at launch and never looks again, so without
-   * this a save changes the file and nothing the user can see: pressing the
-   * flag replays the script they just replaced.
-   */
-  reloadProject?: () => Promise<unknown>;
   /** Told when a palette drag starts and settles, so the run controls can wait. */
   onDraggingChange?: (dragging: boolean) => void;
+  flushRef?: React.MutableRefObject<ScratchEditorHandle | null>;
   spriteHost?: HTMLElement | null;
 }) {
   const [state, setState] = useState<LoadState>({ status: "loading" });
@@ -136,8 +135,8 @@ export function ScratchEditor({
       fileName={state.fileName}
       manifest={state.manifest}
       saveProject={saveProject}
-      reloadProject={reloadProject}
       onDraggingChange={onDraggingChange}
+      flushRef={flushRef}
       spriteHost={spriteHost}
     />
   );
@@ -153,33 +152,26 @@ type DragPreview = { origin: Point; drop: string | null; sprite: string | null }
 /** One loaded document owns the palette, canvas, and sprite selection. */
 export function ScratchEditorView({
   fileName,
-  manifest,
+  manifest: initialManifest,
   saveProject,
-  reloadProject,
   onDraggingChange,
+  flushRef,
   spriteHost,
 }: {
   fileName: string;
   manifest: ScratchManifest;
   saveProject?: (payload: { projectJson: string; fileName?: string }) => Promise<SaveResult>;
   onDraggingChange?: (dragging: boolean) => void;
-  reloadProject?: () => Promise<unknown>;
+  flushRef?: React.MutableRefObject<ScratchEditorHandle | null>;
   spriteHost?: HTMLElement | null;
 }) {
-  // Edits mutate the manifest in place, so a revision counter is what tells the
-  // view the project it draws has changed.
-  const [revision, setRevision] = useState(0);
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState<"idle" | "saving" | "failed">("idle");
-  const [saveMessage, setSaveMessage] = useState("");
-  /**
-   * What the bar says once a save is over.
-   *
-   * The button's own "Saving…" lasts about as long as the write, which on a
-   * small project is a frame: the outcome has to outlive the work, or a save
-   * that succeeded looks exactly like a click that did nothing.
-   */
-  const [note, setNote] = useState("Edits stay in the app until you save");
+  const [manifest, setManifest] = useState(initialManifest);
+  const [, refreshSession] = useState(0);
+  const [session] = useState(() => createEditorSession(serialize(initialManifest), () => refreshSession((value) => value + 1)));
+  const draft = session.current;
+  const { dirty, saving, error: saveMessage } = session;
+  const editorRootRef = useRef<HTMLDivElement | null>(null);
+  const leaving = useRef(false);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [transferError, setTransferError] = useState<string | null>(null);
@@ -199,9 +191,13 @@ export function ScratchEditorView({
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const refreshDragConnections = useRef<(() => void) | null>(null);
   const spritePanelRef = useRef<HTMLElement | null>(null);
+  const attachSpritePanel = useCallback((panel: HTMLElement | null) => {
+    spritePanelRef.current = panel;
+    if (panel) panel.inert = leaving.current;
+  }, []);
   const revealMovedBlock = useRef<string | null>(null);
 
-  const targets = useMemo(() => orderedTargets(readProject(manifest)), [manifest, revision]);
+  const targets = useMemo(() => orderedTargets(readProject(manifest)), [manifest, draft]);
   const [selectedName, setSelectedName] = useState<string | null>(
     targets.find((target) => !target.isStage)?.name ?? targets[0]?.name ?? null,
   );
@@ -214,18 +210,34 @@ export function ScratchEditorView({
     canvasRef.current?.querySelector(`[data-block-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [selected?.name]);
 
-  const markEdited = useCallback(() => {
-    setDirty(true);
-    setSaving("idle");
-    setTransferError(null);
-    setSaveMessage("");
-    setRevision((value) => value + 1);
-  }, []);
   const edit = useCallback(<T,>(change: () => T): T => {
     const result = change();
-    if (result !== false && result !== null) markEdited();
+    if (result !== false && result !== null && session.record(serialize(manifest))) {
+      setTransferError(null);
+    }
     return result;
-  }, [markEdited]);
+  }, [manifest, session]);
+
+  const stepHistory = useCallback((direction: "undo" | "redo") => {
+    if (drag || leaving.current) return;
+    const previous = session[direction]();
+    if (previous === null) return;
+    setManifest(JSON.parse(previous) as ScratchManifest);
+    setTransferError(null);
+  }, [drag, session]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return;
+      if (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable]")) return;
+      const key = event.key.toLowerCase();
+      if (key !== "z" && key !== "y") return;
+      event.preventDefault();
+      stepHistory(key === "y" || event.shiftKey ? "redo" : "undo");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [stepHistory]);
 
   const carriedDrag = preview && drag?.kind === "canvas" ? drag : null;
 
@@ -305,19 +317,22 @@ export function ScratchEditorView({
     };
     const finish = (event: PointerEvent) => {
       if (event.pointerId !== drag.pointerId) return;
+      if (leaving.current) return cancel();
       const point = { x: event.clientX, y: event.clientY };
       if (!moved && Math.hypot(point.x - drag.start.x, point.y - drag.start.y) < 3) return cancel();
       const sprite = spriteAt(point);
       if (drag.kind === "canvas" && sprite !== null) {
-        const error = moveBlockChainToSprite(manifest, selected.name, drag.blockId, sprite);
-        if (error) setTransferError(error);
-        else {
+        const moved = edit(() => {
+          const reason = moveBlockChainToSprite(manifest, selected.name, drag.blockId, sprite);
+          if (reason) setTransferError(reason);
+          return reason === null;
+        });
+        if (moved) {
           revealMovedBlock.current = drag.blockId;
-          markEdited();
           setSelectedName(sprite);
         }
       } else if (drag.kind === "canvas" && contains(paletteRef.current, point)) {
-        if (moveBlockChain(manifest, selected.name, drag.blockId, { kind: "delete" })) markEdited();
+        edit(() => moveBlockChain(manifest, selected.name, drag.blockId, { kind: "delete" }));
       } else if (contains(wrap, point)) {
         measure();
         const drop = dropAt(point);
@@ -325,13 +340,13 @@ export function ScratchEditorView({
         const origin = drag.kind === "canvas" ? originAt(point) : { x: point.x - GHOST_OFFSET.x, y: point.y - GHOST_OFFSET.y };
         const at = { x: Math.max(0, Math.round(origin.x - rect.left)), y: Math.max(0, Math.round(origin.y - rect.top)) };
         if (drag.kind === "palette") {
-          if (applyDrop(manifest, selected.name, drag.spec, drop, at)) markEdited();
+          edit(() => applyDrop(manifest, selected.name, drag.spec, drop, at));
         } else {
           const [kind, blockId, inputName] = drop?.split(":") ?? [];
           const destination = kind === "after" ? { kind, blockId: drop!.slice(6) } as const
             : kind === "mouth" || kind === "input" ? { kind, blockId, inputName } as const
             : { kind: "free", ...at } as const;
-          if (moveBlockChain(manifest, selected.name, drag.blockId, destination)) markEdited();
+          edit(() => moveBlockChain(manifest, selected.name, drag.blockId, destination));
         }
       }
       cancel();
@@ -361,7 +376,7 @@ export function ScratchEditorView({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("blur", cancel);
     };
-  }, [drag, selected, manifest, markEdited]);
+  }, [drag, selected, manifest, edit]);
 
   useLayoutEffect(() => {
     // Lifting a nested reporter changes the size of its parent and source socket.
@@ -369,13 +384,13 @@ export function ScratchEditorView({
   }, [carriedDrag]);
 
   const startDrag = (spec: NewBlock) => (event: React.PointerEvent) => {
-    if (drag || !selected || event.button !== 0) return;
+    if (drag || session.saving || !selected || event.button !== 0) return;
     event.preventDefault();
     setDrag({ kind: "palette", spec, opcode: spec.opcode, pointerId: event.pointerId, start: { x: event.clientX, y: event.clientY }, grab: { x: -GHOST_OFFSET.x, y: -GHOST_OFFSET.y } });
   };
 
   const startCanvasDrag = (event: React.PointerEvent) => {
-    if (drag || saving === "saving" || !selected || event.button !== 0 || !(event.target instanceof Element)) return;
+    if (drag || session.saving || !selected || event.button !== 0 || !(event.target instanceof Element)) return;
     const surface = event.target.closest<HTMLElement>(".sb-block");
     if (!surface || event.target.closest("button, input, select")) return;
     if (event.target.closest(".sb-mouth")?.closest(".sb-block") === surface) return;
@@ -391,53 +406,45 @@ export function ScratchEditorView({
     setDrag({ kind: "canvas", opcode: block.opcode, blockId, carried, pointerId: event.pointerId, start, grab: { x: start.x - rect.left, y: start.y - rect.top } });
   };
 
-  const save = async () => {
+  const write = useCallback(async (projectJson: string) => {
     if (!saveProject) return;
-    setSaving("saving");
-    setNote("Saving…");
-    let result: SaveResult;
-    try {
-      result = await saveProject({ projectJson: serialize(manifest), fileName });
-    } catch (error: unknown) {
-      setSaving("failed");
-      setNote("");
-      setSaveMessage(error instanceof Error ? error.message : String(error));
-      return;
-    }
-    if (!result.ok) {
-      setSaving("failed");
-      setNote("");
-      setSaveMessage(result.message ?? result.reason ?? "the save was refused");
-      return;
-    }
-    setDirty(false);
-    setSaving("idle");
-    setSaveMessage("");
-    // The engine read the archive at launch and never looks again, so the run
-    // has to be restarted or the flag replays the script that was just
-    // replaced. The save is finished once the file is written, so the restart
-    // reports its own outcome rather than holding the button.
-    if (!reloadProject) {
-      setNote("Saved");
-      return;
-    }
-    setNote("Saved · restarting the project…");
-    try {
-      const reply = await reloadProject();
-      const refused = typeof reply === "object" && reply !== null && (reply as { ok?: unknown }).ok === false;
-      setNote(
-        refused
-          ? "Saved · no emulator is running, so there is nothing to restart"
-          : "Saved · the project restarted from the file",
-      );
-    } catch (error: unknown) {
-      const why = error instanceof Error ? error.message : String(error);
-      setNote(`Saved, but the project did not restart: ${why}`);
-    }
-  };
+    const result = await saveProject({ projectJson, fileName });
+    if (!result.ok) throw new Error(result.message ?? result.reason ?? "The project file could not be saved.");
+  }, [fileName, saveProject]);
+  const flush = useCallback(() => session.flush(write), [session, write]);
+
+  useEffect(() => {
+    if (!saveProject || !dirty || dragging || saving || saveMessage) return;
+    const timer = window.setTimeout(() => {
+      if (session.current === draft && !leaving.current) void session.save(write);
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [dirty, draft, dragging, saveMessage, saveProject, saving, session, write]);
+
+  useLayoutEffect(() => {
+    if (!flushRef) return;
+    flushRef.current = {
+      flush,
+      lock: (locked) => {
+        const root = editorRootRef.current;
+        const panel = spritePanelRef.current;
+        if (locked) {
+          const active = document.activeElement;
+          if (active instanceof HTMLElement && (root?.contains(active) || panel?.contains(active))) active.blur();
+          setDrag(null);
+          setPreview(null);
+          setConfirmDelete(false);
+        }
+        leaving.current = locked;
+        if (root) root.inert = locked;
+        if (panel) panel.inert = locked;
+      },
+    };
+    return () => { flushRef.current = null; };
+  }, [flush, flushRef]);
 
   const stage = targets.find((target) => target.isStage);
-  const spriteActionsDisabled = dragging || saving === "saving";
+  const spriteActionsDisabled = dragging || saving;
   const targetButton = (target: ScratchTarget) => (
     <button
       key={target.name}
@@ -455,7 +462,7 @@ export function ScratchEditorView({
   const selectedSprite = selected && !selected.isStage ? selected : null;
   const nameInvalid = selectedSprite !== null && invalidSpriteName === selectedSprite.name;
   const spritePanel = (
-    <section ref={spritePanelRef} className={`sb-targets${dock ? "" : " sb-targets--inline"}`} aria-label="Sprites and stage">
+    <section ref={attachSpritePanel} className={`sb-targets${dock ? "" : " sb-targets--inline"}`} aria-label="Sprites and stage">
       <label className="sb-targets__info">
         Sprite
         <input
@@ -519,25 +526,26 @@ export function ScratchEditorView({
   );
 
   return (
-    <div className={`sb-editor${dragging ? " sb-editor--dragging" : ""}`}>
+    <div ref={editorRootRef} className={`sb-editor${dragging ? " sb-editor--dragging" : ""}`}>
       <header className="sb-editor__bar" data-tauri-drag-region="deep">
         <span className="sb-editor__file">{fileName}</span>
-        {saveMessage ? <span className="sb-editor__save-error">{saveMessage}</span> : null}
-        {saveProject ? (
+        <button type="button" className="sb-editor__save" data-tauri-drag-region="false" onClick={() => stepHistory("undo")} disabled={dragging || !session.canUndo}>Undo</button>
+        <button type="button" className="sb-editor__save" data-tauri-drag-region="false" onClick={() => stepHistory("redo")} disabled={dragging || !session.canRedo}>Redo</button>
+        {saveMessage ? <span className="sb-editor__save-error" role="alert">Could not save. {saveMessage}</span> : null}
+        {saveProject && saveMessage ? (
           <button
             type="button"
             className="sb-editor__save"
             data-tauri-drag-region="false"
-            onClick={save}
-            disabled={!dirty || dragging || saving === "saving"}
-            title={dirty ? "Write the project to the .sb3 and restart the run" : "No unsaved edits"}
+            onClick={() => void flush()}
+            disabled={dragging || saving}
           >
-            {saving === "saving" ? "Saving…" : dirty ? "Save" : "Saved"}
+            Retry save
           </button>
         ) : null}
         {transferError ? <span className="sb-editor__save-error" role="alert">{transferError}</span> : null}
         <span className="sb-editor__note" role="status" aria-live="polite">
-          {dirty ? "Unsaved edits" : note}
+          {saving ? "Saving…" : dirty ? "Unsaved edits" : "Saved"}
         </span>
       </header>
       <div className="sb-editor__body">
@@ -554,7 +562,7 @@ export function ScratchEditorView({
                 listBlocks={blocks.filter((spec) => typeof spec.fields?.LIST?.[1] === "string")}
                 targetName={selected.name}
                 stageName={stage?.name}
-                disabled={dragging || saving === "saving"}
+                disabled={spriteActionsDisabled}
                 onCreate={(owner, kind, name) => edit(() => createData(manifest, owner, kind, name))}
                 onRename={(entry, name) => edit(() => renameData(manifest, entry, name))}
                 onDelete={(entry) => edit(() => deleteData(manifest, entry))}
