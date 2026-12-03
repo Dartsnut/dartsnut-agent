@@ -8,7 +8,7 @@ import { loadBuildEnv, parseArgs, parseEnvFile } from "./build-release.mjs";
 import { prepareScratchEngine, scratchWheelPlatform } from "./prepare-scratch-engine.mjs";
 import { loadLocalBuildEnvironment, resolveUpdaterEndpoint, updaterConfigOverride } from "./run-tauri-build.mjs";
 
-test("the desktop bundle includes Scratch 0.3.0 and an offline wheel lock for each supported target", () => {
+test("the desktop bundle includes Scratch 0.4.0 and an offline wheel lock for each supported target", () => {
   const tauri = new URL("../src-tauri/", import.meta.url);
   const config = JSON.parse(fs.readFileSync(new URL("tauri.conf.json", tauri), "utf8"));
   const resource = Object.keys(config.bundle.resources).find(
@@ -18,8 +18,8 @@ test("the desktop bundle includes Scratch 0.3.0 and an offline wheel lock for ea
   const root = new URL(`${resource}/`, tauri);
   const pin = fs.readFileSync(new URL("SHA256SUMS", root), "utf8").trim();
   const [expected, wheel] = pin.split(/\s+/);
-  assert.equal(wheel, "pydartsnut_scratch-0.3.0-py3-none-any.whl");
-  assert.equal(expected, "f3749a58d97764fc4df742f569c7203342d59c405709228a27d7cd58fd469c38");
+  assert.equal(wheel, "pydartsnut_scratch-0.4.0-py3-none-any.whl");
+  assert.equal(expected, "3f924fca5c859faf9798713499889c4ccff9c50f0270e4d2e30db684e49a882e");
   assert.deepEqual(fs.readdirSync(root).filter((name) => name.endsWith(".whl")), [wheel]);
   const actual = createHash("sha256").update(fs.readFileSync(new URL(wheel, root))).digest("hex");
   assert.equal(actual, expected);
@@ -28,8 +28,11 @@ test("the desktop bundle includes Scratch 0.3.0 and an offline wheel lock for ea
   assert.deepEqual(Object.keys(lock).sort(), ["darwin-arm64", "win-x64"]);
   for (const [platform, tag] of [["darwin-arm64", "macosx_11_0_arm64"], ["win-x64", "win_amd64"]]) {
     assert.deepEqual(lock[platform].map(({ filename }) => filename).sort(), [
+      `cffi-2.1.1-cp314-cp314-${tag}.whl`,
+      `miniaudio-1.73-cp314-cp314-${tag}.whl`,
       `numpy-2.5.5-cp314-cp314-${tag}.whl`,
       "pybind11-3.1.0-py3-none-any.whl",
+      "pycparser-3.12-py3-none-any.whl",
       "pydartsnut-1.4.0-py3-none-any.whl",
       `skia_python-144.1-cp314-cp314-${tag}.whl`,
     ]);
@@ -62,7 +65,7 @@ test("Scratch wheel preparation reuses valid wheels and rejects a corrupt replac
   const cached = path.join(wheelhouse, filename);
   const bytes = "pinned bytes";
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  const engine = "pydartsnut_scratch-0.3.0-py3-none-any.whl";
+  const engine = "pydartsnut_scratch-0.4.0-py3-none-any.whl";
   fs.mkdirSync(wheelhouse, { recursive: true });
   fs.writeFileSync(path.join(root, engine), bytes);
   fs.writeFileSync(path.join(root, "SHA256SUMS"), `${sha256}  ${engine}\n`);
