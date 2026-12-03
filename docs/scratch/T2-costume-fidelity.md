@@ -162,3 +162,45 @@ amplified diff, one sheet per costume in `out/`). Runs in about 40 seconds once 
 checked by re-running and reading the `attribute.py` table: the numbers that must not move are
 `img=…` costumes going to `noimg=0.0`, text costumes going to `notext≈0`, and the four `s0=1`
 gradient costumes staying under 3% with `nostroke`/`chromeΔ=0.0`.
+
+## Engine pre-pass rerun (#43)
+
+`costume_fidelity.py` pins the 20 original asset IDs and checks the downloaded
+bytes against those IDs. It renders each costume with the engine pre-pass and
+Chrome at the engine's natural raster dimensions. It then centers the costume
+on the engine's 128×96 stage at 100% size, reducing only costumes that would
+clip. Black and white test backgrounds expose both light and dark art.
+
+Run from the repo root with the engine and its dependencies installed in the
+chosen Python environment. Pass `--costumes DIR` to use an offline copy of the
+same SVGs.
+
+```sh
+python docs/scratch/costume_fidelity.py --chrome /path/to/chrome
+```
+
+Run on macOS with the packaged `pydartsnut-scratch` 0.4.0 wheel, Skia 144.1,
+and Chrome 158.0.8127.91. At natural size, the differing-pixel share was
+0.00–14.99% (maximum RGB channel delta >8/255 after compositing over white).
+The largest difference was `Spl1b-Example Worlds` (`f17a160d`, 174×35),
+whose image contributed 5,722 pixels in Chrome and 5,759 in the engine.
+The threshold measures differences without treating pixel identity as a gate.
+
+| Feature | Costumes | Chrome pixels | Engine pixels | 128×96 pixels |
+|---|---:|---:|---:|---:|
+| Embedded image | 7 | 5,722–192,973 | 5,759–193,592 | 440–11,577 |
+| Text | 3 | 1,759–3,237 | 2,170–4,101 | 151–162 |
+
+Feature counts measure pixels changed by removing the feature, using the same
+8/255 threshold. All 20 costumes and all measured features remained visible
+on stage. A transformed zero-width stroke produced the same engine pixels as
+`stroke="none"`. No costume warnings were emitted for this sample.
+
+The engine accepts embedded image data and exact archive member references.
+Its costume tests cover missing and external references, including local paths.
+Remaining renderer limits include system-font substitution, group opacity
+applied per element rather than as an isolated composite, clipping and filters
+on pre-pass elements, incomplete blend modes and nested `tspan` layout, and
+ignored `<style>` rules with a warning. The sample establishes feature visibility
+on this host. Font metrics and small-stage readability still depend on the art,
+scale, and fonts available on the target system.
