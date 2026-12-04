@@ -22,7 +22,7 @@ pub const TARGET_PYTHON_RELEASE: &str = "20260901";
 pub const TARGET_UV_VERSION: &str = "0.12.8";
 pub const PILLOW_VERSION: &str = "12.1.1";
 
-const SCRATCH_ENGINE_VERSION: &str = "0.4.0";
+const SCRATCH_ENGINE_VERSION: &str = "0.4.1";
 static SCRATCH_ENGINE_INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const RUNTIME_SCHEMA_VERSION: u32 = 1;
@@ -1613,7 +1613,7 @@ mod tests {
         let incomplete = root.join("incomplete-resources");
         fs::create_dir_all(&incomplete).unwrap();
         for filename in [
-            "pydartsnut_scratch-0.4.0-py3-none-any.whl",
+            "pydartsnut_scratch-0.4.1-py3-none-any.whl",
             "dependency-wheels.json",
             "SHA256SUMS",
         ] {
