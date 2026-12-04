@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 #[cfg(unix)]
 use std::ffi::CString;
 use std::fs;
+use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -273,6 +274,8 @@ struct EmulatorState {
     #[serde(skip_serializing_if = "Option::is_none")]
     last_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    scratch_setup_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     last_capture_path: Option<String>,
     gif_recording: bool,
     gif_saving: bool,
@@ -290,6 +293,7 @@ impl Default for EmulatorState {
             status: "Idle".to_owned(),
             audio_muted: false,
             last_error: None,
+            scratch_setup_error: None,
             last_capture_path: None,
             gif_recording: false,
             gif_saving: false,
@@ -335,19 +339,33 @@ fn normalize_distribution(value: &str) -> String {
         .collect()
 }
 
-fn classify_workspace(path: &Path) -> Result<(String, Value, String), String> {
+/// What a workspace folder turns out to be, and which file it runs.
+#[derive(Debug)]
+struct Classification {
+    kind: String,
+    config: Value,
+    app_id: String,
+    /// The `.sb3` a Scratch workspace runs, kept from the scan that decided the
+    /// kind so a launch never reads the archive a second time.
+    payload: Option<PathBuf>,
+}
+
+fn classify_workspace(path: &Path) -> Result<Classification, String> {
     // Scratch runs first, for the same reason it does in the eligibility
     // classifier: a folder holding an `.sb3` is answering a different question
     // than "where is pyproject.toml", and failing hard here is the message this
     // project kind exists to stop.
-    if let crate::scratch::ScratchWorkspace::Project { app_id, .. } =
-        crate::scratch::scan_workspace(path)
+    if let crate::scratch::ScratchWorkspace::Project {
+        path: payload,
+        app_id,
+    } = crate::scratch::scan_workspace(path)
     {
-        return Ok((
-            "scratch".to_owned(),
-            Value::Object(Default::default()),
+        return Ok(Classification {
+            kind: "scratch".to_owned(),
+            config: Value::Object(Default::default()),
             app_id,
-        ));
+            payload: Some(payload),
+        });
     }
     let body = fs::read_to_string(path.join("pyproject.toml"))
         .map_err(|_| "pyproject.toml was not found".to_owned())?;
@@ -387,11 +405,12 @@ fn classify_workspace(path: &Path) -> Result<(String, Value, String), String> {
     }
     let conf_path = path.join("conf.json");
     if !conf_path.exists() {
-        return Ok((
-            "game".to_owned(),
-            Value::Object(Default::default()),
-            app_id.to_owned(),
-        ));
+        return Ok(Classification {
+            kind: "game".to_owned(),
+            config: Value::Object(Default::default()),
+            app_id: app_id.to_owned(),
+            payload: None,
+        });
     }
     let conf: Value = serde_json::from_str(
         &fs::read_to_string(conf_path)
@@ -399,16 +418,215 @@ fn classify_workspace(path: &Path) -> Result<(String, Value, String), String> {
     )
     .map_err(|error| format!("Broken widget conf.json: {error}"))?;
     if conf.get("type").and_then(Value::as_str) == Some("game") {
-        return Ok((
-            "game".to_owned(),
-            Value::Object(Default::default()),
-            app_id.to_owned(),
-        ));
+        return Ok(Classification {
+            kind: "game".to_owned(),
+            config: Value::Object(Default::default()),
+            app_id: app_id.to_owned(),
+            payload: None,
+        });
     }
     if !conf.is_object() || conf.get("size").is_none() || conf.get("fields").is_none() {
         return Err("Broken widget conf.json: size and fields are required".to_owned());
     }
-    Ok(("widget".to_owned(), conf, app_id.to_owned()))
+    Ok(Classification {
+        kind: "widget".to_owned(),
+        config: conf,
+        app_id: app_id.to_owned(),
+        payload: None,
+    })
+}
+
+/// The argv `uv` starts a workspace of `kind` with. Which file runs is a
+/// decision, so a kind this launcher has no entry point for fails by name
+/// instead of quietly running `main.py`.
+fn launch_args(
+    kind: &str,
+    workspace: &Path,
+    params: &str,
+    shm: &str,
+    data_store: Option<&Path>,
+) -> Result<Vec<String>, String> {
+    match kind {
+        "python" => {
+            let mut args = vec![
+                "run".to_owned(),
+                "--no-sync".to_owned(),
+                "--directory".to_owned(),
+                workspace.to_string_lossy().into_owned(),
+                "main.py".to_owned(),
+                "--params".to_owned(),
+                params.to_owned(),
+                "--shm".to_owned(),
+                shm.to_owned(),
+            ];
+            if let Some(path) = data_store {
+                args.extend([
+                    "--data-store".to_owned(),
+                    path.to_string_lossy().into_owned(),
+                ]);
+            }
+            Ok(args)
+        }
+        other => Err(format!("no launch entry point for project kind {other}")),
+    }
+}
+
+/// The environment variable a developer points at a local engine checkout's
+/// virtualenv. Unset means the packaged resolution, which #29 owns.
+pub const SCRATCH_ENGINE_DEV: &str = "DARTSNUT_SCRATCH_ENGINE_DEV";
+
+async fn resolve_scratch_python(
+    runtime: &crate::runtime::ManagedRuntimePaths,
+    resources: &Path,
+    app_data: &Path,
+    dev_override: Option<&Path>,
+) -> Result<PathBuf, String> {
+    if let Some(venv) = dev_override {
+        let python = crate::runtime::scratch_engine_python(venv);
+        return if python.is_file() {
+            Ok(python)
+        } else {
+            Err(format!(
+                "{SCRATCH_ENGINE_DEV} has no interpreter at {}",
+                python.display()
+            ))
+        };
+    }
+    crate::runtime::ensure_scratch_engine(runtime, resources, app_data).await
+}
+
+/// Arguments for the Scratch game preview and its desktop control file (ADR-0005).
+fn scratch_launch(
+    payload: Option<&Path>,
+    shm: &str,
+    data_store: Option<&Path>,
+    python: PathBuf,
+    seed: Option<&str>,
+) -> Result<(PathBuf, Vec<String>), String> {
+    let payload = payload.ok_or_else(|| "a scratch workspace has no .sb3 to run".to_owned())?;
+    let mut args = vec![
+        "-m".to_owned(),
+        "pydartsnut_scratch".to_owned(),
+        "--sb3".to_owned(),
+        payload.to_string_lossy().into_owned(),
+        "--shm".to_owned(),
+        shm.to_owned(),
+    ];
+    if let Some(path) = data_store {
+        args.extend([
+            "--data-store".to_owned(),
+            path.to_string_lossy().into_owned(),
+        ]);
+    }
+    if let Some(seed) = seed.filter(|value| !value.trim().is_empty()) {
+        args.extend(["--seed".to_owned(), seed.trim().to_owned()]);
+    }
+    Ok((python, args))
+}
+
+/// The environment override, read once at launch so a test can drive the
+/// decision without touching the process environment.
+fn engine_override() -> Option<PathBuf> {
+    std::env::var_os(SCRATCH_ENGINE_DEV)
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+}
+
+/// True when launching a workspace of `kind` needs the workspace's own `.venv`.
+/// A Scratch workspace has no `pyproject.toml` to sync, so asking for one would
+/// recreate the fault this project kind exists to end (ADR-0001).
+fn needs_workspace_venv(kind: &str) -> bool {
+    kind != "scratch"
+}
+
+/// True when launching a workspace of `kind` hands the running process its
+/// green flag and stop through the control file (ADR-0005).
+/// Flag and Stop drive a running Scratch engine through its control file
+/// (ADR-0005). A Python game has no control file, so the command is not its
+/// business and quietly does nothing; a Scratch project with no data store is
+/// an error worth surfacing.
+fn run_control(
+    kind: &str,
+    control: Option<&mut crate::control_file::ControlFile>,
+    action: crate::control_file::Action,
+) -> Result<(), String> {
+    if !drives_control_file(kind) {
+        return Ok(());
+    }
+    let control = control.ok_or_else(|| "no control file for this workspace".to_owned())?;
+    match action {
+        crate::control_file::Action::GreenFlag => control.green_flag(),
+        crate::control_file::Action::Stop => control.stop(),
+    }
+    .map(|_| ())
+}
+
+#[derive(PartialEq, Eq)]
+struct ScratchArchiveStamp {
+    modified: SystemTime,
+    len: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl ScratchArchiveStamp {
+    fn read(path: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let metadata = fs::metadata(path).ok()?;
+        Some(Self {
+            modified: metadata.modified().ok()?,
+            len: metadata.len(),
+            #[cfg(unix)]
+            inode: metadata.ino(),
+        })
+    }
+
+    fn requires_reload(path: &Path, loaded: Option<&Self>) -> bool {
+        loaded.is_none() || Self::read(path).as_ref() != loaded
+    }
+}
+
+/// Every command the renderer may send. The protocol type in
+/// `packages/emulator-protocol` is the source of truth; this list exists because
+/// the payload arrives as arbitrary JSON, and a command missing here is refused
+/// before it reaches the engine — silently, from the caller's point of view.
+pub const EMULATOR_COMMANDS: [&str; 15] = [
+    "set_path",
+    "set_params",
+    "stop_widget",
+    "shutdown",
+    "reload_widget",
+    "green_flag",
+    "stop",
+    "set_audio_muted",
+    "set_button",
+    "throw_dart",
+    "remove_dart_at",
+    "clear_darts",
+    "capture_screenshot",
+    "start_gif_recording",
+    "stop_gif_recording",
+];
+
+pub fn supports_command(kind: &str) -> bool {
+    EMULATOR_COMMANDS.contains(&kind)
+}
+
+/// Darts whose moment has come: removed from the queue and returned in order.
+fn take_due_darts(pending: &mut Vec<(Instant, usize)>, now: Instant) -> Vec<usize> {
+    let (due, later): (Vec<_>, Vec<_>) = pending.drain(..).partition(|(when, _)| *when <= now);
+    *pending = later;
+    due.into_iter().map(|(_, index)| index).collect()
+}
+
+/// How long a Scratch "dart" stays written before its slot is cleared. Long
+/// enough for the engine to poll it, short enough that a second throw of the
+/// same index is a second click.
+const TRANSIENT_DART: Duration = Duration::from_millis(120);
+
+fn drives_control_file(kind: &str) -> bool {
+    kind == "scratch"
 }
 
 fn dimensions(config: Option<&Value>) -> Result<(usize, usize), String> {
@@ -515,11 +733,22 @@ async fn terminate_widget(child: &mut Child) {
 struct EmulatorCore {
     workspace_root: PathBuf,
     runtime: crate::runtime::ManagedRuntimePaths,
+    app_data: PathBuf,
+    scratch_resources: PathBuf,
     state: EmulatorState,
     current_path: Option<PathBuf>,
     current_params: Value,
     config: Option<Value>,
+    /// The `.sb3` this workspace runs, when its kind runs one.
+    payload_path: Option<PathBuf>,
+    loaded_scratch_archive: Option<ScratchArchiveStamp>,
+    /// The control file the engine polls, for the kinds that run one.
+    control: Option<crate::control_file::ControlFile>,
     data_store_path: Option<PathBuf>,
+    /// Scratch darts that have been seen and must now be cleared: a click there
+    /// is an impact, not a dart left on a board, so the same slot can be thrown
+    /// again once the engine has had a frame to read it.
+    transient_darts: Vec<(Instant, usize)>,
     child: Option<Child>,
     pdi: SharedMemory,
     pdo: SharedMemory,
@@ -555,14 +784,31 @@ impl EmulatorCore {
             .state::<crate::commands::AppState>()
             .runtime
             .require_ready()?;
+        let scratch_resources = app
+            .path()
+            .resource_dir()
+            .map_err(|error| error.to_string())?
+            .join("scratch-engine");
+        #[cfg(debug_assertions)]
+        let scratch_resources = if scratch_resources.join("dependency-wheels.json").is_file() {
+            scratch_resources
+        } else {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/scratch-engine")
+        };
         let core = Self {
             workspace_root: repo_root(app),
+            app_data: app.path().app_data_dir().map_err(|error| error.to_string())?,
+            scratch_resources,
             runtime,
             state: EmulatorState::default(),
             current_path: None,
             current_params: Value::Object(Default::default()),
             config: None,
+            payload_path: None,
+            loaded_scratch_archive: None,
+            control: None,
             data_store_path: None,
+            transient_darts: Vec::new(),
             child: None,
             pdi,
             pdo,
@@ -620,6 +866,17 @@ impl EmulatorCore {
         self.pdo.write_byte(0, self.button_state)
     }
 
+    fn expire_transient_darts(&mut self) {
+        let due = take_due_darts(&mut self.transient_darts, Instant::now());
+        if due.is_empty() {
+            return;
+        }
+        for index in due {
+            self.darts[index] = (-1, -1);
+        }
+        let _ = self.write_darts();
+    }
+
     fn write_darts(&self) -> Result<(), String> {
         for (index, (x, y)) in self.darts.iter().copied().enumerate() {
             let base = index * 4 + 1;
@@ -652,18 +909,36 @@ impl EmulatorCore {
         if !path.is_dir() {
             return Err("widget path is not a directory".to_owned());
         }
-        let (app_type, config, app_id) = classify_workspace(&path)?;
+        let classification = classify_workspace(&path)?;
         self.current_path = Some(path.clone());
         self.current_params = params;
-        self.data_store_path = Some(self.workspace_root.join("user").join("guest").join(&app_id));
+        if self.payload_path != classification.payload {
+            self.loaded_scratch_archive = None;
+        }
+        self.payload_path = classification.payload;
+        self.data_store_path = Some(
+            self.workspace_root
+                .join("user")
+                .join("guest")
+                .join(&classification.app_id),
+        );
         if let Some(path) = self.data_store_path.as_ref() {
             fs::create_dir_all(path).map_err(|e| e.to_string())?;
         }
-        self.config = Some(config.clone());
+        self.control = if classification.kind == "scratch" {
+            self.data_store_path
+                .as_ref()
+                .map(crate::control_file::ControlFile::new)
+        } else {
+            None
+        };
+        self.state.scratch_setup_error = None;
+        self.config = Some(classification.config.clone());
         self.state.widget_path = Some(path.to_string_lossy().into_owned());
-        self.state.widget_id = Some(app_id);
-        self.state.widget_type = Some(app_type);
-        self.capture_base_name = config
+        self.state.widget_id = Some(classification.app_id);
+        self.state.widget_type = Some(classification.kind);
+        self.capture_base_name = classification
+            .config
             .get("name")
             .and_then(Value::as_str)
             .map(|value| {
@@ -733,41 +1008,84 @@ impl EmulatorCore {
         let _ = self.invalidate_frame();
     }
 
+    /// Take the widget slot for a launch: the previous child stops, then the
+    /// argv comes back. Both failure classes — a kind with no entry point, and
+    /// the venv that runs after this — are reported from behind the stop, so a
+    /// launch that cannot start never leaves the old widget painting under the
+    /// new workspace's identity. The stop is passed in rather than called so
+    /// the order can be asserted without spawning a process.
+    async fn stop_previous_child<T>(
+        launch: Result<T, String>,
+        stop: impl Future<Output = ()>,
+    ) -> Result<T, String> {
+        stop.await;
+        launch
+    }
+
     async fn start_widget(&mut self) -> Result<(), String> {
         let path = self
             .current_path
             .clone()
             .ok_or_else(|| "No widget path is configured".to_owned())?;
         self.load_config(&path, self.current_params.clone())?;
-        self.stop_widget().await;
-        self.prepare_venv(&path).await?;
+        // `load_config` has already classified the workspace and resolved its payload.
+        let kind: &'static str = match self.state.widget_type.as_deref() {
+            Some("scratch") => "scratch",
+            _ => "python",
+        };
         let params = serde_json::to_string(&self.current_params).map_err(|e| e.to_string())?;
-        let path_arg = path.to_string_lossy().into_owned();
-        let data_store = self
-            .data_store_path
-            .as_ref()
-            .map(|p| p.to_string_lossy().into_owned());
-        let mut args = vec![
-            "run".to_owned(),
-            "--no-sync".to_owned(),
-            "--directory".to_owned(),
-            path_arg,
-            "main.py".to_owned(),
-            "--params".to_owned(),
-            params,
-            "--shm".to_owned(),
-            self.pdi.name.clone(),
-        ];
-        if let Some(path) = data_store {
-            args.extend(["--data-store".to_owned(), path]);
+        let seed = std::env::var("DARTSNUT_SCRATCH_SEED").ok();
+        let launch: Result<(PathBuf, Vec<String>), String> = if kind == "scratch" {
+            let python = match resolve_scratch_python(
+                &self.runtime,
+                &self.scratch_resources,
+                &self.app_data,
+                engine_override().as_deref(),
+            )
+            .await
+            {
+                Ok(python) => python,
+                Err(error) => {
+                    self.state.scratch_setup_error = Some(error.clone());
+                    return Err(error);
+                }
+            };
+            scratch_launch(
+                self.payload_path.as_deref(),
+                &self.pdi.name,
+                self.data_store_path.as_deref(),
+                python,
+                seed.as_deref(),
+            )
+        } else {
+            launch_args(
+                kind,
+                &path,
+                &params,
+                &self.pdi.name,
+                self.data_store_path.as_deref(),
+            )
+            .map(|args| (self.runtime.uv.clone(), args))
+        };
+        let (program, args) = Self::stop_previous_child(launch, self.stop_widget()).await?;
+        // A Scratch workspace has no environment of its own to sync: the engine
+        // runs from its own virtualenv (ADR-0001).
+        if needs_workspace_venv(kind) {
+            self.prepare_venv(&path).await?;
         }
-        let mut command = Command::new(&self.runtime.uv);
+        let mut command = Command::new(&program);
         command
             .args(&args)
             .current_dir(&path)
             .env_clear()
             .envs(launch_env(&self.runtime))
             .env("SDL_VIDEODRIVER", "dummy");
+        if let Some(data_store) = self.data_store_path.as_deref() {
+            command.env("DARTSNUT_DATA_STORE", data_store);
+        }
+        if let Some(seed) = seed.as_deref().filter(|value| !value.trim().is_empty()) {
+            command.env("DARTSNUT_SCRATCH_SEED", seed.trim());
+        }
         if self.state.audio_muted {
             command.env("SDL_AUDIODRIVER", "dummy");
         } else {
@@ -807,6 +1125,7 @@ impl EmulatorCore {
             format!("launch command cwd={} argv={args:?}", path.display()),
             "stdout",
         );
+        let archive_stamp = self.payload_path.as_deref().and_then(ScratchArchiveStamp::read);
         let mut child = command.spawn().map_err(|e| e.to_string())?;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -814,6 +1133,16 @@ impl EmulatorCore {
         self.spawn_reader(stderr, "stderr");
         let pid = child.id();
         self.child = Some(child);
+        self.loaded_scratch_archive = archive_stamp;
+        // The engine boots with its project loaded and its hats silent; the flag
+        // is what runs them, so a start raises it once the process exists.
+        if drives_control_file(kind) {
+            if let Some(control) = self.control.as_mut() {
+                if let Err(error) = control.green_flag() {
+                    self.queue_log(format!("green flag failed: {error}"), "stderr");
+                }
+            }
+        }
         self.state.running = true;
         self.state.status.clear();
         self.state.last_error = None;
@@ -886,6 +1215,8 @@ impl EmulatorCore {
                 let muted = self.state.audio_muted;
                 self.current_path = None;
                 self.config = None;
+                self.payload_path = None;
+                self.control = None;
                 self.data_store_path = None;
                 self.current_params = Value::Object(Default::default());
                 self.state = EmulatorState {
@@ -896,6 +1227,11 @@ impl EmulatorCore {
             }
             "reload_widget" => {
                 self.state.last_error = None;
+                // A reload is a relaunch, always (ADR-0005). A Scratch engine
+                // reads its archive once, at launch, so answering this with a
+                // green flag replayed the file it already had — after a
+                // workspace switch the reload button did nothing, and a save
+                // never reached the run. The flag is its own command.
                 self.queue_log(
                     format!(
                         "reload_widget requested for {}",
@@ -981,6 +1317,10 @@ impl EmulatorCore {
                     hardware_dart_coord(json_i32(command.get("x"), -1)),
                     hardware_dart_coord(json_i32(command.get("y"), -1)),
                 );
+                if drives_control_file(self.state.widget_type.as_deref().unwrap_or("")) {
+                    self.transient_darts
+                        .push((Instant::now() + TRANSIENT_DART, index));
+                }
                 self.write_darts()
                     .map(|_| self.state.status = format!("Dart {} placed", index + 1))
             }
@@ -1000,6 +1340,25 @@ impl EmulatorCore {
                 self.write_darts()
                     .map(|_| self.state.status = "All darts cleared".to_owned())
             }
+            "green_flag"
+                if self.payload_path.as_deref().is_some_and(|path| {
+                    ScratchArchiveStamp::requires_reload(path, self.loaded_scratch_archive.as_ref())
+                }) =>
+            {
+                self.start_widget().await
+            }
+            "green_flag" => run_control(
+                self.state.widget_type.as_deref().unwrap_or(""),
+                self.control.as_mut(),
+                crate::control_file::Action::GreenFlag,
+            )
+            .map(|()| self.state.status = "Green flag".to_owned()),
+            "stop" => run_control(
+                self.state.widget_type.as_deref().unwrap_or(""),
+                self.control.as_mut(),
+                crate::control_file::Action::Stop,
+            )
+            .map(|()| self.state.status = "Stopped".to_owned()),
             "capture_screenshot" => {
                 self.capture_screenshot(
                     command.get("zoom").and_then(Value::as_u64).unwrap_or(1) as u32
@@ -1019,7 +1378,12 @@ impl EmulatorCore {
     fn fail(&mut self, action: &str, error: &str) {
         self.queue_log(format!("{action} failed: {error}"), "stderr");
         self.state.last_error = Some(error.to_owned());
-        self.state.status = "Command failed".to_owned();
+        self.state.status = if self.state.scratch_setup_error.as_deref() == Some(error) {
+            "Scratch setup failed"
+        } else {
+            "Command failed"
+        }
+        .to_owned();
     }
 
     fn zoom(value: u32) -> Result<u32, String> {
@@ -1293,6 +1657,7 @@ impl EmulatorCore {
         } else {
             self.stall_started = None;
         }
+        self.expire_transient_darts();
         self.update_gif();
         self.poll_gif_save();
         while let Some(log) = self.pending_logs.pop_front() {
@@ -1852,6 +2217,84 @@ mod tests {
     use super::*;
     use std::io::Write;
 
+    /// The renderer's `EmulatorCommand` union is the source of truth; this test
+    /// exists because a command that the engine handles but this list refuses is
+    /// dropped before it arrives, and the button just looks dead.
+    #[test]
+    fn every_command_the_panel_sends_is_allowed_through() {
+        for kind in [
+            "set_path",
+            "set_params",
+            "stop_widget",
+            "shutdown",
+            "reload_widget",
+            "green_flag",
+            "stop",
+            "set_audio_muted",
+            "set_button",
+            "throw_dart",
+            "remove_dart_at",
+            "clear_darts",
+            "capture_screenshot",
+            "start_gif_recording",
+            "stop_gif_recording",
+        ] {
+            assert!(
+                supports_command(kind),
+                "{kind} is refused before the engine"
+            );
+        }
+        assert!(!supports_command("not-a-command"));
+    }
+
+    #[test]
+    fn a_transient_dart_is_due_once_its_moment_passes() {
+        let now = Instant::now();
+        let mut pending = vec![
+            (now - Duration::from_millis(1), 3),
+            (now + TRANSIENT_DART, 7),
+        ];
+        assert_eq!(take_due_darts(&mut pending, now), vec![3]);
+        assert_eq!(pending.len(), 1, "the later dart stays queued");
+        assert_eq!(
+            take_due_darts(
+                &mut pending,
+                now + TRANSIENT_DART + Duration::from_millis(1)
+            ),
+            vec![7]
+        );
+        assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn flag_and_stop_reach_the_control_file_only_for_scratch() {
+        let store =
+            std::env::temp_dir().join(format!("dartsnut-run-control-{}", unique_pdi_name()));
+        let mut control = crate::control_file::ControlFile::new(&store);
+        for action in [
+            crate::control_file::Action::GreenFlag,
+            crate::control_file::Action::Stop,
+        ] {
+            assert!(run_control("game", Some(&mut control), action).is_ok());
+        }
+        assert!(
+            !store.join(crate::control_file::CONTROL_FILE).exists(),
+            "a Python game has no control file to write"
+        );
+        assert_eq!(
+            run_control(
+                "scratch",
+                Some(&mut control),
+                crate::control_file::Action::Stop
+            ),
+            Ok(())
+        );
+        let body = std::fs::read_to_string(store.join(crate::control_file::CONTROL_FILE)).unwrap();
+        assert_eq!(body.trim(), "{\"seq\":1,\"action\":\"stop\"}");
+        assert!(run_control("scratch", None, crate::control_file::Action::Stop).is_err());
+        let _ = std::fs::remove_dir_all(store);
+    }
+
     #[test]
     fn pdi_name_fits_darwin_limit() {
         assert!(unique_pdi_name().len() < POSIX_SHM_NAME_MAX);
@@ -1879,10 +2322,14 @@ mod tests {
             .unwrap();
         writer.finish().unwrap();
 
-        let (app_type, config, app_id) = classify_workspace(&root).unwrap();
-        assert_eq!(app_type, "scratch");
-        assert_eq!(app_id, "game");
-        assert!(config.is_object());
+        let classified = classify_workspace(&root).unwrap();
+        assert_eq!(classified.kind, "scratch");
+        assert_eq!(classified.app_id, "game");
+        assert!(classified.config.is_object());
+        assert_eq!(
+            classified.payload.as_deref(),
+            Some(root.join("game.sb3").as_path())
+        );
 
         // A folder with no project file at all still reports the pyproject fault.
         let empty = root.join("empty");
@@ -1892,6 +2339,24 @@ mod tests {
             "pyproject.toml was not found"
         );
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn scratch_green_flag_reloads_after_archive_replacement() {
+        let root = std::env::temp_dir().join(format!("dartsnut-scratch-flag-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let archive = root.join("game.sb3");
+        fs::write(&archive, b"first archive").unwrap();
+        let loaded = ScratchArchiveStamp::read(&archive);
+        assert!(!ScratchArchiveStamp::requires_reload(&archive, loaded.as_ref()));
+
+        let edited = root.join("save.tmp");
+        fs::write(&edited, b"edited archive").unwrap();
+        fs::rename(&edited, &archive).unwrap();
+        assert!(ScratchArchiveStamp::requires_reload(&archive, loaded.as_ref()));
+        let reloaded = ScratchArchiveStamp::read(&archive);
+        assert!(!ScratchArchiveStamp::requires_reload(&archive, reloaded.as_ref()));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1923,5 +2388,129 @@ mod tests {
             resolve_throw_dart_index(&json!({"index": "next"}), &darts).unwrap_err(),
             "all dart slots are occupied"
         );
+    }
+
+    #[test]
+    fn python_launch_argv_is_unchanged() {
+        let python_argv = |params: &str, data_store: Option<&Path>| {
+            launch_args(
+                "python",
+                Path::new("/ws/game"),
+                params,
+                "pdi_0123456789abcdef0123",
+                data_store,
+            )
+        };
+        let prefix = [
+            "run",
+            "--no-sync",
+            "--directory",
+            "/ws/game",
+            "main.py",
+            "--params",
+            r#"{"speed":1}"#,
+            "--shm",
+            "pdi_0123456789abcdef0123",
+        ];
+        let args = python_argv(r#"{"speed":1}"#, Some(Path::new("/ws/user/guest/game"))).unwrap();
+        assert_eq!(args[..9], prefix);
+        assert_eq!(args[9..], ["--data-store", "/ws/user/guest/game"]);
+        // Without a data store the flag pair is simply absent; nothing else moves.
+        assert_eq!(python_argv(r#"{"speed":1}"#, None).unwrap(), prefix);
+    }
+
+    #[tokio::test]
+    async fn a_launch_that_cannot_start_stops_the_previous_child_first() {
+        // Both failure classes are reported from behind the same stop, so a
+        // refused launch never leaves the old widget painting under the new
+        // workspace's identity. No process is spawned: the stop is a future.
+        for args in [
+            Err("no launch entry point for project kind scratch".to_owned()),
+            Ok(vec!["run".to_owned(), "main.py".to_owned()]),
+        ] {
+            let stopped = std::cell::Cell::new(false);
+            let result = EmulatorCore::stop_previous_child(args, async { stopped.set(true) }).await;
+            assert!(stopped.get(), "stop must run before {result:?} is reported");
+        }
+    }
+
+    #[test]
+    fn only_a_python_workspace_prepares_a_workspace_venv() {
+        assert!(needs_workspace_venv("python"));
+        assert!(!needs_workspace_venv("scratch"));
+    }
+
+    #[test]
+    fn only_a_scratch_workspace_is_driven_by_the_control_file() {
+        assert!(drives_control_file("scratch"));
+        assert!(!drives_control_file("python"));
+    }
+
+    #[test]
+    fn a_kind_without_an_entry_point_is_refused_by_name() {
+        assert_eq!(
+            launch_args(
+                "rust",
+                Path::new("/ws/game"),
+                "{}",
+                "pdi_0123456789abcdef0123",
+                None,
+            )
+            .unwrap_err(),
+            "no launch entry point for project kind rust"
+        );
+    }
+
+    #[test]
+    fn scratch_game_preview_launch_keeps_the_desktop_control_protocol() {
+        let python = PathBuf::from("/engine/python");
+        let (program, args) = scratch_launch(
+            Some(Path::new("/ws/tracer/game.sb3")),
+            "pdi_0123456789abcdef0123",
+            Some(Path::new("/ws/user/guest/game")),
+            python.clone(),
+            Some("7"),
+        )
+        .unwrap();
+        assert_eq!(program, python);
+        assert_eq!(
+            args,
+            [
+                "-m",
+                "pydartsnut_scratch",
+                "--sb3",
+                "/ws/tracer/game.sb3",
+                "--shm",
+                "pdi_0123456789abcdef0123",
+                "--data-store",
+                "/ws/user/guest/game",
+                "--seed",
+                "7",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_developer_engine_override_takes_precedence_over_packaged_resources() {
+        let root = std::env::temp_dir().join(format!("dartsnut-engine-dev-{}", uuid::Uuid::new_v4()));
+        let python = crate::runtime::scratch_engine_python(&root);
+        let managed = crate::runtime::ManagedRuntimePaths {
+            python: root.join("managed-python"),
+            uv: root.join("uv"),
+            environment_dir: root.join("managed-env"),
+        };
+        let resources = root.join("missing-resources");
+        let error = resolve_scratch_python(&managed, &resources, &root, Some(&root))
+            .await
+            .unwrap_err();
+        assert!(error.contains(SCRATCH_ENGINE_DEV) && error.contains("no interpreter"), "{error}");
+
+        fs::create_dir_all(python.parent().unwrap()).unwrap();
+        fs::write(&python, []).unwrap();
+        let resolved = resolve_scratch_python(&managed, &resources, &root, Some(&root))
+            .await
+            .unwrap();
+        assert_eq!(resolved, python);
+        fs::remove_dir_all(root).unwrap();
     }
 }

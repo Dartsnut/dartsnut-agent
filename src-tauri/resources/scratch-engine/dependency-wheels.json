@@ -1,0 +1,76 @@
+{
+  "darwin-arm64": [
+    {
+      "filename": "numpy-2.5.5-cp314-cp314-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/18/46/5d1c70b54257a56b3137d6fcc90c6db306f6177c02951eac7ebb42e7e1c7/numpy-2.5.5-cp314-cp314-macosx_11_0_arm64.whl",
+      "sha256": "7ca51125c76817de53473dae31ddc17213776472761bea9cca68a1a0037a4827"
+    },
+    {
+      "filename": "skia_python-144.1-cp314-cp314-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/b3/9c/2c418c138155581ff7687cafe65aa9084fa15218c3e85b948db606bc1ede/skia_python-144.1-cp314-cp314-macosx_11_0_arm64.whl",
+      "sha256": "3612eff989517e41131e82e71b8a086ed08f0871eae8e9bdd8bb33f86a982c3a"
+    },
+    {
+      "filename": "pydartsnut-1.4.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/64/9f/0ef8aa9472ec10bda990e7addbcf798fc05ca51a299b2bbae0bb566ea61e/pydartsnut-1.4.0-py3-none-any.whl",
+      "sha256": "9afcb94de95fdbf517316f19ec16e7f440f102000c38c7d0fbdb9c4b68fa8e49"
+    },
+    {
+      "filename": "pybind11-3.1.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/33/fd/8762f7ee3e4e4be6d1d846cffb4916dd9bb02b2f800d3603718a0efe494c/pybind11-3.1.0-py3-none-any.whl",
+      "sha256": "b8488090f8acffbcb6b5d6a85571a6827a0a2981ffb75e5a0b27b87c4a6b7dd0"
+    },
+    {
+      "filename": "miniaudio-1.73-cp314-cp314-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/69/5a/a258df2d69903ecd126e6401f71047f8ebb61cd7ae4f3fcf1db6bfe5e1d3/miniaudio-1.73-cp314-cp314-macosx_11_0_arm64.whl",
+      "sha256": "2a53a82faf51b499db439a8916237b0ad21797395c86b1be73db4006634cd121"
+    },
+    {
+      "filename": "cffi-2.0.0-cp314-cp314-macosx_11_0_arm64.whl",
+      "url": "https://files.pythonhosted.org/packages/59/dd/27e9fa567a23931c838c6b02d0764611c62290062a6d4e8ff7863daf9730/cffi-2.0.0-cp314-cp314-macosx_11_0_arm64.whl",
+      "sha256": "c654de545946e0db659b3400168c9ad31b5d29593291482c43e3564effbcee13"
+    },
+    {
+      "filename": "pycparser-3.11-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/90/11/0e6f11117525ff0eec40ebac3d313376f102df93ca44ad9e893ee85e4f89/pycparser-3.11-py3-none-any.whl",
+      "sha256": "51d5a8ba2be0bbe440b99d2112604c95bbbc3c2748a64260186c541e1729cd80"
+    }
+  ],
+  "win-x64": [
+    {
+      "filename": "numpy-2.5.5-cp314-cp314-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/74/e2/494516771374b43060c1b778b371cba53d576abd3aee1275eecd73896e3b/numpy-2.5.5-cp314-cp314-win_amd64.whl",
+      "sha256": "20145b11776d2f7570cd61351b156a51d3a341822282095baa819d87272bc710"
+    },
+    {
+      "filename": "skia_python-144.1-cp314-cp314-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/76/06/0b6efd0fc0dc2c30d3ab25eafaaab2b526ad2142bec36e942fe633224736/skia_python-144.1-cp314-cp314-win_amd64.whl",
+      "sha256": "c1fd9c1c039c8e23148c4a16ce9f14ddbfb2b0b9b5082f53dd46ea3b0ef58358"
+    },
+    {
+      "filename": "pydartsnut-1.4.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/64/9f/0ef8aa9472ec10bda990e7addbcf798fc05ca51a299b2bbae0bb566ea61e/pydartsnut-1.4.0-py3-none-any.whl",
+      "sha256": "9afcb94de95fdbf517316f19ec16e7f440f102000c38c7d0fbdb9c4b68fa8e49"
+    },
+    {
+      "filename": "pybind11-3.1.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/33/fd/8762f7ee3e4e4be6d1d846cffb4916dd9bb02b2f800d3603718a0efe494c/pybind11-3.1.0-py3-none-any.whl",
+      "sha256": "b8488090f8acffbcb6b5d6a85571a6827a0a2981ffb75e5a0b27b87c4a6b7dd0"
+    },
+    {
+      "filename": "miniaudio-1.73-cp314-cp314-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/dc/98/80964b2d7f8b7b1e7733eb344c55df6b4dbd2561de40e9da4a6c2793fc07/miniaudio-1.73-cp314-cp314-win_amd64.whl",
+      "sha256": "0ffd4812e3d80a53ff0b0f336ce455bfe0144dfa72161ce535e867b827cc2bcc"
+    },
+    {
+      "filename": "cffi-2.0.0-cp314-cp314-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/bb/92/882c2d30831744296ce713f0feb4c1cd30f346ef747b530b5318715cc367/cffi-2.0.0-cp314-cp314-win_amd64.whl",
+      "sha256": "203a48d1fb583fc7d78a4c6655692963b860a417c0528492a6bc21f1aaefab25"
+    },
+    {
+      "filename": "pycparser-3.11-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/90/11/0e6f11117525ff0eec40ebac3d313376f102df93ca44ad9e893ee85e4f89/pycparser-3.11-py3-none-any.whl",
+      "sha256": "51d5a8ba2be0bbe440b99d2112604c95bbbc3c2748a64260186c541e1729cd80"
+    }
+  ]
+}

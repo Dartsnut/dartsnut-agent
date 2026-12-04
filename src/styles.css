@@ -3506,9 +3506,8 @@ kbd,
   .community-confirm-card { animation: none; }
 }
 
-/* Scratch workspace: the editor owns the body, the control strip sits under the
-   stage. The panel replaces both the chat rail and the emulator for a Scratch
-   project, because one VM should render in one place. */
+/* The vendored Scratch panel these rules dress is unreachable since the in-app
+   editor took the chat rail (#37); #36 deletes it with the panel. */
 .scratch-workspace-main {
   display: flex;
   min-width: 0;

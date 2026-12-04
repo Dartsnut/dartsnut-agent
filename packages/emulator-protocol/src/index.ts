@@ -4,6 +4,8 @@ export type EmulatorCommand =
   | { type: "stop_widget" }
   | { type: "shutdown" }
   | { type: "reload_widget" }
+  | { type: "green_flag" }
+  | { type: "stop" }
   | { type: "set_audio_muted"; muted: boolean }
   | { type: "set_button"; button: "A" | "B" | "UP" | "DOWN" | "LEFT" | "RIGHT"; pressed: boolean }
   | { type: "throw_dart"; index: number; x: number; y: number }
@@ -75,6 +77,7 @@ export type EmulatorStateSnapshot = {
   status: string;
   audioMuted: boolean;
   lastError?: string;
+  scratchSetupError?: string;
   lastCapturePath?: string | null;
   gifRecording?: boolean;
   gifSaving?: boolean;

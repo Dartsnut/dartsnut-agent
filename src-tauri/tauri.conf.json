@@ -4,8 +4,8 @@
   "version": "2.3.0",
   "identifier": "com.dartsnut.agent",
   "build": {
-    "beforeDevCommand": "pnpm run dev:renderer",
-    "beforeBuildCommand": "pnpm run build:renderer",
+    "beforeDevCommand": "pnpm run prepare:scratch-engine && pnpm run dev:renderer",
+    "beforeBuildCommand": "pnpm run prepare:scratch-engine && pnpm run build:renderer",
     "devUrl": "http://127.0.0.1:5173",
     "frontendDist": "../dist"
   },
@@ -56,6 +56,7 @@
     "resources": {
       "../assets": "assets",
       "resources/skills": "skills",
+      "resources/scratch-engine": "scratch-engine",
       "../PixelDarts.png": "PixelDarts.png"
     },
     "macOS": {

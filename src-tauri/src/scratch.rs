@@ -52,6 +52,15 @@ pub fn is_scratch_at(root: impl AsRef<Path>) -> bool {
     )
 }
 
+/// True when the folder presents any `.sb3` at its root, usable or not.
+///
+/// The workspace kind is decided from this once and then frozen, so this reads
+/// the directory and nothing else: opening the archive belongs to
+/// `scan_workspace`, at a point where the answer is already being acted on.
+pub fn offers_scratch(root: impl AsRef<Path>) -> bool {
+    !workspace_candidates(root.as_ref()).is_empty()
+}
+
 /// The refusal code for a folder, or `None` when it is not refused.
 pub fn open_refusal_reason(root: &Path) -> Option<&'static str> {
     match scan_workspace(root) {
@@ -76,12 +85,13 @@ pub fn refusal_message(reason: &str) -> &'static str {
     }
 }
 
-/// The project kind reported to the renderer. `None` when there is no workspace.
-pub fn project_kind(root: Option<&Path>) -> Option<&'static str> {
-    root.map(|root| match scan_workspace(root) {
+/// The project kind of a workspace root: `scratch` when it holds one usable
+/// `.sb3`, `python` otherwise. A caller with no root maps it itself.
+pub fn project_kind(root: &Path) -> &'static str {
+    match scan_workspace(root) {
         ScratchWorkspace::Project { .. } => "scratch",
         ScratchWorkspace::Absent | ScratchWorkspace::Refused { .. } => "python",
-    })
+    }
 }
 
 /// Classifies a workspace root, reading the archives it finds.
@@ -183,6 +193,26 @@ fn archive_problem_for(read: impl FnOnce() -> std::io::Result<Vec<u8>>) -> Optio
 /// side those are one fault, and the copy names both. Separating them would add
 /// a reason code nobody can act on differently.
 fn project_json_targets(reader: impl Read + std::io::Seek) -> Result<(), ()> {
+    let body = read_project_json(reader)?;
+    let manifest: Value = serde_json::from_str(&body).map_err(|_| ())?;
+    match manifest.get("targets").and_then(Value::as_array) {
+        Some(targets) if !targets.is_empty() => Ok(()),
+        _ => Err(()),
+    }
+}
+
+/// The workspace's `.sb3` manifest as JSON text, for the block editor.
+///
+/// Keep the archive's object order across IPC. Scratch runs hats in block order,
+/// which would be lost by round-tripping through `serde_json::Value`.
+pub fn project_json(path: &Path) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    let body = read_project_json(std::io::Cursor::new(bytes)).ok()?;
+    serde_json::from_str::<serde::de::IgnoredAny>(&body).ok()?;
+    Some(body)
+}
+
+fn read_project_json(reader: impl Read + std::io::Seek) -> Result<String, ()> {
     let mut archive = zip::ZipArchive::new(reader).map_err(|_| ())?;
     let mut manifest = None;
     for index in 0..archive.len() {
@@ -197,11 +227,7 @@ fn project_json_targets(reader: impl Read + std::io::Seek) -> Result<(), ()> {
     let mut file = archive.by_index(manifest).map_err(|_| ())?;
     let mut body = String::new();
     file.read_to_string(&mut body).map_err(|_| ())?;
-    let manifest: Value = serde_json::from_str(&body).map_err(|_| ())?;
-    match manifest.get("targets").and_then(Value::as_array) {
-        Some(targets) if !targets.is_empty() => Ok(()),
-        _ => Err(()),
-    }
+    Ok(body)
 }
 
 /// The app id a `.sb3` file names its project.
@@ -432,12 +458,11 @@ mod tests {
     #[test]
     fn project_kind_reports_scratch_only_for_a_usable_payload() {
         let root = temp_root("kind");
-        assert_eq!(project_kind(Some(&root)), Some("python"));
+        assert_eq!(project_kind(&root), "python");
         write_sb3(&root.join("game.sb3"), USABLE);
-        assert_eq!(project_kind(Some(&root)), Some("scratch"));
+        assert_eq!(project_kind(&root), "scratch");
         write_sb3(&root.join("other.sb3"), USABLE);
-        assert_eq!(project_kind(Some(&root)), Some("python"));
-        assert_eq!(project_kind(None), None);
+        assert_eq!(project_kind(&root), "python");
         let _ = fs::remove_dir_all(root);
     }
 
@@ -468,5 +493,37 @@ mod tests {
         write_sb3(&root.join("game.sb3"), USABLE);
         assert_eq!(workspace_candidates(&root), vec![root.join("game.sb3")]);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_manifest_reaches_the_editor_in_archive_order() {
+        let raw = r#"{"targets":[{"isStage":true,"blocks":{"z-init":{"opcode":"control_start_as_clone"},"a-watch":{"opcode":"control_start_as_clone"}}}]}"#;
+        let root = temp_root("manifest");
+        let path = root.join("game.sb3");
+        write_sb3(&path, raw);
+        let manifest = project_json(&path).expect("the manifest parses");
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(manifest, raw);
+    }
+
+    #[test]
+    fn opening_a_project_twice_leaves_its_bytes_alone() {
+        // ADR-0006 turns on opening being a read: a project edited elsewhere
+        // must still be the same file after being looked at here, byte for
+        // byte, including the members the editor never decodes.
+        let root = temp_root("open-twice");
+        let path = root.join("game.sb3");
+        write_sb3(
+            &path,
+            r#"{"targets":[{"isStage":true,"name":"Stage","blocks":{}}],"meta":{"semver":"3.0.0"}}"#,
+        );
+        let before = fs::read(&path).unwrap();
+        assert!(project_json(&path).is_some(), "the manifest parses");
+        assert!(project_json(&path).is_some(), "the manifest parses again");
+        let after = fs::read(&path).unwrap();
+        let _ = fs::remove_dir_all(&root);
+
+        assert_eq!(before, after, "opening must not rewrite the archive");
     }
 }

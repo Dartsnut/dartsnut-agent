@@ -4,7 +4,6 @@ import {
   resolveWorkspaceSurface,
   shouldShowEmulatorPane,
   shouldShowPersonaPicker,
-  shouldUseFullBodyWidth,
   workspaceProjectKind,
 } from "./workspaceSurface";
 
@@ -20,17 +19,11 @@ describe("workspace surface decisions", () => {
     expect(workspaceProjectKind(undefined)).toBeNull();
   });
 
-  it("routes a Scratch workspace to the editor and everything else to chat", () => {
+  it("routes a Scratch workspace to the editor rail and everything else to chat", () => {
     expect(resolveWorkspaceSurface(scratch)).toBe("scratch-editor");
     expect(resolveWorkspaceSurface(python)).toBe("chat");
     expect(resolveWorkspaceSurface({ projectKind: null })).toBe("none");
     expect(resolveWorkspaceSurface(null)).toBe("none");
-  });
-
-  it("gives the editor the full body width and the chat rail no more than its column", () => {
-    expect(shouldUseFullBodyWidth(scratch)).toBe(true);
-    expect(shouldUseFullBodyWidth(python)).toBe(false);
-    expect(shouldUseFullBodyWidth(null)).toBe(false);
   });
 
   it("shows no workspace surface before a workspace is selected", () => {
@@ -49,10 +42,10 @@ describe("workspace surface decisions", () => {
     }
   });
 
-  it("hides the emulator pane for Scratch and keeps it for Python", () => {
+  it("keeps the emulator pane for a Scratch workspace too, since the editor took the rail", () => {
     const scratchSelected = { ...scratch, workspaceRoot: "/projects/game" };
     const pythonSelected = { ...python, workspaceRoot: "/projects/demo" };
-    expect(shouldShowEmulatorPane(scratchSelected, { runtimeSetupVisible: false })).toBe(false);
+    expect(shouldShowEmulatorPane(scratchSelected, { runtimeSetupVisible: false })).toBe(true);
     expect(shouldShowEmulatorPane(pythonSelected, { runtimeSetupVisible: false })).toBe(true);
   });
 

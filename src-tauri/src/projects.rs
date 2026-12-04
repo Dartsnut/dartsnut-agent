@@ -13,6 +13,13 @@ pub struct ProjectRecord {
     pub created_at: String,
     pub updated_at: String,
     pub last_opened_at: String,
+    /// Decided once, the first time the folder is opened, and never recomputed:
+    /// the sidebar's whole row interaction branches on it.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Whether the folder is still on disk. Derived per listing, never stored.
+    #[serde(skip)]
+    pub missing: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -52,11 +59,24 @@ impl ProjectStore {
             Err(error) if error.kind() == io::ErrorKind::NotFound => empty_store(),
             Err(error) => return Err(error),
         };
-        Ok(Self { root, file, data })
+        let mut store = Self { root, file, data };
+        if backfill_kinds(&mut store.data.projects) {
+            // Best effort: a kind that fails to persist is reclassified next open.
+            let _ = store.save();
+        }
+        Ok(store)
     }
 
     pub fn list(&self) -> (Vec<ProjectRecord>, Vec<ChatRecord>) {
-        let mut projects = self.data.projects.clone();
+        let mut projects: Vec<ProjectRecord> = self
+            .data
+            .projects
+            .iter()
+            .map(|project| ProjectRecord {
+                missing: !Path::new(&project.folder_path).is_dir(),
+                ..project.clone()
+            })
+            .collect();
         projects.sort_by(|a, b| b.last_opened_at.cmp(&a.last_opened_at));
         let chats = self
             .data
@@ -115,6 +135,8 @@ impl ProjectStore {
             created_at: stamp.clone(),
             updated_at: stamp.clone(),
             last_opened_at: stamp,
+            kind: Some(classify_folder(&folder).to_owned()),
+            missing: false,
         };
         self.data.projects.push(project.clone());
         self.save()?;
@@ -231,6 +253,32 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// A workspace is Scratch when its root offers an `.sb3` at all, and Python
+/// otherwise. `scan_workspace`'s finer verdicts are open-time refusals, not
+/// kinds: a folder can be a Scratch workspace the device would still reject.
+fn classify_folder(folder: &Path) -> &'static str {
+    if crate::scratch::offers_scratch(folder) {
+        "scratch"
+    } else {
+        "python"
+    }
+}
+
+/// Classifies projects stored before kinds were recorded. A folder that is not
+/// there is left unclassified rather than guessed, and retried next open, so a
+/// project on an unmounted volume is not frozen into the wrong kind.
+fn backfill_kinds(projects: &mut [ProjectRecord]) -> bool {
+    let mut changed = false;
+    for project in projects.iter_mut().filter(|project| project.kind.is_none()) {
+        let folder = Path::new(&project.folder_path);
+        if folder.is_dir() {
+            project.kind = Some(classify_folder(folder).to_owned());
+            changed = true;
+        }
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +310,57 @@ mod tests {
         assert!(store.rename_chat(&chat.id, "  Build widget  ").unwrap());
         let (_, chats) = ProjectStore::open(&root).unwrap().list();
         assert_eq!(chats[0].title, "Build widget");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn records_kind_once_and_reports_missing_folders() {
+        let root = std::env::temp_dir().join(format!("dartsnut-projects-{}", Uuid::new_v4()));
+        let scratch = root.join("scratch-ws");
+        let python = root.join("python-ws");
+        fs::create_dir_all(&scratch).unwrap();
+        fs::create_dir_all(&python).unwrap();
+        fs::write(scratch.join("game.sb3"), b"not a zip").unwrap();
+        let mut store = ProjectStore::open(&root).unwrap();
+        let scratch_project = store.ensure_project(&scratch, None).unwrap();
+        store.ensure_project(&python, None).unwrap();
+        assert_eq!(scratch_project.kind.as_deref(), Some("scratch"));
+        assert_eq!(
+            store.project(&scratch_project.id).unwrap().kind.as_deref(),
+            Some("scratch")
+        );
+
+        // Removing the .sb3 does not reclassify: the kind is decided once.
+        fs::remove_file(scratch.join("game.sb3")).unwrap();
+        fs::remove_dir_all(&python).unwrap();
+        let (projects, _) = ProjectStore::open(&root).unwrap().list();
+        let by_name = |name: &str| projects.iter().find(|p| p.name == name).unwrap();
+        assert_eq!(by_name("scratch-ws").kind.as_deref(), Some("scratch"));
+        assert!(!by_name("scratch-ws").missing);
+        assert!(by_name("python-ws").missing);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn classifies_projects_stored_before_kinds_existed() {
+        let root = std::env::temp_dir().join(format!("dartsnut-projects-{}", Uuid::new_v4()));
+        let workspace = root.join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        fs::write(workspace.join("game.sb3"), b"not a zip").unwrap();
+        fs::create_dir_all(root.join("projects")).unwrap();
+        fs::write(
+            root.join("projects/projects.json"),
+            format!(
+                r#"{{"schema_version":1,"projects":[{{"id":"p1","name":"Old","folderPath":{},"createdAt":"t","updatedAt":"t","lastOpenedAt":"t"}}],"chats":[]}}"#,
+                serde_json::to_string(&workspace.to_string_lossy()).unwrap()
+            ),
+        )
+        .unwrap();
+        let (projects, _) = ProjectStore::open(&root).unwrap().list();
+        assert_eq!(projects[0].kind.as_deref(), Some("scratch"));
+        // Persisted, so the next open does not rescan.
+        let stored = fs::read_to_string(root.join("projects/projects.json")).unwrap();
+        assert!(stored.contains("\"kind\": \"scratch\""));
         fs::remove_dir_all(root).unwrap();
     }
 }

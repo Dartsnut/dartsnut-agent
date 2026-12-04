@@ -19,13 +19,16 @@ import {
   Archive,
   ArrowDown,
   ArrowLeft,
+  Blocks,
   ArrowUp,
   Check,
   ChevronDown,
   CircleAlert,
+  FileCode2,
   Folder,
   FolderOpen,
   FolderPlus,
+  FolderX,
   Code2,
   Compass,
   Palette,
@@ -109,8 +112,8 @@ import {
 } from "./DeployAuthGate";
 import { DeployPanel } from "./DeployPanel";
 import { EmulatorPanel } from "./EmulatorPanel";
-import { ScratchWorkspacePanel } from "./ScratchWorkspacePanel";
-import { resolveWorkspaceSurface } from "./workspaceSurface";
+import { ScratchEditor, type ScratchEditorHandle } from "./scratch/ScratchEditor";
+import { resolveWorkspaceSurface, shouldShowEmulatorPane } from "./workspaceSurface";
 import { MyGamesPanel } from "./MyGamesPanel";
 import {
   agentEventTimelineRole,
@@ -687,6 +690,7 @@ const TimelineEntryView = memo(function TimelineEntryView({
   onToggleReasoning,
   agentProfile
 }: TimelineEntryViewProps) {
+
   return (
     <div
       className={cn(
@@ -1011,6 +1015,13 @@ export function App() {
     document.documentElement.dataset.platform = platform;
   }, []);
 
+  // A block mid-drag means the script being written is not the script a run
+  // would execute, so the flag waits for the drag to settle (#38).
+  const [scratchDragging, setScratchDragging] = useState(false);
+  const [scratchSpriteHost, setScratchSpriteHost] = useState<HTMLDivElement | null>(null);
+  const scratchFlushRef = useRef<ScratchEditorHandle | null>(null);
+  const scratchTransition = useRef(false);
+  const releaseScratchQuitLock = useRef<(() => void) | null>(null);
   const [bootstrap, setBootstrap] = useState<BootstrapState | null>(null);
   const [projectTree, setProjectTree] = useState<ProjectTree>({ projects: [], chats: [] });
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
@@ -1186,12 +1197,12 @@ export function App() {
   // stricter gate and its toggle explains the block instead of hiding.
   const hasSelectedWorkspace = Boolean(bootstrap?.workspaceRoot);
   const showRuntimeSetup = pythonRuntimeProgress.running || Boolean(pythonRuntimeProgress.error);
-  // A Scratch project shows the block editor in place of the chat rail and the
-  // emulator: one VM, one render, and the editor stage is the surface the user
-  // trusts. Deploy keeps its own gate and is unaffected.
+  // A Scratch project swaps the chat rail for the block editor; the emulator
+  // keeps its own pane, so the editor and the stage are side by side rather
+  // than one replacing the other. Deploy keeps its gate and is unaffected.
   const workspaceSurface = resolveWorkspaceSurface(bootstrap);
   const showScratchEditor = screen === "main" && workspaceSurface === "scratch-editor" && !showRuntimeSetup;
-  const showEmulatorPane = screen === "main" && hasSelectedWorkspace && !showRuntimeSetup && !showScratchEditor;
+  const showEmulatorPane = screen === "main" && shouldShowEmulatorPane(bootstrap, { runtimeSetupVisible: showRuntimeSetup });
   const showDeployDrawer = screen === "main" && validProject && !showRuntimeSetup;
   const showDeployToggle = screen === "main" && hasSelectedWorkspace && !showRuntimeSetup;
   const [widgetConfigs, setWidgetConfigs] = useState<Record<WidgetConfigScope, WidgetConfigSnapshot>>(EMPTY_WIDGET_CONFIGS);
@@ -1255,23 +1266,51 @@ export function App() {
 
   const api = tauriClient;
 
-  // The quit path asks the renderer to flush before the webview is destroyed.
-  // A ref, not state: the handler must be the current one without re-subscribing.
-  const scratchFlushRef = useRef<(() => Promise<void>) | null>(null);
+  const withScratchSave = useCallback(async <T,>(action: () => T | Promise<T>): Promise<T | null> => {
+    if (scratchTransition.current) return null;
+    const editor = scratchFlushRef.current;
+    if (!editor) return action();
+    scratchTransition.current = true;
+    try {
+      editor.lock(true);
+      if (!(await editor.flush())) return null;
+      return await action();
+    } finally {
+      editor.lock(false);
+      scratchTransition.current = false;
+    }
+  }, []);
+  const scratchProjectId = bootstrap?.activeProjectId ?? undefined;
+  const saveScratchProject = useCallback((payload: { projectJson: string; fileName?: string }) =>
+    api.saveScratchJson({ ...payload, projectId: scratchProjectId }), [api, scratchProjectId]);
+  const importScratchAsset = useCallback((payload: { fileName: string; kind: "costume" | "sound"; targetName: string; bytesBase64: string }) =>
+    api.importScratchAsset({ ...payload, projectId: scratchProjectId }), [api, scratchProjectId]);
 
-  useEffect(() => {
-    const stop = api.onFlushBeforeQuit(() => {
-      void (async () => {
-        try {
-          await scratchFlushRef.current?.();
-        } finally {
-          // Always ack, even on failure: a failed save must not hang the quit.
-          void api.ackQuitFlush();
-        }
-      })();
-    });
-    return stop;
-  }, [api]);
+  useEffect(() => api.onFlushBeforeQuit(() => {
+    const reply = async () => {
+      if (scratchTransition.current) return api.ackQuitFlush(false);
+      const editor = scratchFlushRef.current;
+      if (!editor) return api.ackQuitFlush(true);
+      scratchTransition.current = true;
+      const unlock = () => {
+        editor.lock(false);
+        scratchTransition.current = false;
+        releaseScratchQuitLock.current = null;
+      };
+      try {
+        editor.lock(true);
+        const saved = await editor.flush();
+        if (saved) releaseScratchQuitLock.current = unlock;
+        else unlock();
+        await api.ackQuitFlush(saved);
+      } catch (error: unknown) {
+        unlock();
+        await api.ackQuitFlush(false);
+        throw error;
+      }
+    };
+    void reply().catch(console.error);
+  }), [api]);
 
   useEffect(() => {
     if (bootstrap) personaController.syncBootstrap(bootstrap);
@@ -1501,6 +1540,7 @@ export function App() {
         );
       }
     }).catch((error: unknown) => {
+      releaseScratchQuitLock.current?.();
       const message = error instanceof Error ? error.message : "Could not start the update.";
       setAppUpdate((current) => current ? { ...current, installing: false, error: message } : current);
     });
@@ -2820,16 +2860,21 @@ export function App() {
 
   async function handleSubmitCreateProject() {
     if (sending || !createProjectFolder) return;
+    const folderPath = createProjectFolder;
     setCreateProjectError(null);
     try {
       const carriedAgentProfileId = personaState.phase === "creating-project"
         ? personaState.profileId
         : null;
-      const result = await api.createProject({
-        folderPath: createProjectFolder,
+      const result = await withScratchSave(() => api.createProject({
+        folderPath,
         name: createProjectName,
         agentProfileId: carriedAgentProfileId ?? undefined
-      });
+      }));
+      if (!result) {
+        setCreateProjectError("Could not leave the Scratch project. Retry the save in the editor.");
+        return;
+      }
       closeCreateProjectDialog(true);
       setBootstrap(result.state);
       setProjectTree(result.tree);
@@ -2845,8 +2890,8 @@ export function App() {
 
   async function handleSelectProject(projectId: string) {
     if (sending || projectSwitchProgress.active) return;
-    const result = await api.selectProject({ projectId });
-    if (result.accepted) {
+    const result = await withScratchSave(() => api.selectProject({ projectId }));
+    if (result?.accepted) {
       setBootstrap(result.state);
       setProjectTree(result.tree);
       resetChatSessionUi();
@@ -2898,7 +2943,11 @@ export function App() {
     setRemovingProject(true);
     setRemoveProjectError(null);
     try {
-      const result = await api.removeProject(projectId);
+      const result = await withScratchSave(() => api.removeProject(projectId));
+      if (!result) {
+        setRemoveProjectError("Could not leave the Scratch project. Retry the save in the editor.");
+        return;
+      }
       setBootstrap(result.state);
       setProjectTree(result.tree);
       setRemoveProjectTarget(null);
@@ -2916,8 +2965,8 @@ export function App() {
 
   async function handleNoProject() {
     if (sending || projectSwitchProgress.active) return;
-    const result = await api.selectProject({ projectId: null });
-    if (result.accepted) {
+    const result = await withScratchSave(() => api.selectProject({ projectId: null }));
+    if (result?.accepted) {
       setBootstrap(result.state);
       setProjectTree(result.tree);
       resetChatSessionUi();
@@ -2932,8 +2981,8 @@ export function App() {
 
   async function handleSelectChat(chatId: string) {
     if (sending) return;
-    const result = await api.selectChat(chatId);
-    if (!result.accepted) return;
+    const result = await withScratchSave(() => api.selectChat(chatId));
+    if (!result?.accepted) return;
     setBootstrap(result.state);
     setProjectTree(result.tree);
     resetChatSessionUi();
@@ -2951,9 +3000,9 @@ export function App() {
     }
   }
 
-  function handleOpenSettings() {
-    setScreen((current) => current === "settings" ? "main" : "settings");
-  }
+  const handleOpenSettings = useCallback(() => {
+    void withScratchSave(() => setScreen((current) => current === "settings" ? "main" : "settings"));
+  }, [withScratchSave]);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -2964,7 +3013,7 @@ export function App() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [handleOpenSettings]);
 
   async function handleSaveProviderSettings() {
     setProviderSettingsError(null);
@@ -3169,6 +3218,47 @@ export function App() {
     }
   }
 
+  // The emulator stays mounted as the selected workspace's side pane.
+  const emulatorPane = (
+    <EmulatorPanel
+      workspacePath={bootstrap?.workspaceRoot ?? ""}
+      workspaceProjectType={deployEligibility?.ok ? deployEligibility.projectType : null}
+      workspaceFaultReason={workspaceFaultReason}
+      workspaceFaultProblems={workspaceFaultProblems}
+      onAskAgentToFix={(problems) => void requestAgentWorkspaceRepair(problems)}
+      onRetryWorkspace={retryWorkspaceClassification}
+      widgetConfig={widgetConfigs.emulator}
+      widgetValuesByConfig={widgetValuesByConfig}
+      onWidgetValuesChange={updateWidgetValues}
+      onEmulatorConfigChange={acceptWidgetConfig}
+      scratchDragging={scratchDragging}
+      withScratchSave={withScratchSave}
+      scratchSpriteHostRef={showScratchEditor ? setScratchSpriteHost : undefined}
+    />
+  );
+
+  // The divider between the main panel and the emulator belongs to whichever
+  // surface is in that column — the chat rail or, for a Scratch project, the
+  // block editor — so both branches mount this one element.
+  const emulatorSplitter = showEmulatorPane ? (
+    <div
+      className={cn("chat-emulator-splitter", chatPaneResizing && "chat-emulator-splitter--active")}
+      role="separator"
+      tabIndex={0}
+      aria-label={showScratchEditor ? "Resize editor and emulator panels" : "Resize chat and emulator panels"}
+      aria-orientation="vertical"
+      aria-valuemin={MIN_CHAT_PANE_WIDTH}
+      aria-valuemax={chatPaneResizeMax}
+      aria-valuenow={chatPaneWidth}
+      title={showScratchEditor ? "Drag to resize editor and emulator panels" : "Drag to resize chat and emulator panels"}
+      onPointerDown={handleChatPaneResizePointerDown}
+      onPointerMove={handleChatPaneResizePointerMove}
+      onPointerUp={handleChatPaneResizePointerUp}
+      onPointerCancel={handleChatPaneResizePointerUp}
+      onKeyDown={handleChatPaneResizeKeyDown}
+    />
+  ) : null;
+
   return (
     <main
       className={cn(
@@ -3252,15 +3342,29 @@ export function App() {
             <span>Projects</span>
           </button>
           {(expandedProjects.__all ?? true) ? projectTree.projects.map((project) => {
-            const open = expandedProjects[project.id] ?? true;
-            const projectChats = projectTree.chats.filter((chat) => chat.projectId === project.id);
+            // A Scratch workspace has no chats: its header opens the editor
+            // instead of toggling a submenu, and the row never expands.
+            const scratch = project.kind === "scratch";
+            const open = !scratch && (expandedProjects[project.id] ?? true);
+            const projectChats = scratch ? [] : projectTree.chats.filter((chat) => chat.projectId === project.id);
             return <div key={project.id} className="workspace-menu__project-group">
               <div className="workspace-menu__project-row" onContextMenu={(event) => handleWorkspaceContextMenu(event, project.id)}>
-                <button type="button" className="workspace-menu__project" onClick={() => { setExpandedProjects((p) => ({ ...p, [project.id]: !open })); void handleSelectProject(project.id); }}>
-                  <FolderOpen className="workspace-menu__project-icon" size={16} aria-hidden />
+                <button
+                  type="button"
+                  className="workspace-menu__project"
+                  aria-expanded={scratch ? undefined : open}
+                  onClick={() => {
+                    if (scratch) { void handleSelectProject(project.id); return; }
+                    setExpandedProjects((p) => ({ ...p, [project.id]: !open }));
+                  }}
+                >
+                  {project.missing
+                    ? <FolderX className="workspace-menu__project-icon" size={16} aria-hidden />
+                    : scratch ? <Blocks className="workspace-menu__project-icon" size={16} aria-hidden />
+                    : <FileCode2 className="workspace-menu__project-icon" size={16} aria-hidden />}
                   <span className="truncate">{project.name}</span>
                 </button>
-                <button
+                {scratch ? null : <button
                   type="button"
                   className="workspace-menu__project-new-chat"
                   onClick={(event) => { event.stopPropagation(); void handleNewChatForProject(project.id); }}
@@ -3271,7 +3375,7 @@ export function App() {
                   data-analytics-area="project"
                 >
                   <SquarePen size={14} aria-hidden />
-                </button>
+                </button>}
                 <button
                   type="button"
                   className="workspace-menu__project-remove"
@@ -3436,17 +3540,19 @@ export function App() {
           </div>
         </section>
       ) : showScratchEditor ? (
-        <section className="scratch-workspace-main col-span-full min-h-0 h-full overflow-hidden bg-[var(--gradient-rail)]">
-          <ScratchWorkspacePanel
-            projectId={bootstrap?.activeProjectId ?? null}
-            readProject={() => api.readScratchProject()}
-            saveProject={(bytesBase64, identity) =>
-              api.saveScratchProject({ bytesBase64, ...identity })
-            }
-            onFlushHandle={(flush) => {
-              scratchFlushRef.current = flush;
-            }}
+        <section className="col-start-1 relative min-w-0 min-h-0 h-full overflow-hidden border-r border-edge bg-[var(--color-editor-bg)]">
+          {/* A new key is a new mount: the editor reads its project once, so
+              switching workspaces has to give it one that reads again. */}
+          <ScratchEditor
+            key={bootstrap?.activeProjectId ?? "no-workspace"}
+            readProject={api.readScratchJson}
+            saveProject={saveScratchProject}
+            importAsset={importScratchAsset}
+            onDraggingChange={setScratchDragging}
+            flushRef={scratchFlushRef}
+            spriteHost={scratchSpriteHost}
           />
+          {emulatorSplitter}
         </section>
       ) : screen === "main" ? (
         <section
@@ -3728,24 +3834,7 @@ export function App() {
           </section> : null}
             </div>
           </div>
-          {showEmulatorPane ? (
-            <div
-              className={cn("chat-emulator-splitter", chatPaneResizing && "chat-emulator-splitter--active")}
-              role="separator"
-              tabIndex={0}
-              aria-label="Resize chat and emulator panels"
-              aria-orientation="vertical"
-              aria-valuemin={MIN_CHAT_PANE_WIDTH}
-              aria-valuemax={chatPaneResizeMax}
-              aria-valuenow={chatPaneWidth}
-              title="Drag to resize chat and emulator panels"
-              onPointerDown={handleChatPaneResizePointerDown}
-              onPointerMove={handleChatPaneResizePointerMove}
-              onPointerUp={handleChatPaneResizePointerUp}
-              onPointerCancel={handleChatPaneResizePointerUp}
-              onKeyDown={handleChatPaneResizeKeyDown}
-            />
-          ) : null}
+          {emulatorSplitter}
         </section>
       ) : (
         <section className="settings-page col-span-full min-h-0 overflow-auto">
@@ -3908,18 +3997,7 @@ export function App() {
       >
         <div className="flex min-h-0 flex-1 flex-col">
             <div className="flex min-h-0 flex-1 flex-col">
-              <EmulatorPanel
-                workspacePath={bootstrap?.workspaceRoot ?? ""}
-                workspaceProjectType={deployEligibility?.ok ? deployEligibility.projectType : null}
-                workspaceFaultReason={workspaceFaultReason}
-                workspaceFaultProblems={workspaceFaultProblems}
-                onAskAgentToFix={(problems) => void requestAgentWorkspaceRepair(problems)}
-                onRetryWorkspace={retryWorkspaceClassification}
-                widgetConfig={widgetConfigs.emulator}
-                widgetValuesByConfig={widgetValuesByConfig}
-                onWidgetValuesChange={updateWidgetValues}
-                onEmulatorConfigChange={acceptWidgetConfig}
-              />
+{emulatorPane}
             </div>
         </div>
       </aside> : null}

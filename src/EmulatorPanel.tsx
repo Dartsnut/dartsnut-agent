@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
-import { Camera, List, LoaderCircle, RotateCw, Square, Video, Volume2, VolumeX, X, ZoomIn } from "lucide-react";
+import { useEffect, useRef, useState, type MouseEvent, type Ref } from "react";
+import { Camera, Flag, List, LoaderCircle, RotateCw, Square, Video, Volume2, VolumeX, X, ZoomIn } from "lucide-react";
 import type { DeployFrameEvent, ProjectType, WidgetConfigSnapshot, WidgetFieldValues } from "@dartsnut/desktop-contracts";
 import {
   createHiddenVenvPrepDisplay,
@@ -15,6 +15,7 @@ import {
 } from "@dartsnut/emulator-protocol";
 import { cn } from "./cn";
 import { DART_LEGEND_INDEXES, resolveDartShortcut } from "./emulatorDarts";
+import { toDartCoord } from "./emulatorDartCoord";
 import {
   CAPTURE_ZOOMS,
   captureOutputSizes,
@@ -30,6 +31,7 @@ import {
   shouldShowWidgetParams,
   shouldShowWorkspaceFaultLabel,
 } from "./emulatorProjectUi";
+import { canControlScratchRun } from "./scratchRunControls";
 import { WorkspaceFaultLabel } from "./WorkspaceFaultLabel";
 import type { WorkspaceFaultReason } from "./workspaceFaultCopy";
 import { applyWidgetParamsAndReload, type WidgetValueStore } from "./widgetParams";
@@ -71,6 +73,25 @@ const emuToolbarBtn = "ui-toolbar-btn";
 
 const emuToolbarIconBtn = cn(emuToolbarBtn, "ui-toolbar-icon-btn");
 
+/**
+ * Physical keys that press the panel's buttons. Space stands in for A because a
+ * Scratch project authored to start on `space` has no other way to start on a
+ * device with six buttons — the engine applies the same alias.
+ */
+const EMULATOR_BUTTON_KEYS: Record<string, "A" | "B" | "UP" | "DOWN" | "LEFT" | "RIGHT"> = {
+  k: "A",
+  " ": "A",
+  l: "B",
+  w: "UP",
+  s: "DOWN",
+  a: "LEFT",
+  d: "RIGHT",
+  arrowup: "UP",
+  arrowdown: "DOWN",
+  arrowleft: "LEFT",
+  arrowright: "RIGHT",
+};
+
 const BRIDGE_DEBUG_PREFIX = "[bridge]";
 
 function isBridgeDebugStdout(entry: UiEmulatorLogEntry): boolean {
@@ -103,6 +124,10 @@ export type EmulatorPanelProps = {
   widgetValuesByConfig: WidgetValueStore;
   onWidgetValuesChange: (configKey: string, values: WidgetFieldValues) => void;
   onEmulatorConfigChange: (snapshot: WidgetConfigSnapshot) => void;
+  /** The block editor is mid-drag: the flag would start a run of a script still being written. */
+  scratchDragging?: boolean;
+  withScratchSave?: <T>(action: () => Promise<T>) => Promise<T | null>;
+  scratchSpriteHostRef?: Ref<HTMLDivElement>;
 };
 
 export function EmulatorPanel({
@@ -116,6 +141,9 @@ export function EmulatorPanel({
   widgetValuesByConfig,
   onWidgetValuesChange,
   onEmulatorConfigChange,
+  scratchDragging = false,
+  withScratchSave = (action) => action(),
+  scratchSpriteHostRef,
 }: EmulatorPanelProps) {
   const CANVAS_BASE_WIDTH = 588;
   const CANVAS_BASE_HEIGHT = 800;
@@ -179,14 +207,21 @@ export function EmulatorPanel({
     widgetConfig.status === "ready" &&
     configIsRelevant &&
     shouldShowWidgetParams(activeProjectType, widgetConfig.status);
-  const showDartLegend = activeProjectType === "game";
+  // A Scratch project takes darts too: on device they stand in for the pointer.
+  const showDartLegend = activeProjectType === "game" || activeProjectType === "scratch";
   const runningProcessWorkspaceMismatch = isRunningProcessWorkspaceMismatch(
     state.running,
     state.widgetPath,
     workspacePath,
   );
   const projectKindLabel =
-    activeProjectType === "widget" ? "Widget" : activeProjectType === "game" ? "Game" : "Unknown";
+    activeProjectType === "widget"
+      ? "Widget"
+      : activeProjectType === "game"
+        ? "Game"
+        : activeProjectType === "scratch"
+          ? "Scratch"
+          : "Unknown";
   const stoppedWithError = isEmulatorStoppedWithError(state);
   const venvPreparing = venvPrepDisplay.visible;
   const venvPrepMessage = venvPrepDisplay.message;
@@ -207,10 +242,13 @@ export function EmulatorPanel({
   // Start only: Reload has its own gate below, because reloading to the
   // selected workspace is the fix for a foreign-workspace panel.
   const canStartEmulator = canStartOrReloadEmulator(workspacePath, { workspaceFaulted });
+  const canControlRun = canControlScratchRun(activeProjectType, state.running, Boolean(frameSize));
+  const canGreenFlag = canControlRun && !scratchDragging;
   // Reloading back to the *selected* workspace is the fix for a panel pinned to
   // a foreign one, so that control must not inherit the fault gate.
   const canReloadCurrentWorkspace = canStartOrReloadEmulator(workspacePath);
   const [retryingWorkspace, setRetryingWorkspace] = useState(false);
+  const [retryingScratchSetup, setRetryingScratchSetup] = useState(false);
   const [askingAgentToFix, setAskingAgentToFix] = useState(false);
 
   useEffect(() => {
@@ -718,18 +756,12 @@ export function EmulatorPanel({
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
       if (event.repeat) return;
       const key = event.key.toLowerCase();
-      const buttonMap: Record<string, "A" | "B" | "UP" | "DOWN" | "LEFT" | "RIGHT"> = {
-        k: "A",
-        l: "B",
-        w: "UP",
-        s: "DOWN",
-        a: "LEFT",
-        d: "RIGHT",
-      };
-      if (buttonMap[key]) {
+      if (EMULATOR_BUTTON_KEYS[key]) {
+        // Space would otherwise scroll the panel.
+        event.preventDefault();
         void tauriClient.sendEmulatorCommand({
           type: "set_button",
-          button: buttonMap[key],
+          button: EMULATOR_BUTTON_KEYS[key],
           pressed: true,
         });
       }
@@ -744,18 +776,10 @@ export function EmulatorPanel({
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
       const key = event.key.toLowerCase();
-      const buttonMap: Record<string, "A" | "B" | "UP" | "DOWN" | "LEFT" | "RIGHT"> = {
-        k: "A",
-        l: "B",
-        w: "UP",
-        s: "DOWN",
-        a: "LEFT",
-        d: "RIGHT",
-      };
-      if (buttonMap[key]) {
+      if (EMULATOR_BUTTON_KEYS[key]) {
         void tauriClient.sendEmulatorCommand({
           type: "set_button",
-          button: buttonMap[key],
+          button: EMULATOR_BUTTON_KEYS[key],
           pressed: false,
         });
       }
@@ -768,17 +792,38 @@ export function EmulatorPanel({
     };
   }, []);
 
+  /**
+   * A control the backend refuses must not look like a dead button: the
+   * emulator answers `{ok:false,...}` for a command it does not accept, and the
+   * panel's own log is the place that shows up.
+   */
+  function sendRunControl(type: "green_flag" | "stop") {
+    const send = () => tauriClient.sendEmulatorCommand({ type });
+    const request = type === "green_flag" && !runningProcessWorkspaceMismatch ? withScratchSave(send) : send();
+    void request.then(
+      (reply) => {
+        if (reply?.ok === false) {
+          console.error(`emulator refused ${type}`, reply);
+        }
+      },
+      (error) => console.error(`emulator refused ${type}`, error),
+    );
+  }
+
   async function applyWidgetPathAndReload(nextPath: string) {
-    setEmulatorLogs([]);
-    await tauriClient.sendEmulatorCommand({ type: "set_path", path: nextPath });
-    await tauriClient.sendEmulatorCommand({ type: "reload_widget" });
-    try {
-      const nextConfig = await tauriClient.getWidgetConfig("emulator");
-      onEmulatorConfigChange(nextConfig);
-    } catch {
-      // Emulator state still reports reload failures.
-    }
-    setDartCoords(Array.from({ length: 12 }, () => null));
+    if (scratchDragging) return;
+    await withScratchSave(async () => {
+      setEmulatorLogs([]);
+      await tauriClient.sendEmulatorCommand({ type: "set_path", path: nextPath });
+      await tauriClient.sendEmulatorCommand({ type: "reload_widget" });
+      try {
+        const nextConfig = await tauriClient.getWidgetConfig("emulator");
+        onEmulatorConfigChange(nextConfig);
+      } catch {
+        // Emulator state still reports reload failures.
+      }
+      setDartCoords(Array.from({ length: 12 }, () => null));
+    });
   }
 
   /**
@@ -795,6 +840,14 @@ export function EmulatorPanel({
       await applyWidgetPathAndReload(workspacePath);
     } finally {
       setRetryingWorkspace(false);
+    }
+  }
+  async function retryScratchSetup() {
+    setRetryingScratchSetup(true);
+    try {
+      await applyWidgetPathAndReload(workspacePath);
+    } finally {
+      setRetryingScratchSetup(false);
     }
   }
 
@@ -852,23 +905,6 @@ export function EmulatorPanel({
     return { x, y };
   }
 
-  function toDartCoord(x: number, y: number) {
-    const DART_OFFSET_X = 38;
-    const DART_OFFSET_Y = 38;
-    const SCALE_FACTOR = 4;
-    const DART_COORD_SCALE = 299;
-    const DART_COORD_OFFSET = 1800;
-    if (x < DART_OFFSET_X || x > DART_OFFSET_X + 512 || y < DART_OFFSET_Y || y > DART_OFFSET_Y + 512) {
-      return null;
-    }
-    const boardX = Math.floor((x - DART_OFFSET_X) / SCALE_FACTOR);
-    const boardY = Math.floor((y - DART_OFFSET_Y) / SCALE_FACTOR);
-    return {
-      x: boardX * DART_COORD_SCALE + DART_COORD_OFFSET,
-      y: boardY * DART_COORD_SCALE + DART_COORD_OFFSET,
-    };
-  }
-
   return (
     <section className="flex h-full min-h-0 flex-col bg-[var(--color-emulator-bg)] text-[var(--color-emulator-text)]">
       {showWorkspaceFault && workspaceFaultReason ? (
@@ -881,7 +917,10 @@ export function EmulatorPanel({
           askingAgent={askingAgentToFix}
         />
       ) : null}
-      <div className="relative flex min-h-0 flex-1 flex-col items-stretch justify-start gap-0 overflow-hidden p-0 text-[var(--color-emulator-canvas-hint)]">
+      <div className={cn(
+        "relative flex min-h-0 flex-col items-stretch justify-start gap-0 p-0 text-[var(--color-emulator-canvas-hint)]",
+        scratchSpriteHostRef ? "overflow-x-hidden overflow-y-auto" : "flex-1 overflow-hidden",
+      )}>
         {runningProcessWorkspaceMismatch ? (
           <div
             className={cn(
@@ -894,7 +933,7 @@ export function EmulatorPanel({
             <button
               type="button"
               className="shrink-0 rounded-md border border-[rgba(245,158,11,0.5)] bg-[rgba(245,158,11,0.14)] px-2 py-1 text-[11px] font-medium text-[var(--color-warning-text)] transition-colors hover:bg-[rgba(245,158,11,0.24)] disabled:cursor-not-allowed disabled:opacity-50"
-              disabled={!canReloadCurrentWorkspace}
+              disabled={!canReloadCurrentWorkspace || scratchDragging}
               onClick={() => void applyWidgetPathAndReload(workspacePath)}
             >
               Reload current workspace
@@ -962,7 +1001,10 @@ export function EmulatorPanel({
             </div>
           </div>
         ) : null}
-        <div className="box-border flex min-h-0 min-w-0 w-full flex-1 flex-row items-center justify-center gap-2 overflow-hidden p-0">
+        <div className={cn(
+          "box-border flex min-h-0 min-w-0 w-full flex-row items-center justify-center gap-2 p-0",
+          scratchSpriteHostRef ? "shrink-0" : "flex-1 overflow-hidden",
+        )}>
           <div className="flex shrink-0 flex-col items-center gap-2 p-2">
             <div className="emulator-canvas-frame relative">
             <canvas
@@ -1028,6 +1070,23 @@ export function EmulatorPanel({
                 <span className="min-w-0 truncate">{venvPrepMessage}</span>
               </div>
             ) : null}
+            {state.widgetType === "scratch" && state.scratchSetupError ? (
+              <div
+                className="absolute inset-x-3 bottom-3 z-20 rounded-md border border-[var(--color-error-border)] bg-[var(--color-error-bg)] p-3 text-left text-xs text-[var(--color-error-text)] shadow-lg"
+                role="alert"
+              >
+                <div className="font-semibold">Scratch engine setup failed</div>
+                <div className="mt-1 break-words">{state.scratchSetupError}</div>
+                <button
+                  type="button"
+                  className={cn(emuToolbarBtn, "mt-2")}
+                  disabled={retryingScratchSetup}
+                  onClick={() => void retryScratchSetup()}
+                >
+                  {retryingScratchSetup ? "Retrying…" : "Retry setup"}
+                </button>
+              </div>
+            ) : null}
             {showStaleFrameMarker ? (
               <div
                 className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-2 border-b border-[var(--color-error-border)] bg-[var(--color-error-bg)] px-3 py-1 text-[10px] font-medium uppercase tracking-wide text-[var(--color-error-text)]"
@@ -1037,6 +1096,37 @@ export function EmulatorPanel({
                 Stale frame — workspace no longer runs
               </div>
             ) : null}
+            </div>
+            <div
+              className={cn(
+                "shrink-0 flex-row items-center justify-center gap-1.5 pb-0.5 [app-region:no-drag] [-webkit-app-region:no-drag]",
+                activeProjectType === "scratch" ? "flex" : "hidden",
+              )}
+            >
+              <button
+                type="button"
+                className={cn(emuToolbarIconBtn, "h-6 w-6")}
+                disabled={!canGreenFlag}
+                onClick={() => sendRunControl("green_flag")}
+                aria-label="Green flag"
+                data-analytics-id="emulator_green_flag"
+                data-analytics-area="emulator"
+                title="Green flag"
+              >
+                <Flag size={14} aria-hidden />
+              </button>
+              <button
+                type="button"
+                className={cn(emuToolbarIconBtn, "h-6 w-6")}
+                disabled={!canControlRun}
+                onClick={() => sendRunControl("stop")}
+                aria-label="Stop"
+                data-analytics-id="emulator_stop"
+                data-analytics-area="emulator"
+                title="Stop"
+              >
+                <Square size={12} fill="currentColor" aria-hidden />
+              </button>
             </div>
             <div className="box-border m-0 flex w-full max-w-[310px] shrink-0 flex-row items-center justify-center gap-2.5 self-stretch px-1 pb-1 pt-0.5 text-center text-[11px] tabular-nums text-[var(--color-state-line)]">
               {venvPreparing ? (
@@ -1062,7 +1152,7 @@ export function EmulatorPanel({
             <button
               type="button"
               className={emuToolbarIconBtn}
-              disabled={!canStartEmulator}
+              disabled={!canStartEmulator || scratchDragging || retryingScratchSetup}
               onClick={() => void applyWidgetPathAndReload(workspacePath)}
               aria-label="Start or reload"
               data-analytics-id="emulator_start_reload"
@@ -1217,6 +1307,7 @@ export function EmulatorPanel({
           </div>
         ) : null}
       </div>
+      {scratchSpriteHostRef ? <div ref={scratchSpriteHostRef} className="flex min-h-0 flex-[1_0_96px] flex-col empty:hidden" /> : null}
       {zoomOpen ? (
         <div
           className="fixed inset-0 z-[2000] flex items-center justify-center bg-[var(--color-zoom-overlay)]"

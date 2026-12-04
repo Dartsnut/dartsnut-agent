@@ -77,7 +77,7 @@ export interface BootstrapState {
   projectKind: ProjectKind | null;
 }
 
-export interface ProjectRecord { id: string; name: string; folderPath: string; createdAt: string; updatedAt: string; lastOpenedAt: string; }
+export interface ProjectRecord { id: string; name: string; folderPath: string; createdAt: string; updatedAt: string; lastOpenedAt: string; kind: ProjectKind | null; missing: boolean; }
 export interface ChatRecord { id: string; projectId: string; title: string; createdAt: string; updatedAt: string; archivedAt?: string; }
 export interface ProjectTree { projects: ProjectRecord[]; chats: ChatRecord[]; }
 export interface ProjectCreateRequest {

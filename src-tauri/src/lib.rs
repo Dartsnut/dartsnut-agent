@@ -1,11 +1,12 @@
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 use tauri_plugin_window_state::StateFlags;
+use tokio::sync::oneshot;
 
 pub mod agent;
 pub mod api_format;
 pub mod commands;
+pub mod control_file;
 pub mod deploy;
 pub mod desktop_commands;
 pub mod emulator;
@@ -28,6 +29,133 @@ pub fn ensure_rustls_crypto_provider() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
+}
+
+#[cfg(target_os = "macos")]
+const QUIT_MENU_ID: &str = "quit-with-scratch-flush";
+
+#[derive(Default)]
+pub(crate) struct QuitState {
+    // Native cannot prove the renderer has discarded a previously read manifest.
+    scratch_opened: bool,
+    phase: QuitPhase,
+}
+
+#[derive(Default)]
+enum QuitPhase {
+    #[default]
+    Idle,
+    Flushing(Option<oneshot::Sender<bool>>),
+    Finishing,
+    Exiting(i32),
+}
+
+impl QuitState {
+    fn begin(&mut self) -> Option<oneshot::Receiver<bool>> {
+        if !matches!(self.phase, QuitPhase::Idle) {
+            return None;
+        }
+        let (sender, receiver) = oneshot::channel();
+        self.phase = QuitPhase::Flushing(Some(sender));
+        Some(receiver)
+    }
+
+    pub(crate) fn expose_scratch_project(&mut self) -> bool {
+        if !matches!(self.phase, QuitPhase::Idle) {
+            return false;
+        }
+        self.scratch_opened = true;
+        true
+    }
+
+    pub(crate) fn acknowledge(&mut self, saved: bool) {
+        if let QuitPhase::Flushing(reply) = &mut self.phase {
+            if let Some(reply) = reply.take() {
+                let _ = reply.send(saved);
+            }
+        }
+    }
+
+    fn resolve(&mut self, saved: bool) -> bool {
+        self.phase = if saved { QuitPhase::Finishing } else { QuitPhase::Idle };
+        saved
+    }
+
+    fn after_timeout(&mut self, reply: &mut oneshot::Receiver<bool>) -> Option<bool> {
+        use oneshot::error::TryRecvError;
+        // The ack takes this same lock, so a refusal racing the timeout wins.
+        match reply.try_recv() {
+            Ok(saved) => Some(self.resolve(saved)),
+            Err(TryRecvError::Empty) if self.scratch_opened => None,
+            Err(TryRecvError::Empty) => Some(self.resolve(true)),
+            Err(TryRecvError::Closed) => Some(self.resolve(false)),
+        }
+    }
+
+    fn allows_exit(&self, code: Option<i32>) -> bool {
+        matches!(self.phase, QuitPhase::Exiting(expected) if code == Some(expected))
+    }
+}
+
+fn begin_quit(app: &tauri::AppHandle) -> Option<oneshot::Receiver<bool>> {
+    let state = app.state::<commands::AppState>();
+    let mut quit = state.quit.lock().unwrap();
+    quit.begin()
+}
+
+async fn wait_for_quit_flush(app: &tauri::AppHandle, mut reply: oneshot::Receiver<bool>) -> bool {
+    let state = app.state::<commands::AppState>();
+    let emitted = app
+        .emit("app:flush-before-quit", ())
+        .map_err(|error| {
+            tracing::warn!(%error, "Could not request a Scratch flush before quitting");
+        })
+        .is_ok();
+    if emitted {
+        if let Ok(saved) = tokio::time::timeout(Duration::from_secs(3), &mut reply).await {
+            return state.quit.lock().unwrap().resolve(saved.unwrap_or(false));
+        }
+    }
+    {
+        let mut quit = state.quit.lock().unwrap();
+        if let Some(saved) = quit.after_timeout(&mut reply) {
+            return saved;
+        }
+        if !emitted {
+            return quit.resolve(false);
+        }
+    }
+    // A renderer that received a manifest could still be writing its archive.
+    let saved = reply.await.unwrap_or(false);
+    let mut quit = state.quit.lock().unwrap();
+    quit.resolve(saved)
+}
+
+fn cancel_quit(app: &tauri::AppHandle) {
+    let state = app.state::<commands::AppState>();
+    state.quit.lock().unwrap().resolve(false);
+}
+
+async fn finish_quit(app: &tauri::AppHandle, code: i32) {
+    shutdown_resources(app).await;
+    app.state::<commands::AppState>().quit.lock().unwrap().phase = QuitPhase::Exiting(code);
+    if code == tauri::RESTART_EXIT_CODE {
+        app.request_restart();
+    } else {
+        app.exit(code);
+    }
+}
+
+fn request_quit(app: &tauri::AppHandle, code: i32) {
+    let Some(reply) = begin_quit(app) else {
+        return;
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if wait_for_quit_flush(&app, reply).await {
+            finish_quit(&app, code).await;
+        }
+    });
 }
 
 async fn shutdown_resources(app: &tauri::AppHandle) {
@@ -111,41 +239,20 @@ pub fn run() {
         )
         .plugin(tauri_plugin_process::init())
         .manage(commands::AppState::default())
+        .on_menu_event(|app, event| {
+            #[cfg(target_os = "macos")]
+            if event.id().as_ref() == QUIT_MENU_ID {
+                request_quit(app, 0);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        })
         .on_window_event(|window, event| {
             let WindowEvent::CloseRequested { api, .. } = event else {
                 return;
             };
-            let app = window.app_handle().clone();
-            let state = app.state::<commands::AppState>();
-            // CloseRequested is allowed to destroy the last window immediately.
-            // Hold it until Rust has stopped widget descendants and shared memory.
-            if state.quit_cleanup_started.swap(true, Ordering::SeqCst) {
-                return;
-            }
             api.prevent_close();
-            let window = window.clone();
-            tauri::async_runtime::spawn(async move {
-                // Ask the renderer to flush a pending editor save before the
-                // webview goes away. Closing the window destroys it, so
-                // `pagehide` in the renderer is not a reliable place to save.
-                let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-                {
-                    let state = app.state::<commands::AppState>();
-                    // Bind the guard before the block ends: the `if let`
-                    // temporary would otherwise outlive `state` and be dropped
-                    // after it.
-                    let slot = state.quit_flush.try_lock().ok();
-                    if let Some(mut slot) = slot {
-                        *slot = Some(tx);
-                    }
-                }
-                let _ = app.emit("app:flush-before-quit", ());
-                // Best effort: a renderer that is already gone must not hold the
-                // quit for long, and an autosave writes quickly.
-                let _ = tokio::time::timeout(Duration::from_secs(3), rx).await;
-                shutdown_resources(&app).await;
-                let _ = window.close();
-            });
+            request_quit(window.app_handle(), 0);
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_bootstrap_state,
@@ -172,8 +279,9 @@ pub fn run() {
             desktop_commands::open_startup_logs,
             desktop_commands::open_workspace_folder,
             commands::scratch_flush_ack,
-            scratch_project::read_scratch_project,
-            scratch_project::save_scratch_project,
+            commands::read_scratch_json_for_editor,
+            scratch_project::save_scratch_json,
+            scratch_project::import_scratch_asset,
             desktop_commands::copy_startup_diagnostics,
             desktop_commands::reset_renderer_state,
             desktop_commands::restart_app,
@@ -221,6 +329,27 @@ pub fn run() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::menu::{MenuItem, MenuItemKind};
+
+                // AppKit's predefined Quit calls terminate: without an ExitRequested event.
+                let menu = handle.menu().ok_or("macOS application menu missing")?;
+                let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() else {
+                    return Err("macOS app submenu missing".into());
+                };
+                let index = app_menu.items()?.len().checked_sub(1).ok_or("macOS app submenu empty")?;
+                let Some(MenuItemKind::Predefined(quit)) = app_menu.remove_at(index)? else {
+                    return Err("macOS Quit menu item missing".into());
+                };
+                app_menu.append(&MenuItem::with_id(
+                    &handle,
+                    QUIT_MENU_ID,
+                    quit.text()?,
+                    true,
+                    Some("Cmd+Q"),
+                )?)?;
+            }
             commands::start_workspace_monitor(handle.clone());
             let runtime = handle.state::<commands::AppState>().runtime.clone();
             runtime.start(handle);
@@ -232,29 +361,62 @@ pub fn run() {
             let RunEvent::ExitRequested { api, code, .. } = event else {
                 return;
             };
-            let state = app.state::<commands::AppState>();
-            // Menu/app exits do not necessarily produce WindowEvent::CloseRequested.
-            // Prevent exit, perform identical cleanup, then request exit again; the
-            // second event observes the guard and is allowed through.
-            if state.quit_cleanup_started.swap(true, Ordering::SeqCst) {
+            if app
+                .state::<commands::AppState>()
+                .quit
+                .lock()
+                .unwrap()
+                .allows_exit(code)
+            {
                 return;
             }
             api.prevent_exit();
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                shutdown_resources(&app).await;
-                app.exit(code.unwrap_or(0));
-            });
+            request_quit(app, code.unwrap_or(0));
         });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::DEFAULT_RUST_LOG;
+    use super::{QuitPhase, QuitState, DEFAULT_RUST_LOG};
     use std::io::{self, Write};
     use std::sync::{Arc, Mutex};
     use tracing_subscriber::fmt::MakeWriter;
     use tracing_subscriber::EnvFilter;
+
+    #[test]
+    fn refused_flush_blocks_duplicate_requests_and_can_be_retried() {
+        let mut quit = QuitState::default();
+        let mut reply = quit.begin().unwrap();
+        assert!(quit.begin().is_none());
+        assert!(!quit.allows_exit(Some(0)));
+        quit.acknowledge(false);
+        assert_eq!(quit.after_timeout(&mut reply), Some(false));
+
+        let mut retry = quit.begin().unwrap();
+        quit.acknowledge(true);
+        assert_eq!(quit.after_timeout(&mut retry), Some(true));
+        assert!(quit.begin().is_none());
+        assert!(!quit.allows_exit(Some(0)));
+        quit.phase = QuitPhase::Exiting(tauri::RESTART_EXIT_CODE);
+        assert!(!quit.allows_exit(Some(0)));
+        assert!(quit.allows_exit(Some(tauri::RESTART_EXIT_CODE)));
+    }
+
+    #[test]
+    fn only_a_renderer_without_a_loaded_editor_may_time_out() {
+        let mut startup = QuitState::default();
+        let mut reply = startup.begin().unwrap();
+        assert!(!startup.expose_scratch_project());
+        assert_eq!(startup.after_timeout(&mut reply), Some(true));
+
+        let mut editing = QuitState::default();
+        assert!(editing.expose_scratch_project());
+        let mut reply = editing.begin().unwrap();
+        assert_eq!(editing.after_timeout(&mut reply), None);
+        assert!(editing.begin().is_none());
+        editing.acknowledge(true);
+        assert_eq!(editing.after_timeout(&mut reply), Some(true));
+    }
 
     #[derive(Clone)]
     struct Capture(Arc<Mutex<Vec<u8>>>);

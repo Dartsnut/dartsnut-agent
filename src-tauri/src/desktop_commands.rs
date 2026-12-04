@@ -509,7 +509,8 @@ pub fn reset_renderer_state(app: AppHandle, _payload: Option<Value>) -> Result<(
 }
 #[tauri::command]
 pub fn restart_app(app: AppHandle, _payload: Option<Value>) -> Result<(), String> {
-    app.restart()
+    crate::request_quit(&app, tauri::RESTART_EXIT_CODE);
+    Ok(())
 }
 fn command_payload(payload: Option<Value>) -> Option<Value> {
     let value = payload?;
@@ -572,19 +573,31 @@ pub async fn install_app_update_now(
     app: AppHandle,
     state: tauri::State<'_, crate::commands::AppState>,
 ) -> Result<Value, String> {
-    let pending = state
-        .update
-        .lock()
-        .map_err(|_| "updater state unavailable")?;
-    let Some(update) = pending.update.clone() else {
-        return Ok(json!({"ok":false,"reason":"not_ready"}));
+    let (update, bytes) = {
+        let pending = state
+            .update
+            .lock()
+            .map_err(|_| "updater state unavailable")?;
+        let (Some(update), Some(bytes)) = (&pending.update, &pending.bytes) else {
+            return Ok(json!({"ok":false,"reason":"not_ready"}));
+        };
+        (update.clone(), bytes.clone())
     };
-    let Some(bytes) = pending.bytes.clone() else {
-        return Ok(json!({"ok":false,"reason":"not_ready"}));
+    let Some(reply) = crate::begin_quit(&app) else {
+        return Ok(json!({"ok":false,"reason":"cancelled"}));
     };
-    drop(pending);
-    update.install(&bytes).map_err(|error| error.to_string())?;
-    app.restart()
+    if !crate::wait_for_quit_flush(&app, reply).await {
+        return Ok(json!({"ok":false,"reason":"cancelled"}));
+    }
+    // The Windows installer may exit this process directly.
+    #[cfg(target_os = "windows")]
+    crate::shutdown_resources(&app).await;
+    if let Err(error) = update.install(&bytes) {
+        crate::cancel_quit(&app);
+        return Err(error.to_string());
+    }
+    crate::finish_quit(&app, tauri::RESTART_EXIT_CODE).await;
+    Ok(ok())
 }
 #[tauri::command]
 pub async fn download_app_update(
@@ -870,22 +883,7 @@ pub async fn emulator_command(
     let Some(kind) = command.get("type").and_then(Value::as_str) else {
         return Ok(json!({"ok":false,"error":"command type is required"}));
     };
-    let supported = [
-        "set_path",
-        "set_params",
-        "stop_widget",
-        "shutdown",
-        "reload_widget",
-        "set_audio_muted",
-        "set_button",
-        "throw_dart",
-        "remove_dart_at",
-        "clear_darts",
-        "capture_screenshot",
-        "start_gif_recording",
-        "stop_gif_recording",
-    ];
-    if !supported.contains(&kind) {
+    if !crate::emulator::supports_command(kind) {
         return Ok(unsupported("emulator_command"));
     }
     let workspace = state

@@ -1,0 +1,8 @@
+# 0003 — Unsupported Scratch content is stripped at open, behind a backup
+**Superseded by 0006.** Kept for the reasoning, not the decision.
+
+Third-party `.sb3` projects routinely carry blocks the engine cannot run: extension opcodes, key hats whose key the device does not have, microphone and loudness hats. Rather than refuse them or carry them inert, the guarded open path takes a backup of the workspace `.sb3` in `.dartsnut/backups/` and rewrites the workspace `.sb3` without that content: an unsupported hat takes its whole script with it, an unsupported stack block is removed and its neighbours spliced, an unsupported reporter leaves its input at the block's default. A notice then names the backup and the counts. If the backup cannot be written, the workspace does not open.
+
+*Considered options:* keep the unsupported blocks and mark them inert (rejected — the editor must then render triggers it cannot offer, and dead scripts accumulate with no way to remove them); refuse the project at open (rejected — most real projects carry at least one extension); strip without a backup (rejected — the removed content becomes unrecoverable).
+
+*Consequences:* opening a third-party project transforms it permanently, so the hidden backup is the only copy of what was removed and must be excluded from the deploy archive (which otherwise ships the whole workspace folder). The device's install-time refusal of unsupported payloads becomes unreachable through the app — the open-time strip is now the earlier, cheaper place for that answer. The strip runs in Rust at the file boundary, so the block vocabulary must reach Rust too: it is generated from the engine's table and embedded, not hand-written a third time.

@@ -1,0 +1,977 @@
+/* The Scratch editor surface: block shapes are CSS, not canvas, so text stays selectable and
+   the noop mark is a real element rather than a pixel filter. Colours come from the generated
+   palette; nothing here hard-codes a category colour. */
+
+.sb-editor {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--color-surface-elevated, #191f2b);
+  color: var(--color-text-primary, #e2e8f0);
+  font: 500 12px/1.5 "Helvetica Neue", Arial, system-ui, sans-serif;
+}
+
+.sb-editor__bar {
+  position: relative;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--color-border);
+  font-size: 12px;
+  /* Tauri handles header dragging from DOM events. Keep the underlying titlebar drag layer out of this row. */
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.sb-editor__file {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-editor__note {
+  margin-left: auto;
+  color: var(--color-text-muted, #aebacd);
+  font-size: 11px;
+}
+
+.sb-editor__body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+}
+
+.sb-categories {
+  width: 66px;
+  flex: none;
+  overflow-y: auto;
+  padding: 6px 4px;
+  border-right: 1px solid var(--color-border);
+  background: var(--color-bg-page, #111827);
+}
+.sb-category {
+  display: flex;
+  min-height: 44px;
+  width: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 10px;
+  line-height: 1.15;
+  text-align: center;
+  cursor: pointer;
+}
+.sb-category__swatch {
+  width: 16px;
+  height: 16px;
+  border: 1px solid rgb(0 0 0 / 15%);
+  border-radius: 50%;
+}
+.sb-category:hover,
+.sb-category[aria-current="true"],
+.sb-target:hover {
+  background: var(--color-surface-elevated-hover, #263145);
+}
+.sb-category[aria-current="true"] {
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1px var(--color-border-accent);
+}
+.sb-category:focus-visible,
+.sb-target:focus-visible {
+  outline: 2px solid var(--color-focus-ring-border);
+  outline-offset: -2px;
+}
+.sb-targets {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-bg-page, #111827);
+  color: var(--color-text-primary, #e2e8f0);
+  font: 500 12px/1.4 "Helvetica Neue", Arial, system-ui, sans-serif;
+}
+.sb-targets--inline {
+  flex: 0 0 clamp(100px, 21vh, 160px);
+}
+.sb-targets__info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  font-weight: 700;
+}
+.sb-targets__info input {
+  width: min(180px, 70%);
+  min-width: 0;
+  padding: 3px 9px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface-elevated);
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+}
+.sb-targets__info input:disabled {
+  opacity: 0.55;
+}
+.sb-targets__error {
+  margin: 0 0 4px;
+  color: var(--color-error-text, #f87171);
+}
+.sb-targets__assets {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.sb-targets__asset {
+  padding: 3px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  background: var(--color-surface-elevated);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.sb-targets__asset:disabled { opacity: 0.5; cursor: default; }
+.sb-targets__file { display: none; }
+.sb-target-action {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #855cd6;
+  color: white;
+  cursor: pointer;
+}
+.sb-target-action--add {
+  inset-inline-end: 0;
+  bottom: 0;
+  width: 36px;
+  height: 36px;
+  gap: 1px;
+}
+.sb-target-action--delete {
+  inset-inline-end: 0;
+  top: 0;
+  width: 24px;
+  height: 24px;
+  box-shadow: 0 0 0 2px var(--color-bg-page, #111827);
+}
+.sb-target-action:hover:not(:disabled) {
+  background: #7149c2;
+}
+.sb-target-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.sb-target-action:focus-visible,
+.sb-targets__info input:focus-visible {
+  outline: 2px solid var(--color-focus-ring-border);
+  outline-offset: 2px;
+}
+.sb-targets__body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  align-items: stretch;
+  gap: 10px;
+}
+.sb-targets__list {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  padding-inline-end: 44px;
+}
+.sb-targets__sprites {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  align-content: start;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: 6px;
+  overflow: auto;
+}
+.sb-targets__tile {
+  position: relative;
+  min-width: 0;
+}
+.sb-targets__tile:has(.sb-target-action--delete) .sb-target {
+  padding-inline-end: 28px;
+}
+.sb-targets__stage {
+  flex: 0 0 74px;
+  align-self: flex-start;
+  padding-left: 9px;
+  border-left: 1px solid var(--color-border);
+}
+.sb-target {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 5px 7px;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface-elevated);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-target[aria-pressed="true"] {
+  border-color: var(--color-neon-coral, #ff785b);
+  background: var(--color-surface-elevated-hover);
+  font-weight: 700;
+}
+.sb-targets__tile[data-drop-active="true"] .sb-target {
+  border-color: var(--color-focus-ring-border, #60a5fa);
+  background: var(--color-surface-elevated-hover, #263145);
+  box-shadow: inset 0 0 0 1px var(--color-focus-ring-border, #60a5fa);
+}
+.sb-targets__tile[data-sprite-drop] .sb-target:disabled {
+  pointer-events: none;
+}
+.sb-target:disabled {
+  cursor: default;
+}
+
+.sb-editor__save {
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  padding: 2px 10px;
+  background: var(--color-bg-page, #111827);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.sb-editor__save:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.sb-editor__save-error {
+  color: var(--color-error-text, #f87171);
+  font-size: 11px;
+}
+
+/* Dragging from the palette (#38). The pointer is tracked on the window, so the
+   palette entry must not start a text selection or a scroll on the way out. */
+.sb-palette__drag {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.sb-editor--dragging .sb-palette__drag {
+  cursor: grabbing;
+}
+.sb-ghost {
+  position: fixed;
+  z-index: 40;
+  pointer-events: none;
+  filter: drop-shadow(2px 3px 2px rgb(0 0 0 / 30%));
+}
+
+/* The gap a drop opens. The marker is a real block in the flow, so everything
+   beneath it moves by exactly its height, the way scratch-blocks' insertion
+   marker does. */
+.sb-marker {
+  opacity: 0.2;
+  pointer-events: none;
+}
+.sb-marker .sb-block {
+  --sb-fill: var(--color-text-primary, #000) !important;
+  --sb-stroke: transparent;
+  --sb-stroke-width: 0px;
+}
+.sb-marker :is(.sb-text, .sb-field, .sb-slot, .sb-block-icon, .sb-noop) {
+  visibility: hidden;
+}
+
+.sb-palette {
+  position: relative;
+  width: clamp(154px, 34%, 224px);
+  flex: none;
+  overflow-y: auto;
+  border-right: 1px solid var(--color-border);
+  padding: 8px 12px 16px;
+}
+.sb-group {
+  margin-bottom: 24.3px;
+}
+.sb-group:last-child {
+  min-height: 100%;
+  margin-bottom: 0;
+}
+.sb-group__title {
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.sb-group__blocks {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 13.5px;
+}
+
+.sb-data__create {
+  width: 100%;
+  min-height: 27px;
+  padding: 4px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--color-surface-elevated);
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+}
+.sb-data__create:hover {
+  background: var(--color-surface-elevated-hover);
+}
+.sb-data__create:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.sb-data__create--list {
+  margin-top: 24.3px;
+}
+.sb-data summary {
+  margin-bottom: 6px;
+  cursor: pointer;
+}
+.sb-data fieldset {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+
+.sb-data {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0 0 13.5px;
+  padding: 0;
+  border: 0;
+}
+.sb-data__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sb-data label {
+  display: block;
+}
+.sb-data :is(select, input[type="text"]) {
+  display: block;
+  width: 100%;
+  padding: 3px 4px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--color-bg-page);
+  color: inherit;
+  font: inherit;
+}
+.sb-data__form {
+  display: grid;
+  gap: 6px;
+}
+.sb-data__value {
+  display: block;
+  max-height: 6em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.sb-data__warning {
+  margin: 0;
+  color: var(--color-warning-text, #ffd08a);
+}
+
+/* ---- new variable / list dialog ---- */
+
+.sb-dialog-overlay {
+  position: fixed;
+  z-index: 1000;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(12, 10, 9, 0.62);
+  backdrop-filter: blur(6px);
+}
+.sb-dialog {
+  width: min(380px, 100%);
+  display: grid;
+  gap: 16px;
+  padding: 22px 22px 18px;
+  border: 1px solid var(--color-border-strong, var(--color-border));
+  border-top: 4px solid var(--sb-dialog-accent);
+  border-radius: 20px;
+  background: var(--color-surface-elevated, #221c19);
+  color: var(--color-text-primary, #f3e9e0);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+}
+.sb-sprite-dialog {
+  --sb-dialog-accent: var(--color-neon-coral, #ff785b);
+  position: fixed;
+  inset: 0;
+  width: min(380px, calc(100% - 32px));
+  margin: auto;
+}
+.sb-sprite-dialog:not([open]) {
+  display: none;
+}
+.sb-sprite-dialog::backdrop {
+  background: rgba(12, 10, 9, 0.62);
+}
+.sb-sprite-dialog form {
+  display: grid;
+  gap: 16px;
+}
+.sb-dialog--variable {
+  --sb-dialog-accent: #ff8c1a;
+}
+.sb-dialog--list {
+  --sb-dialog-accent: #ff661a;
+}
+.sb-dialog__title {
+  margin: 0;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.sb-dialog__label {
+  display: grid;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-muted, #b8a89e);
+}
+.sb-dialog__input {
+  width: 100%;
+  padding: 9px 11px;
+  border: 1px solid var(--color-border-strong, var(--color-border));
+  border-radius: 10px;
+  background: var(--color-bg-page, #1c1715);
+  color: inherit;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  outline: none;
+}
+.sb-dialog__input:focus-visible {
+  border-color: var(--sb-dialog-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sb-dialog-accent) 28%, transparent);
+}
+.sb-dialog__scope {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.sb-dialog__scope legend {
+  padding: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-muted, #b8a89e);
+}
+.sb-dialog__option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.sb-dialog__option--on {
+  border-color: color-mix(in srgb, var(--sb-dialog-accent) 60%, var(--color-border));
+  background: color-mix(in srgb, var(--sb-dialog-accent) 10%, transparent);
+}
+.sb-dialog__option input {
+  margin: 0;
+  accent-color: var(--sb-dialog-accent);
+}
+.sb-dialog__option span {
+  display: grid;
+  gap: 1px;
+}
+.sb-dialog__option strong {
+  font-size: 13px;
+  font-weight: 650;
+}
+.sb-dialog__option small {
+  font-size: 11px;
+  color: var(--color-text-muted, #b8a89e);
+}
+.sb-dialog__error {
+  margin: 0;
+  color: var(--color-warning-text, #ffd08a);
+  font-size: 12px;
+}
+.sb-dialog__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+.sb-dialog__cancel,
+.sb-dialog__confirm {
+  min-height: 34px;
+  padding: 0 16px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.sb-dialog__cancel {
+  background: transparent;
+  color: var(--color-text-muted, #b8a89e);
+}
+.sb-dialog__cancel:hover {
+  background: var(--color-surface-elevated-hover, rgba(255, 255, 255, 0.06));
+  color: var(--color-text-primary, #f3e9e0);
+}
+.sb-dialog__confirm {
+  background: var(--sb-dialog-accent);
+  color: #2a1400;
+}
+.sb-dialog__confirm:hover {
+  filter: brightness(1.08);
+}
+.sb-dialog :is(button, input, label):focus-visible {
+  box-shadow: var(--shadow-focus-ring, 0 0 0 3px color-mix(in srgb, var(--sb-dialog-accent) 28%, transparent));
+  outline: none;
+}
+
+.sb-field.sb-field--missing {
+  border: 1px solid #ffd08a;
+  border-radius: 4px;
+  background: #4a2a00;
+  color: #fff0d4;
+}
+
+.sb-script-pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.sb-noop-legend {
+  flex: none;
+  margin: 0;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface-elevated);
+  color: var(--color-warning-text, #ffd08a);
+}
+
+.sb-canvas-wrap {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  background-color: var(--color-bg-page, #111827);
+  background-image: radial-gradient(var(--color-border) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+.sb-canvas {
+  position: relative;
+  min-width: 100%;
+  min-height: 100%;
+}
+.sb-script {
+  position: absolute;
+}
+
+.sb-canvas [data-block-id] {
+  cursor: grab;
+  touch-action: none;
+}
+.sb-canvas .sb-block--carried {
+  visibility: hidden;
+}
+.sb-canvas--measuring .sb-marker {
+  display: none;
+}
+
+/* ---- blocks ----
+
+   DOM fields sit over the sampled CSS outlines at Scratch GUI's default zoom. */
+
+.sb-block {
+  --sb-fill: #4c97ff;
+  --sb-secondary: #4280d7;
+  --sb-edge: #3373cc;
+  --sb-stroke: color-mix(in srgb, var(--sb-fill) 50%, #777);
+  --sb-stroke-width: 0.675px;
+  --sb-radius: 2.7px;
+  --sb-outline: none;
+  position: relative;
+  z-index: 0;
+  display: block;
+  width: fit-content;
+  color: #fff;
+  font: 500 10.8px/16px "Helvetica Neue", Helvetica, Arial, sans-serif;
+}
+
+.sb-block--hat {
+  --sb-hat-w: var(--sb-hat-width);
+  min-width: var(--sb-hat-width);
+}
+.sb-block--hat > .sb-bar {
+  min-height: calc(32.4px + var(--sb-hat-height));
+  padding-top: calc(2.7px + var(--sb-hat-height));
+}
+
+.sb-block--reporter,
+.sb-block--menu {
+  --sb-radius: 999px;
+}
+.sb-block--boolean {
+  --sb-point: 13.5px;
+}
+.sb-block--boolean,
+.sb-slot--boolean {
+  --sb-radius: 0;
+  --sb-outline: polygon(var(--sb-point) 0, calc(100% - var(--sb-point)) 0, 100% 50%, calc(100% - var(--sb-point)) 100%, var(--sb-point) 100%, 0 50%);
+}
+
+.sb-bar {
+  position: relative;
+  z-index: 0;
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  gap: 5.4px;
+  padding: 2.7px 5.4px;
+  min-width: 43.2px;
+  min-height: 32.4px;
+}
+.sb-bar::before,
+.sb-bar__face::before {
+  content: "";
+  position: absolute;
+  border-radius: var(--sb-radius);
+  clip-path: var(--sb-outline);
+}
+/* Paint the stroke inside the outline so the next block cannot cover it. */
+.sb-bar::before {
+  inset: 0;
+  z-index: -2;
+  background: var(--sb-stroke);
+}
+.sb-bar__face {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+.sb-bar__face::before {
+  inset: var(--sb-stroke-width);
+  background: var(--sb-fill);
+}
+
+/* The tab overlaps the bar's bottom edge so the fill stays continuous. */
+.sb-bar::after,
+.sb-bar__face::after {
+  content: "";
+  display: none;
+  position: absolute;
+  left: var(--sb-tab-x);
+  top: calc(100% - 1px);
+  width: var(--sb-tab-width);
+  height: var(--sb-tab-height);
+  background: var(--sb-stroke);
+  clip-path: var(--sb-tab-outline);
+}
+.sb-bar::after {
+  z-index: -2;
+}
+.sb-bar__face::after {
+  background: var(--sb-fill);
+  transform: scale(0.945, 0.895);
+  transform-origin: center top;
+}
+.sb-marker .sb-bar__face::after {
+  transform: none;
+}
+.sb-bar[data-tab]::after,
+.sb-bar[data-tab] > .sb-bar__face::after {
+  display: block;
+}
+
+/* Overlap the rear stroke layer where two clipped edges meet at a fractional pixel. */
+.sb-stack > .sb-block:has(+ .sb-block) > .sb-bar:last-child::before,
+.sb-mouth > .sb-stack > .sb-block:last-child > .sb-bar:last-child::before {
+  bottom: -1px;
+}
+.sb-stack > .sb-block:has(+ .sb-block) > .sb-bar:last-child::after,
+.sb-mouth > .sb-stack > .sb-block:last-child > .sb-bar:last-child::after {
+  transform: scaleY(1.16);
+  transform-origin: center top;
+}
+
+.sb-block--reporter > .sb-bar,
+.sb-block--boolean > .sb-bar,
+.sb-block--menu > .sb-bar {
+  min-width: 32.4px;
+  min-height: 27px;
+  padding-inline: 10.8px;
+}
+.sb-block--boolean > .sb-bar {
+  padding-inline: 13.5px;
+}
+.sb-block--shadow > .sb-bar {
+  --sb-fill: var(--sb-secondary);
+}
+.sb-block--shadow.sb-block--reporter > .sb-bar,
+.sb-block--menu > .sb-bar {
+  min-width: 27px;
+  min-height: 21.6px;
+  padding: 0 5.4px;
+}
+.sb-block-icon {
+  flex: none;
+  width: 16.2px;
+  height: 16.2px;
+}
+
+.sb-text {
+  white-space: pre;
+}
+.sb-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+/* ---- C-blocks ----
+
+   A C-block is not one filled shape: the workspace shows between the bar above
+   the mouth and the bar below it, joined by a spine down the left. Each bar
+   carries its own tab or notch at the mouth's indent, which is where the block
+   inside the mouth plugs in. */
+
+.sb-block--c {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 108px;
+}
+
+.sb-mouth {
+  /* A stacking context so the spine can sit above the edges of the bars it joins
+     while staying under the blocks it holds. */
+  position: relative;
+  z-index: 0;
+  min-height: 16.2px;
+  padding-left: var(--sb-mouth-indent);
+}
+.sb-mouth::before {
+  /* The spine: the left edge of the C, one pixel into the bar above and below
+     so their own edges do not draw a seam across it. */
+  content: "";
+  position: absolute;
+  left: 0;
+  top: -1px;
+  bottom: -1px;
+  width: var(--sb-mouth-indent);
+  z-index: -1;
+  background: linear-gradient(to right, var(--sb-stroke) var(--sb-stroke-width),
+    var(--sb-fill) var(--sb-stroke-width) calc(100% - var(--sb-stroke-width)),
+    var(--sb-stroke) calc(100% - var(--sb-stroke-width)));
+}
+.sb-bar--foot {
+  /* Below the mouth, so the spine covers its top edge instead of drawing a seam. */
+  z-index: -1;
+  min-height: 21.6px;
+  justify-content: flex-end;
+  padding: 2.7px 5.4px;
+}
+
+/* ---- values ---- */
+
+.sb-field {
+  display: inline-flex;
+  align-items: center;
+  min-height: 21.6px;
+  padding: 0 5.4px;
+}
+.sb-field--menu {
+  position: relative;
+  padding-right: 16px;
+  border: 0.675px solid var(--sb-edge);
+  border-radius: 2.7px;
+}
+.sb-field--menu:has(.sb-field--editable) {
+  padding: 0;
+}
+.sb-field--menu::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 1.5px);
+  right: 5px;
+  border-inline: 3px solid transparent;
+  border-top: 4px solid currentColor;
+  pointer-events: none;
+}
+.sb-block--shadow > .sb-bar > .sb-field--menu {
+  border-color: transparent;
+}
+.sb-field--param {
+  border-radius: 999px;
+  background: var(--sb-secondary);
+}
+.sb-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 27px;
+  min-height: 21.6px;
+  padding: 0 5.4px;
+  border: 0.675px solid var(--sb-edge);
+  border-radius: 999px;
+  background: #fff;
+  color: #575e75;
+}
+
+.sb-input-drop {
+  display: inline-flex;
+  align-items: center;
+  min-height: 21.6px;
+  border-radius: 999px;
+}
+.sb-editor--dragging .sb-input-drop--active {
+  outline: 2px solid rgba(255, 255, 255, 0.75);
+  outline-offset: 1px;
+}
+.sb-editor--dragging .sb-input-drop--active[data-value-kind="boolean"] {
+  --sb-drop-highlight: rgba(255, 255, 255, 0.75);
+  outline: none;
+  filter: drop-shadow(2px 0 var(--sb-drop-highlight)) drop-shadow(-2px 0 var(--sb-drop-highlight))
+    drop-shadow(0 2px var(--sb-drop-highlight)) drop-shadow(0 -2px var(--sb-drop-highlight));
+}
+.sb-slot--empty {
+  min-width: 32.4px;
+  border: 0;
+  background: var(--sb-secondary);
+  color: #fff;
+}
+.sb-slot--boolean {
+  --sb-point: 10.8px;
+  border-radius: 0;
+  clip-path: var(--sb-outline);
+}
+.sb-slot--text {
+  border-radius: 2.7px;
+}
+
+/* ---- editing ---- */
+
+/* The pill is the control: same shape, same place, so a value reads as part of
+   the block whether it is being edited or not. */
+.sb-field--editable {
+  appearance: none;
+  field-sizing: content;
+  min-height: 21.6px;
+  padding: 0 16px 0 5.4px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.sb-slot--input {
+  font: inherit;
+  field-sizing: content;
+  max-width: 30ch;
+  text-align: center;
+  outline-offset: 1px;
+}
+.sb-slot--input::placeholder {
+  color: #575e75;
+}
+.sb-slot--input:focus {
+  outline: 1px solid var(--sb-edge);
+}
+.sb-remove {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  right: -16px;
+  align-self: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+  font: 700 11px/1 system-ui, sans-serif;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+}
+.sb-block:hover .sb-remove,
+.sb-remove:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* ---- the noop mark (ADR-0006) ---- */
+
+.sb-block--noop {
+  filter: saturate(0.35) brightness(0.8);
+}
+.sb-block--noop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px dashed rgba(255, 255, 255, 0.85);
+  border-radius: 5px;
+  pointer-events: none;
+}
+.sb-noop {
+  margin-left: auto;
+  align-self: center;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #0f172a;
+  color: #fbbf24;
+  border: 1px solid #fbbf24;
+  font: 700 8px/1 system-ui, sans-serif;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.sb-block--noop .sb-bar {
+  padding-right: 6px;
+}
+
+.sb-unknown {
+  font-family: ui-monospace, monospace;
+}

@@ -4,35 +4,25 @@ This file records third-party software conveyed with the Dartsnut Agent desktop
 application, as required by the licenses under which that software is
 distributed. The application itself is MIT licensed; nothing here changes that.
 
-## Scratch editor bundle (`public/editor`)
+## Scratch block vocabulary (`src/scratch/vocabulary.json`)
 
-The Scratch editor is **not committed**. It is built from an upstream pin
-recorded in `scripts/scratch-gui.pin.json` by
-`scripts/build-editor-bundle.mjs`, and the built output is gitignored. Every
-build is verified against that pin: the resolved commit must match, and the
-upstream `package-lock.json` must hash to the recorded value. The bundle is
-conveyed **unmodified** — no source patches are applied.
+The Scratch block vocabulary is generated from the upstream sources below and
+checked in with their SHA-256 digests. Four glyphs in `src/scratch/media/`
+(`green-flag.svg`, `repeat.svg`, `rotate-left.svg`, and `rotate-right.svg`)
+are from the same Scratch Blocks release and are redistributed under its
+Apache-2.0 license.
 
-| Package | Version | Upstream | License |
+| Source | Version | Upstream | License |
 | --- | --- | --- | --- |
-| `scratch-gui` | 4.0.4 | [scratchfoundation/scratch-gui](https://github.com/scratchfoundation/scratch-gui) | BSD-3-Clause |
+| `scratch-blocks` | 1.1.6 | [scratchfoundation/scratch-blocks](https://github.com/scratchfoundation/scratch-blocks) | Apache-2.0 |
 | `scratch-vm` | 4.2.0 | scratchfoundation/scratch-vm | BSD-3-Clause |
-| `scratch-render` | 1.0.35 | scratchfoundation/scratch-render | BSD-3-Clause |
-| `scratch-svg-renderer` | 2.2.0 | scratchfoundation/scratch-svg-renderer | BSD-3-Clause |
-| `scratch-blocks` | 1.1.6 | scratchfoundation/scratch-blocks | Apache-2.0 |
-| `scratch-storage` | 2.3.28 | scratchfoundation/scratch-storage | BSD-3-Clause |
-| `scratch-audio` | 1.0.28 | scratchfoundation/scratch-audio | BSD-3-Clause |
-| `scratch-parser` | 5.1.1 | scratchfoundation/scratch-parser | BSD-3-Clause |
-
-Versions above are the resolved versions in the pinned upstream lockfile, not
-the dependency ranges declared by `scratch-gui`.
 
 ### License texts
 
-Both licenses below require their copyright notice and text to be retained when
-the software is redistributed in binary form. The full texts follow.
+Both licenses below require their copyright notice and text to be retained. The
+full texts follow.
 
-#### BSD-3-Clause (scratch-gui, scratch-vm, scratch-render, scratch-svg-renderer, scratch-storage, scratch-audio, scratch-parser)
+#### BSD-3-Clause (scratch-vm)
 
 ```text
 Copyright (c) 2016, Massachusetts Institute of Technology

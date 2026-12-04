@@ -67,7 +67,7 @@ Bridge, asset preprocessing, and syntax checks always use:
 
 Tauri passes exact `DARTSNUT_UV_BIN` and `UV_PYTHON` paths to emulator bridge. It also sets `UV_NO_MANAGED_PYTHON=1`, `UV_NO_PYTHON_DOWNLOADS=never`, and strips inherited Python/uv overrides.
 
-Before every game or widget launch, bridge runs:
+Before a Python game or widget launch, the emulator runs:
 
 ```text
 <managed-uv> sync --directory <workspace>
@@ -78,11 +78,13 @@ Before every game or widget launch, bridge runs:
 
 Workspace launch performs `uv sync --directory <workspace>` on demand; this is where project dependencies such as `pygame-ce`, `numpy`, and `pydartsnut` are installed. Image preprocessing installs pinned `Pillow` (`12.1.1`) on first use if `import PIL` fails, then launches the preprocessor. Repeated launches skip already-importable Pillow. Package-index selection belongs to the workspace/tool workflow; startup does not probe PyPI or persist a package index.
 
+The desktop bundle includes the Scratch engine wheel and pinned platform dependency wheels, including the engine's native audio backend. After managed Python and uv are ready, the first Scratch launch installs a versioned environment from those files offline. Later launches reuse it. If setup fails, the emulator shows the error and a **Retry setup** button. Developers can set `DARTSNUT_SCRATCH_ENGINE_DEV` to the path of an existing engine environment.
+
 ## Version bump checklist
 
 1. Choose stable Python, python-build-standalone release, and uv versions available on official and USTC sources for both supported platforms.
 2. Update three target constants, archive mappings if needed, and all four committed SHA-256 values in `runtime.rs`.
-3. Update manifest tests and this document.
+3. Update the Scratch dependency wheel pins for the Python ABI when it changes. Update the manifest tests and this document.
 4. Test fresh install, verified-cache offline startup, macOS arm64 release, and Windows x64 release.
 
 Removed legacy runtime files and bundling scripts are not runtime authority.

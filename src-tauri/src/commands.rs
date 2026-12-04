@@ -4,7 +4,6 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -61,12 +60,7 @@ pub struct AppState {
     pub runtime: crate::runtime::RuntimeManager,
     pub update: Mutex<crate::commands::PendingUpdate>,
     pub(crate) provider_settings: Mutex<ProviderSettingsFile>,
-    /// Prevents window-close and app-exit paths from racing cleanup.
-    pub quit_cleanup_started: AtomicBool,
-    /// Answered by the renderer during quit. A pending editor save is written
-    /// before the webview is destroyed; the close path waits on this briefly so
-    /// an edit inside the autosave window is not lost.
-    pub quit_flush: tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    pub(crate) quit: Mutex<crate::QuitState>,
 }
 
 pub struct PendingUpdate {
@@ -102,8 +96,7 @@ impl Default for AppState {
                 downloading: false,
             }),
             provider_settings: Mutex::new(ProviderSettingsFile::default()),
-            quit_cleanup_started: AtomicBool::new(false),
-            quit_flush: tokio::sync::Mutex::new(None),
+            quit: Mutex::new(crate::QuitState::default()),
         }
     }
 }
@@ -170,7 +163,7 @@ pub(crate) fn bootstrap_state(state: &AppState) -> BootstrapState {
         .ok()
         .and_then(|value| value.clone());
     BootstrapState {
-        project_kind: crate::scratch::project_kind(workspace_root.as_deref()),
+        project_kind: workspace_root.as_deref().map(crate::scratch::project_kind),
         workspace_root: workspace_root.map(|p| p.to_string_lossy().into_owned()),
         active_project_id,
         active_chat_id,
@@ -228,18 +221,23 @@ fn tree_value(store: &ProjectStore) -> Value {
     json!({ "projects": projects, "chats": chats })
 }
 
-/// The renderer has finished its quit-time work.
-///
-/// The close path emits a flush request and waits on this before destroying the
-/// webview. Answering is best effort: if the renderer has nothing pending it
-/// still acks, so quitting is never held for the full timeout.
+/// The renderer has finished its quit-time flush. A failed save vetoes quit.
 #[tauri::command]
-pub async fn scratch_flush_ack(state: State<'_, AppState>) -> Result<(), String> {
-    let sender = state.quit_flush.lock().await.take();
-    if let Some(sender) = sender {
-        let _ = sender.send(());
-    }
+pub async fn scratch_flush_ack(
+    state: State<'_, AppState>,
+    payload: Option<bool>,
+) -> Result<(), String> {
+    state.quit.lock().unwrap().acknowledge(payload.unwrap_or(true));
     Ok(())
+}
+
+#[tauri::command(rename = "read_scratch_json")]
+pub fn read_scratch_json_for_editor(app: AppHandle, state: State<'_, AppState>) -> Value {
+    let project = crate::scratch_project::read_scratch_json(app);
+    if project["ok"] == true && !state.quit.lock().unwrap().expose_scratch_project() {
+        return json!({"ok": false, "reason": "quitting", "message": "The app is quitting"});
+    }
+    project
 }
 
 #[tauri::command]
@@ -638,9 +636,6 @@ pub(crate) fn start_workspace_monitor(app: AppHandle) {
         loop {
             interval.tick().await;
             let state = app.state::<AppState>();
-            if state.quit_cleanup_started.load(Ordering::SeqCst) {
-                break;
-            }
             let root = workspace_root_path(&state);
             let sig = crate::workspace::manifest_sig(root.as_deref());
             if last.as_ref() == Some(&sig) {
@@ -1288,13 +1283,10 @@ dependencies = ["Py_DartsNut[extra] >= 1"]
     fn scratch_kind_is_reported_beside_the_python_kind() {
         let python = scratch_root("kind-python");
         fs::write(python.join("pyproject.toml"), PYPROJECT).unwrap();
-        assert_eq!(crate::scratch::project_kind(Some(&python)), Some("python"));
+        assert_eq!(crate::scratch::project_kind(&python), "python");
         let scratch = scratch_root("kind-scratch");
         write_sb3(&scratch.join("game.sb3"), USABLE_SB3);
-        assert_eq!(
-            crate::scratch::project_kind(Some(&scratch)),
-            Some("scratch")
-        );
+        assert_eq!(crate::scratch::project_kind(&scratch), "scratch");
         let _ = fs::remove_dir_all(python);
         let _ = fs::remove_dir_all(scratch);
     }

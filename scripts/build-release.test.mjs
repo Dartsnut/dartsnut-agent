@@ -1,10 +1,93 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { loadBuildEnv, parseArgs, parseEnvFile } from "./build-release.mjs";
+import { prepareScratchEngine, scratchWheelPlatform } from "./prepare-scratch-engine.mjs";
 import { loadLocalBuildEnvironment, resolveUpdaterEndpoint, updaterConfigOverride } from "./run-tauri-build.mjs";
+
+test("the desktop bundle includes Scratch 0.4.1 and an offline wheel lock for each supported target", () => {
+  const tauri = new URL("../src-tauri/", import.meta.url);
+  const config = JSON.parse(fs.readFileSync(new URL("tauri.conf.json", tauri), "utf8"));
+  const resource = Object.keys(config.bundle.resources).find(
+    (source) => config.bundle.resources[source] === "scratch-engine",
+  );
+  assert.ok(resource, "the Scratch engine resource is missing from the bundle");
+  const root = new URL(`${resource}/`, tauri);
+  const pin = fs.readFileSync(new URL("SHA256SUMS", root), "utf8").trim();
+  const [expected, wheel] = pin.split(/\s+/);
+  assert.equal(wheel, "pydartsnut_scratch-0.4.1-py3-none-any.whl");
+  assert.equal(expected, "6e445f893d9db945d7893dba2ee242b615d65744e27949769b5fbda6e7dc2e53");
+  assert.deepEqual(fs.readdirSync(root).filter((name) => name.endsWith(".whl")), [wheel]);
+  const actual = createHash("sha256").update(fs.readFileSync(new URL(wheel, root))).digest("hex");
+  assert.equal(actual, expected);
+
+  const lock = JSON.parse(fs.readFileSync(new URL("dependency-wheels.json", root), "utf8"));
+  assert.deepEqual(Object.keys(lock).sort(), ["darwin-arm64", "win-x64"]);
+  for (const [platform, tag] of [["darwin-arm64", "macosx_11_0_arm64"], ["win-x64", "win_amd64"]]) {
+    assert.deepEqual(lock[platform].map(({ filename }) => filename).sort(), [
+      `cffi-2.0.0-cp314-cp314-${tag}.whl`,
+      `miniaudio-1.73-cp314-cp314-${tag}.whl`,
+      `numpy-2.5.5-cp314-cp314-${tag}.whl`,
+      "pybind11-3.1.0-py3-none-any.whl",
+      "pycparser-3.11-py3-none-any.whl",
+      "pydartsnut-1.4.0-py3-none-any.whl",
+      `skia_python-144.1-cp314-cp314-${tag}.whl`,
+    ]);
+    for (const { filename, url, sha256 } of lock[platform]) {
+      assert.match(sha256, /^[a-f0-9]{64}$/);
+      assert.equal(new URL(url).origin, "https://files.pythonhosted.org");
+      assert.equal(path.posix.basename(new URL(url).pathname), filename);
+    }
+  }
+});
+
+test("Scratch wheel selection honors the Tauri target and rejects unsupported builds", () => {
+  assert.equal(scratchWheelPlatform({}, "darwin", "arm64"), "darwin-arm64");
+  assert.equal(scratchWheelPlatform({}, "win32", "x64"), "win-x64");
+  assert.equal(scratchWheelPlatform({ TAURI_ENV_TARGET_TRIPLE: "x86_64-pc-windows-msvc" }, "darwin", "arm64"), "win-x64");
+  assert.equal(scratchWheelPlatform({ TAURI_ENV_PLATFORM: "darwin", TAURI_ENV_ARCH: "aarch64" }, "win32", "x64"), "darwin-arm64");
+  assert.throws(
+    () => scratchWheelPlatform({ TAURI_ENV_TARGET_TRIPLE: "universal-apple-darwin" }, "darwin", "arm64"),
+    /Unsupported Scratch engine target universal-apple-darwin.*Use macOS arm64.*or Windows x64/,
+  );
+});
+
+test("Scratch wheel preparation reuses valid wheels and rejects a corrupt replacement", async (t) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dartsnut-scratch-wheels-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const root = path.join(temp, "scratch-engine");
+  const platform = "darwin-arm64";
+  const wheelhouse = path.join(root, platform);
+  const filename = "example-1.0-py3-none-any.whl";
+  const cached = path.join(wheelhouse, filename);
+  const bytes = "pinned bytes";
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const engine = "pydartsnut_scratch-0.4.1-py3-none-any.whl";
+  fs.mkdirSync(wheelhouse, { recursive: true });
+  fs.writeFileSync(path.join(root, engine), bytes);
+  fs.writeFileSync(path.join(root, "SHA256SUMS"), `${sha256}  ${engine}\n`);
+  fs.writeFileSync(path.join(root, "dependency-wheels.json"), JSON.stringify({
+    [platform]: [{ filename, sha256, url: `https://files.pythonhosted.org/packages/example/${filename}` }],
+  }));
+  fs.writeFileSync(cached, bytes);
+  fs.writeFileSync(path.join(wheelhouse, "obsolete.whl"), "stale wheel");
+
+  await prepareScratchEngine(root, platform, () => { throw new Error("Unexpected download"); });
+  assert.deepEqual(fs.readdirSync(wheelhouse), [filename]);
+
+  fs.writeFileSync(cached, "corrupt cache");
+  await assert.rejects(
+    prepareScratchEngine(root, platform, async () => new Response("corrupt response")),
+    /Unable to prepare example-1\.0-py3-none-any\.whl: SHA-256 mismatch/,
+  );
+  assert.equal(fs.readFileSync(cached, "utf8"), "corrupt cache");
+
+  await prepareScratchEngine(root, platform, async () => new Response(bytes));
+  assert.equal(fs.readFileSync(cached, "utf8"), bytes);
+});
 
 test("resolveUpdaterEndpoint prefers the process environment", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "dartsnut-updater-env-"));
