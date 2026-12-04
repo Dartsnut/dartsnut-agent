@@ -13,8 +13,8 @@
  * Usage:
  *   node scripts/gen-block-vocabulary.mjs \
  *     --engine-python /path/to/.venv/bin/python \
- *     [--version 1.1.6] [--scratch-vm v4.2.0] [--tarball scratch-blocks-1.1.6.tgz] \
- *     [--out src/scratch/vocabulary.json]
+ *     [--tarball scratch-blocks-1.1.6.tgz] [--vm-tarball scratch-vm-4.2.0.tgz] \
+ *     [--out src/scratch/vocabulary.json] [--check]
  *
  * The block files are evaluated, not parsed: scratch-blocks declares each block
  * as a function that calls `jsonInit` on `this`, and `control_stop` builds its
@@ -26,6 +26,17 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
+
+const SCRATCH_BLOCKS = {
+  name: "scratch-blocks",
+  version: "1.1.6",
+  sha256: "79b8bc32143c88c3859dcda809e5de286a28343be5f82d154d933649f6eea258",
+};
+const SCRATCH_VM = {
+  name: "scratch-vm",
+  version: "4.2.0",
+  sha256: "1c65615f0ccd3a6e8add99e512ede9f4f6fc604a57f93fd1f1e5f351d4378c72",
+};
 
 const BLOCK_FILES = [
   "blocks_vertical/control.js",
@@ -246,10 +257,10 @@ function bracketSlice(source, open) {
  * The array is a plain literal once `formatMessage` and the two enums are given
  * values, so the file's own declarations are the source — no second table.
  */
-function extractExtensionBlocks(tag, extension) {
-  const url = `https://raw.githubusercontent.com/scratchfoundation/scratch-vm/${tag}/${extension.path}`;
-  const source = execFileSync("curl", ["-sSL", "--fail", "--max-time", "60", url], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
-  const digest = createHash("sha256").update(source).digest("hex");
+function extractExtensionBlocks(root, extension) {
+  const sourceBytes = readFileSync(join(root, "package", extension.path));
+  const digest = createHash("sha256").update(sourceBytes).digest("hex");
+  const source = sourceBytes.toString("utf8");
   const marker = "blocks: [";
   const at = source.indexOf(marker);
   if (at < 0) throw new Error(`${extension.id}: ${extension.path} declares no blocks array`);
@@ -299,16 +310,26 @@ function extractExtensionBlocks(tag, extension) {
   return { blocks, digest };
 }
 
-function fetchTarball(version) {
-  const url = `https://registry.npmjs.org/scratch-blocks/-/scratch-blocks-${version}.tgz`;
-  return execFileSync("curl", ["-sSL", "--fail", "--max-time", "120", url], { maxBuffer: 64 * 1024 * 1024 });
+function unpackPinned({ name, version, sha256 }, local, root, members = []) {
+  const filename = `${name}-${version}.tgz`;
+  const url = `https://registry.npmjs.org/${name}/-/${filename}`;
+  const bytes = local ? readFileSync(local) : execFileSync(
+    "curl", ["-sSL", "--fail", "--max-time", "120", url], { maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (createHash("sha256").update(bytes).digest("hex") !== sha256) {
+    throw new Error(`SHA-256 mismatch for ${filename}`);
+  }
+  mkdirSync(root);
+  const tarball = join(root, filename);
+  writeFileSync(tarball, bytes);
+  execFileSync("tar", ["xzf", tarball, "-C", root, ...members]);
 }
 
 function main() {
   const { values } = parseArgs({
     options: {
-      version: { type: "string", default: "1.1.6" },
-      "scratch-vm": { type: "string", default: "v4.2.0" },
+      "vm-tarball": { type: "string" },
+      check: { type: "boolean" },
       tarball: { type: "string" },
       "engine-python": { type: "string" },
       out: { type: "string", default: "src/scratch/vocabulary.json" },
@@ -316,18 +337,17 @@ function main() {
   });
   if (!values["engine-python"]) throw new Error("--engine-python is required: the engine owns what runs");
 
-  const tarball = values.tarball ? readFileSync(values.tarball) : fetchTarball(values.version);
-  const digest = createHash("sha256").update(tarball).digest("hex");
-
   const unpacked = mkdtempSync(join(tmpdir(), "scratch-blocks-"));
   try {
-    writeFileSync(join(unpacked, "package.tgz"), tarball);
-    execFileSync("tar", ["xzf", join(unpacked, "package.tgz"), "-C", unpacked]);
-    const { definitions, colours, messages } = extractBlocks(join(unpacked, "package"));
+    const blocksRoot = join(unpacked, "blocks");
+    const vmRoot = join(unpacked, "vm");
+    unpackPinned(SCRATCH_BLOCKS, values.tarball, blocksRoot);
+    unpackPinned(SCRATCH_VM, values["vm-tarball"], vmRoot, EXTENSIONS.map(({ path }) => `package/${path}`));
+    const { definitions, colours, messages } = extractBlocks(join(blocksRoot, "package"));
 
     const extensions = {};
     for (const extension of EXTENSIONS) {
-      const extracted = extractExtensionBlocks(values["scratch-vm"], extension);
+      const extracted = extractExtensionBlocks(vmRoot, extension);
       extensions[extension.id] = extracted.digest;
       for (const [type, definition] of Object.entries(extracted.blocks)) {
         if (definitions[type]) throw new Error(`${type} is declared twice: scratch-blocks and ${extension.id}`);
@@ -373,16 +393,24 @@ function main() {
 
     const artifact = {
       provenance: {
-        "scratch-blocks": { version: values.version, sha256: digest },
-        "scratch-vm": { tag: values["scratch-vm"], extensions },
+        "scratch-blocks": { version: SCRATCH_BLOCKS.version, sha256: SCRATCH_BLOCKS.sha256 },
+        "scratch-vm": { tag: `v${SCRATCH_VM.version}`, extensions },
         engine: { version: engine.engine, implemented: implemented.size, supported: supported.size },
         generator: "scripts/gen-block-vocabulary.mjs",
       },
       palette,
       blocks,
     };
+    const generated = `${JSON.stringify(artifact, null, 1)}\n`;
+    if (values.check) {
+      if (generated !== readFileSync(values.out, "utf8")) {
+        throw new Error(`${values.out} differs from the pinned inputs. Run gen:vocabulary with the packaged Scratch engine and commit the result.`);
+      }
+      console.log(`${values.out} is up to date`);
+      return;
+    }
     mkdirSync(dirname(values.out), { recursive: true });
-    writeFileSync(values.out, `${JSON.stringify(artifact, null, 1)}\n`);
+    writeFileSync(values.out, generated);
     const broken = Object.entries(blocks).filter(([, block]) => block.error).map(([type]) => type);
     console.log(`${values.out}: ${Object.keys(blocks).length} blocks, ${implemented.size} implemented, ${synthesized.length} shadow menus`);
     if (broken.length) console.log(`  no shape recorded: ${broken.sort().join(", ")}`);

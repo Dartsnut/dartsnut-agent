@@ -37,6 +37,18 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+          architecture: arm64
+      - name: Check Scratch vocabulary against the packaged engine
+        run: |
+          pnpm run prepare:scratch-engine
+          python -m venv "$RUNNER_TEMP/scratch-vocabulary"
+          scratch_python="$RUNNER_TEMP/scratch-vocabulary/bin/python"
+          wheels=src-tauri/resources/scratch-engine
+          "$scratch_python" -m pip install --no-index --no-deps "$wheels"/*.whl "$wheels"/darwin-arm64/*.whl
+          DARTSNUT_SCRATCH_ENGINE_PYTHON="$scratch_python" pnpm run check:vocabulary
       - run: pnpm run build:contracts
       - run: pnpm run build:renderer
       - name: Test Tauri backend
