@@ -1,6 +1,6 @@
 [package]
 name = "dartsnut-agent"
-version = "2.3.0"
+version = "2.3.1"
 description = "Dartsnut Agent desktop application"
 authors = ["Dartsnut"]
 edition = "2021"
