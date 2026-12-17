@@ -221,6 +221,16 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
    END OF TERMS AND CONDITIONS
 ```
 
+## Offline Scratch paint fonts
+
+The renderer and bundled Scratch engine redistribute the same unmodified font
+files. Noto Sans, Noto Serif, Noto Sans Mono, Noto Sans CJK, Kalam, Pacifico, and
+Press Start 2P use the SIL Open Font License 1.1; Permanent Marker uses the
+Apache License 2.0. Copyright notices, sources, and complete license texts are
+included under `pydartsnut_scratch/paint_fonts/` in the bundled engine wheel and
+under `scratch-paint-fonts/` in the renderer assets. See `NOTICE.txt` in either
+location for the per-font notices.
+
 ## Trademarks
 
 Scratch is a project of the Scratch Foundation. Dartsnut is not affiliated with
