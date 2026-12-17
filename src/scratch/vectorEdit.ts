@@ -1,6 +1,8 @@
 import type paper from "paper";
 import { createVectorMark, strokeOutline, strokeRegion, vectorParts, type VectorModifiers, type VectorPoint, type VectorStyle, type VectorTool } from "./vectorGeometry";
 import { copyVector, exportVector, newVectorElement, setVectorTransform, UnsafeVectorEdit, vectorTransform, type VectorDocument, type VectorFile } from "./vectorSvg";
+import { applyVectorSelectionStyle, keepVectorInk, writeVectorInk, writeVectorStrokeWidth } from "./vectorInk";
+import { inkVisible } from "./paintInk";
 
 const geometryAttribute = /^(?:d|points|x|y|cx|cy|r|rx|ry|x1|x2|y1|y2|width|height|pathLength)$/;
 const styleValue = (node: SVGElement, name: string) => node.style.getPropertyValue(name) || node.getAttribute(name) || "";
@@ -10,7 +12,7 @@ const unsupported = () => new UnsafeVectorEdit("This operation may change SVG fe
 const paintDefaults = {
   fill: "black", "fill-rule": "nonzero", "fill-opacity": "1", stroke: "none", "stroke-width": "1",
   "stroke-opacity": "1", "stroke-linecap": "butt", "stroke-linejoin": "miter", "stroke-miterlimit": "4",
-  "stroke-dasharray": "none", visibility: "visible",
+  "stroke-dasharray": "none", visibility: "visible", color: "black",
 };
 type Paint = typeof paintDefaults;
 export type VectorObject = Readonly<{
@@ -165,12 +167,17 @@ function eraseVector(draft: VectorDocument, scope: paper.PaperScope, points: rea
     const stroke = stroked ? strokeOutline(scope, geometry, geometry.strokeWidth, paint["stroke-linecap"], paint["stroke-linejoin"], geometry.miterLimit) : null;
     const strokeCut = stroke ? subtract(stroke, cutter) : null;
     if (!fillCut && !strokeCut) continue;
-    if (/url\s*\(/i.test(paint.fill + paint.stroke)) throw unsupported();
+    const fillInk = fillCut ? keepVectorInk(draft, paint.fill, geometry.bounds) : paint.fill;
+    const strokeInk = strokeCut ? keepVectorInk(draft, paint.stroke, geometry.bounds) : paint.stroke;
     // An id reused by <use> or a paint server must not silently change a second object.
     if (element.id && Array.from(draft.root.querySelectorAll("[href], [*|href]")).some((node) => Array.from(node.attributes).some((attr) => attr.localName === "href" && attr.value === `#${element.id}`))) throw unsupported();
     const fillParts = fillCut && vectorParts(scope, fillCut);
     if (fillParts && fillParts.length <= 1 && !stroked && element.localName === "path") {
       element.setAttribute("d", fillParts[0] ?? "");
+      if (fillInk !== paint.fill) {
+        if (element.style.getPropertyValue("fill")) element.style.setProperty("fill", fillInk, element.style.getPropertyPriority("fill"));
+        else element.setAttribute("fill", fillInk);
+      }
       if (paint["fill-rule"] === "evenodd") {
         if (element.style.getPropertyValue("fill-rule")) element.style.setProperty("fill-rule", "nonzero", element.style.getPropertyPriority("fill-rule"));
         else element.setAttribute("fill-rule", "nonzero");
@@ -190,8 +197,8 @@ function eraseVector(draft: VectorDocument, scope: paper.PaperScope, points: rea
       if (!keepStroke) node.setAttribute("stroke", "none");
       group.append(node);
     };
-    if (filled) for (const part of fillParts || [geometry.pathData]) path(part, paint.fill, paint["fill-opacity"], fillCut ? "nonzero" : paint["fill-rule"]);
-    if (strokeCut) for (const part of vectorParts(scope, strokeCut)) path(part, paint.stroke, paint["stroke-opacity"], "nonzero");
+    if (filled) for (const part of fillParts || [geometry.pathData]) path(part, fillInk, paint["fill-opacity"], fillCut ? "nonzero" : paint["fill-rule"]);
+    if (strokeCut) for (const part of vectorParts(scope, strokeCut)) path(part, strokeInk, paint["stroke-opacity"], "nonzero");
     else if (stroked) path(geometry.pathData, "none", "1", "nonzero", true);
     element.replaceWith(group);
     changed = true;
@@ -206,13 +213,8 @@ export function applyVectorGesture(document: VectorDocument, scope: paper.PaperS
   const { tool, points, style, modifiers } = gesture;
   if (!points.length) return null;
   if (tool === "fill") {
-    const draft = copyVector(document);
-    const hit = hitVector(vectorObjects(draft, scope), scope, points[0]);
-    if (!hit || hit.object.paint[hit.channel] === style.fill) return null;
-    const { element } = hit.object;
-    if (element.style.getPropertyValue(hit.channel)) element.style.setProperty(hit.channel, style.fill, element.style.getPropertyPriority(hit.channel));
-    else element.setAttribute(hit.channel, style.fill);
-    return exportVector(draft, pivot, resolution);
+    const hit = hitVector(vectorObjects(document, scope), scope, points[0]);
+    return hit ? applyVectorSelectionStyle(document, [hit.object], { [hit.channel]: style.fillInk ?? style.fill }, pivot, resolution) : null;
   }
   if (tool === "eraser") {
     const draft = copyVector(document);
@@ -223,13 +225,13 @@ export function applyVectorGesture(document: VectorDocument, scope: paper.PaperS
   const draft = copyVector(document);
   const node = newVectorElement(draft, "path");
   node.setAttribute("d", mark.geometry.pathData);
-  node.setAttribute("fill", mark.fill);
-  node.setAttribute("stroke", mark.stroke);
-  node.setAttribute("stroke-width", String(mark.strokeWidth));
+  writeVectorInk(draft, node, "fill", mark.fill, mark.geometry.bounds);
+  writeVectorInk(draft, node, "stroke", mark.stroke, mark.geometry.bounds);
+  writeVectorStrokeWidth(node, mark.strokeWidth);
   node.setAttribute("stroke-linecap", "round");
   node.setAttribute("stroke-linejoin", "round");
   setVectorTransform(node, draft.toSource.inverse());
   draft.root.append(node);
-  const extent = mark.geometry.bounds.expand(mark.strokeWidth);
+  const extent = mark.geometry.bounds.expand(inkVisible(mark.stroke) ? mark.strokeWidth : 0);
   return exportVector(draft, pivot, resolution, extent);
 }

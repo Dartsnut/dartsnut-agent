@@ -5,8 +5,11 @@ import type { ScratchArtwork } from "./artwork";
 import { ArtworkConversion } from "./ArtworkConversion";
 import type { ArtworkSurface } from "./ArtworkViewport";
 import { BitmapSelectionControls, BitmapSelectionOverlay, useBitmapSelection } from "./BitmapSelection";
+import { PaintColourControl } from "./PaintColourControl";
+import { usePaintEyedropper } from "./paintEyedropper";
+import { inkVisible, solidInk, splitInk, type PaintInk } from "./paintInk";
 import {
-  bitmapChanged, brushBounds, copyBitmap, decodeBitmap, drawShape, drawStroke, fillBitmap, lineEnd, replaceBitmap,
+  bitmapChanged, brushBounds, copyBitmap, createBitmapFrame, decodeBitmap, drawShape, drawStroke, fillBitmap, lineEnd, paintBitmapMask, readBitmapPixel, replaceBitmap,
   shapeBounds, unionBounds, type BitmapBounds, type BitmapFrame, type BitmapPoint,
 } from "./bitmapPaint";
 import "./bitmapPaint.css";
@@ -22,7 +25,7 @@ const tools = [
 ] as const;
 
 type BitmapTool = typeof tools[number]["id"];
-type BitmapSettings = { tool: BitmapTool; size: number; eraserSize: number; colour: string; filled: boolean; replace: boolean };
+type BitmapSettings = { tool: BitmapTool; size: number; eraserSize: number; colour: string; ink?: PaintInk; filled: boolean; replace: boolean };
 const defaults: BitmapSettings = { tool: "brush", size: 1, eraserSize: 1, colour: "#7641d7", filled: true, replace: false };
 // The viewport can unmount while a committed PNG decodes; the artwork service lives for the workspace.
 const lastSettings = new WeakMap<ScratchArtwork, BitmapSettings>();
@@ -32,6 +35,8 @@ type Drag = {
   tool: BitmapSettings;
   base: BitmapFrame;
   frame?: BitmapFrame;
+  mask?: BitmapFrame;
+  pigment?: BitmapFrame;
   area?: BitmapBounds;
   start: BitmapPoint;
   last: BitmapPoint;
@@ -46,6 +51,7 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const drag = useRef<Drag>();
+  const eyedropper = usePaintEyedropper();
   const anchor = useRef<HTMLDivElement>(null);
   const display = useRef<HTMLDivElement>(null);
   const hit = useRef<HTMLDivElement>(null);
@@ -68,8 +74,10 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
   const eraser = settings.tool === "eraser";
   const size = eraser ? settings.eraserSize : settings.size;
   const sizing = eraser || settings.tool === "brush" || settings.tool === "line" || (shape && !settings.filled);
+  const gradientTool = shape || settings.tool === "fill";
 
   function update(patch: Partial<BitmapSettings>) {
+    eyedropper.cancel();
     if (patch.tool && patch.tool !== settings.tool) selection.command("clear");
     const next = { ...settings, ...patch };
     lastSettings.set(artwork, next);
@@ -79,6 +87,7 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
   useEffect(() => {
     let current = true;
     setPreview(undefined);
+    eyedropper.cancel();
     decodeBitmap(surface).then((frame) => {
       if (current) setDecoded({ url: surface.imageUrl, frame });
     }, (failure: unknown) => {
@@ -159,6 +168,7 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
     if (frozen || !base || drag.current || selection.drag.current || event.defaultPrevented || event.button !== 0 || !event.isPrimary) return;
     const point = project(event);
     if (!point) return;
+    if (eyedropper.pick(event, () => readBitmapPixel(base, point))) { hit.current?.focus({ preventScroll: true }); return; }
     event.preventDefault();
     event.stopPropagation();
     hit.current?.focus({ preventScroll: true });
@@ -178,33 +188,51 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
   }
 
   useLayoutEffect(() => {
-    if (disabled) cancel();
+    if (disabled) { cancel(); eyedropper.cancel(); }
   }, [disabled]);
 
   function draw(gesture: Drag, point: BitmapPoint, modifiers: Modifiers) {
-    const { tool: { tool, colour, size, eraserSize, filled, replace }, base, start, frame, last } = gesture;
+    const { tool: { tool, colour, ink: palette, size, eraserSize, filled, replace }, base, start, frame, last } = gesture;
+    const ink = (tool === "line" || tool === "brush" ? colour : palette) ?? colour;
+    if (tool !== "fill" && tool !== "eraser" && !inkVisible(ink)) return;
+    const wet = splitInk(colour).alpha < 1;
     if (tool === "brush" || tool === "eraser") {
       if (frame && point.x === last.x && point.y === last.y) return;
       const diameter = tool === "eraser" ? eraserSize : size;
       const area = brushBounds(last, point, diameter);
-      const source = frame ?? base;
-      const bounds = tool === "eraser" ? base.bounds : unionBounds(source.bounds, area);
-      gesture.frame = frame && bounds.x === frame.bounds.x && bounds.y === frame.bounds.y && bounds.width === frame.bounds.width && bounds.height === frame.bounds.height
-        ? frame : copyBitmap(source, bounds);
-      drawStroke(gesture.frame, last, point, diameter, colour, tool === "eraser");
       gesture.area = gesture.area ? unionBounds(gesture.area, area) : area;
+      if (tool !== "eraser" && wet) {
+        const mask = gesture.mask;
+        const bounds = gesture.area;
+        gesture.mask = !mask ? createBitmapFrame(bounds)
+          : bounds.x === mask.bounds.x && bounds.y === mask.bounds.y && bounds.width === mask.bounds.width && bounds.height === mask.bounds.height
+            ? mask : copyBitmap(mask, bounds);
+        drawStroke(gesture.mask, last, point, diameter, "#000");
+        gesture.frame = copyBitmap(base, unionBounds(base.bounds, gesture.mask.bounds), frame);
+        gesture.pigment = paintBitmapMask(gesture.frame, gesture.mask, ink, gesture.pigment);
+      } else {
+        const source = frame ?? base;
+        const bounds = tool === "eraser" ? base.bounds : unionBounds(source.bounds, area);
+        gesture.frame = frame && bounds.x === frame.bounds.x && bounds.y === frame.bounds.y && bounds.width === frame.bounds.width && bounds.height === frame.bounds.height
+          ? frame : copyBitmap(source, bounds);
+        drawStroke(gesture.frame, last, point, diameter, colour, tool === "eraser");
+      }
     } else if (tool === "fill") {
       gesture.frame = copyBitmap(base, base.bounds, frame);
-      gesture.area = fillBitmap(gesture.frame, start, colour, replace || modifiers.shiftKey) ? base.bounds : undefined;
+      gesture.area = fillBitmap(gesture.frame, start, ink, replace || modifiers.shiftKey) ? base.bounds : undefined;
     } else if (tool === "line") {
       const end = lineEnd(start, point, modifiers.shiftKey);
       gesture.area = brushBounds(start, end, size);
       gesture.frame = copyBitmap(base, unionBounds(base.bounds, gesture.area), frame);
-      drawStroke(gesture.frame, start, end, size, colour);
+      if (wet) {
+        const mask = createBitmapFrame(gesture.area);
+        drawStroke(mask, start, end, size, "#000");
+        paintBitmapMask(gesture.frame, mask, ink);
+      } else drawStroke(gesture.frame, start, end, size, colour);
     } else if (tool === "rectangle" || tool === "ellipse") {
       gesture.area = shapeBounds(start, point, modifiers.shiftKey, modifiers.altKey);
       gesture.frame = copyBitmap(base, unionBounds(base.bounds, gesture.area), frame);
-      drawShape(gesture.frame, tool, gesture.area, colour, filled ? 0 : size);
+      drawShape(gesture.frame, tool, gesture.area, ink, filled ? 0 : size);
     }
     gesture.last = point;
     setPreview(gesture.frame);
@@ -233,7 +261,9 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
       ))}
       {selecting && <BitmapSelectionControls disabled={frozen} selected={selection.hasSelection} canPaste={selection.canPaste}
         run={(command) => { if (selection.command(command)) hit.current?.focus({ preventScroll: true }); }} />}
-      {!eraser && !selecting && <label>Colour <input type="color" value={settings.colour} disabled={disabled || busy} onChange={(event) => update({ colour: event.currentTarget.value })} /></label>}
+      {!eraser && !selecting && <PaintColourControl label="Paint" gradients={gradientTool} ink={(gradientTool ? settings.ink : undefined) ?? settings.colour} disabled={frozen}
+        onChange={(ink) => update({ ink, colour: solidInk(ink) })} onSample={eyedropper.arm} />}
+      {eyedropper.active && <span className="sb-ink__sampling" role="status">Pick a colour on the artwork · Esc to cancel</span>}
       {sizing && <label>{eraser ? "Eraser size" : "Size"} <input key={eraser ? "eraser" : "stroke"} type="number" min={1} max={100} step={1}
         defaultValue={size} disabled={disabled || busy} onChange={(event) => {
           const input = event.currentTarget;
@@ -257,7 +287,8 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
       {active && <div ref={display} className="sb-bitmap__pixels" style={cssBounds(active.bounds)} aria-hidden="true" />}
       {floating && <div ref={floatingDisplay} className="sb-bitmap__pixels" style={cssBounds(floating.patch.bounds)} aria-hidden="true" />}
       <div ref={hit} className="sb-bitmap__hit" style={{ ...cssBounds(work), "--bitmap-ui-px": `${handleUnit}px` } as CSSProperties} tabIndex={frozen ? -1 : 0} role="region" aria-label="Bitmap canvas"
-        aria-busy={busy} aria-disabled={frozen} title={selecting ? "Drag to select pixels. Arrow keys move the selection." : settings.tool === "fill" ? "Shift: replace matching colours" : shape ? "Shift: equal sides. Alt: draw from centre." : settings.tool === "line" ? "Shift: snap line angle" : undefined}
+        aria-busy={busy} aria-disabled={frozen} data-sampling={eyedropper.active || undefined} title={selecting ? "Drag to select pixels. Arrow keys move the selection." : settings.tool === "fill" ? "Shift: replace matching colours" : shape ? "Shift: equal sides. Alt: draw from centre." : settings.tool === "line" ? "Shift: snap line angle" : undefined}
+        data-paint-area=""
         onPointerDown={(event) => pointerDown(event)}
         onPointerMove={(event) => {
           const gesture = drag.current;
