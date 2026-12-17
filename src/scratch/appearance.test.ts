@@ -1,0 +1,112 @@
+import { describe, expect, it } from "vitest";
+import { changeAppearance, readAppearances, replaceAppearance } from "./appearance";
+import { createScratchArtwork } from "./artwork";
+import type { ScratchManifest } from "./edit";
+import { createEditorSession, type ScratchAssetAddition } from "./editorSession";
+
+const costume = (name: string, md5ext = "shared.svg") => ({ name, md5ext, assetId: "shared", dataFormat: "svg", bitmapResolution: 2, rotationCenterX: 3, rotationCenterY: 9 });
+
+const project = () => ({ targets: [
+  { name: "Stage", isStage: true, currentCostume: 0, costumes: [costume("Day"), costume("Night", "night.png")], blocks: {} },
+  { name: "Bird", currentCostume: 1, costumes: [costume("Day"), costume("Fly"), costume("Land")], blocks: {} },
+  { name: "Cat", currentCostume: 0, costumes: [costume("Day"), costume("Fly")], blocks: {} },
+] });
+
+const menu = (opcode: string, field: string, name: string) => ({ opcode, fields: { [field]: [name, null] } });
+
+describe("authored appearances", () => {
+  it("renames only the owning sprite’s costume references and updates backdrop references across the project", () => {
+    const manifest = project();
+    const costumeMenu = menu("looks_costume", "COSTUME", "Day");
+    const costumeOther = menu("looks_costume", "COSTUME", "Day");
+    const unrelated = menu("event_whenbroadcastreceived", "BROADCAST_OPTION", "Day");
+    const backdropMenu = menu("looks_backdrops", "BACKDROP", "Day");
+    const backdropHat = menu("event_whenbackdropswitchesto", "BACKDROP", "Day");
+    const backdropLiteral = { opcode: "looks_switchbackdroptoandwait", inputs: { BACKDROP: [3, "reporter", [10, "Day"]] } };
+    Object.assign(manifest.targets[1].blocks, { costumeMenu, unrelated, backdropHat });
+    Object.assign(manifest.targets[2].blocks, { costumeOther, backdropMenu, backdropLiteral });
+    expect(changeAppearance(manifest, readAppearances(manifest, "Bird").entries[0], { type: "rename", name: "Fly" })).toBe("Fly 2");
+    expect(changeAppearance(manifest, readAppearances(manifest, "Stage").entries[0], { type: "rename", name: "Morning" })).toBe("Morning");
+    expect(costumeMenu.fields.COSTUME).toEqual(["Fly 2", null]);
+    expect(costumeOther.fields.COSTUME).toEqual(["Day", null]);
+    expect(unrelated.fields.BROADCAST_OPTION).toEqual(["Day", null]);
+    expect(backdropMenu.fields.BACKDROP).toEqual(["Morning", null]);
+    expect(backdropHat.fields.BACKDROP).toEqual(["Morning", null]);
+    expect(backdropLiteral.inputs.BACKDROP).toEqual([3, "reporter", [10, "Morning"]]);
+  });
+
+  it("keeps the active appearance through reorder and selects a neighbour on active deletion", () => {
+    const manifest = project();
+    const bird = () => readAppearances(manifest, "Bird");
+    changeAppearance(manifest, bird().entries[0], { type: "move", by: 1 });
+    expect(bird().entries.map((entry) => entry.name)).toEqual(["Fly", "Day", "Land"]);
+    expect(bird().active?.name).toBe("Fly");
+    expect(changeAppearance(manifest, bird().entries[0], { type: "delete" })).toBe("Day");
+    expect(bird().active?.name).toBe("Day");
+    changeAppearance(manifest, bird().entries[1], { type: "delete" });
+    expect(changeAppearance(manifest, bird().entries[0], { type: "delete" })).toBe(false);
+    expect(bird().active?.name).toBe("Day");
+  });
+
+  it("does not paint a replacement entry when history changes during image encoding", async () => {
+    let manifest = project();
+    const session = createEditorSession(JSON.stringify(manifest), () => undefined);
+    const edit = <T>(change: (draft: ScratchManifest) => T, additions?: readonly ScratchAssetAddition[]): T => {
+      const result = change(manifest);
+      if (result !== false && result !== null) session.record(JSON.stringify(manifest), additions);
+      return result;
+    };
+    const artwork = createScratchArtwork({
+      identity: { projectId: "test", fileName: "test.sb3" },
+      session,
+      getManifest: () => manifest,
+      edit,
+      isLocked: () => false,
+      read: async () => ({ ok: true, dataFormat: "svg", bytesBase64: "PHN2Zy8+" }),
+      prepare: async () => ({ ok: true, asset: { name: "Painted", md5ext: "new.svg", assetId: "new", dataFormat: "svg" } }),
+    });
+    const first = readAppearances(manifest, "Bird").entries[0];
+    edit((draft) => changeAppearance(draft, first, { type: "duplicate" }));
+    const duplicate = readAppearances(manifest, "Bird").entries[3];
+    const pending = artwork.replace(duplicate, {
+      fileName: "Painted.svg",
+      bytes: async () => new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>'),
+    });
+    manifest = JSON.parse(session.undo()!);
+    manifest = JSON.parse(session.redo()!);
+    expect(await pending).toBe(false);
+    expect(readAppearances(manifest, "Bird").entries[3].memberName).toBe("shared.svg");
+  });
+
+  it("keeps a duplicated appearance independent through cross-edit undo, failed save and reopen", async () => {
+    const manifest = project();
+    const session = createEditorSession(JSON.stringify(manifest), () => undefined);
+    const bird = () => readAppearances(manifest, "Bird");
+    const snapshot = () => JSON.stringify(manifest);
+    Object.assign(manifest.targets[1].blocks, { z: { opcode: "event_whenflagclicked" } });
+    session.record(snapshot());
+    expect(changeAppearance(manifest, bird().entries[0], { type: "duplicate" })).toBe("Day 2");
+    session.record(snapshot());
+    const duplicate = bird().entries[3];
+    const revised = { name: "test", assetId: "new", dataFormat: "svg", md5ext: "new.svg" };
+    expect(replaceAppearance(manifest, duplicate, revised)).toBe(true);
+    session.record(snapshot(), [{ name: "new.svg", bytesBase64: "PHN2Zy8+" }]);
+    expect(bird().entries[0].memberName).toBe("shared.svg");
+    expect(readAppearances(JSON.parse(session.undo()!), "Bird").entries[3].memberName).toBe("shared.svg");
+    expect(readAppearances(JSON.parse(session.undo()!), "Bird").entries.map((entry) => entry.name)).toEqual(["Day", "Fly", "Land"]);
+    session.undo();
+    expect(JSON.parse(session.current).targets[1].blocks).toEqual({});
+    session.redo();
+    session.redo();
+    session.redo();
+    expect(await session.flush(async () => { throw new Error("Disk full"); })).toBe(false);
+    expect(session.pendingAsset("new.svg")?.bytesBase64).toBe("PHN2Zy8+");
+    let persisted = "";
+    expect(await session.flush(async ({ projectJson }) => { persisted = projectJson; })).toBe(true);
+    const reopened = JSON.parse(persisted);
+    expect(reopened.targets[1].blocks.z.opcode).toBe("event_whenflagclicked");
+    expect(readAppearances(reopened, "Bird").entries[3]).toMatchObject({ name: "Day 2", memberName: "new.svg", bitmapResolution: 2, rotationCenterX: 3, rotationCenterY: 9 });
+    expect(readAppearances(reopened, "Stage").entries[1].memberName).toBe("night.png");
+    expect(reopened.targets[1].costumes[3]).not.toHaveProperty("bytesBase64");
+  });
+});

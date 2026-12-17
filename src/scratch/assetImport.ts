@@ -12,12 +12,22 @@ export type PrepareScratchAssetResult =
   | { ok: true; asset: PreparedScratchAsset }
   | { ok: false; reason: string; message: string };
 
+export function uniqueAssetName(entries: readonly unknown[], requested: string, except?: unknown): string {
+  const used = new Set<unknown>();
+  for (const entry of entries) {
+    if (entry !== except) used.add((entry as { name?: unknown } | null)?.name);
+  }
+  let name = requested;
+  for (let suffix = 2; used.has(name); suffix += 1) name = `${requested} ${suffix}`;
+  return name;
+}
+
 export function appendImportedAsset(
   manifest: ScratchManifest,
   targetName: string,
   kind: ScratchAssetKind,
   asset: PreparedScratchAsset,
-): void {
+): string {
   const target = Array.isArray(manifest.targets)
     ? manifest.targets.find((candidate) => candidate?.name === targetName)
     : undefined;
@@ -25,11 +35,10 @@ export function appendImportedAsset(
   const key = kind === "costume" ? "costumes" : "sounds";
   const list = target[key] ?? [];
   if (!Array.isArray(list)) throw new Error(`The selected sprite has invalid ${key}.`);
-  const used = new Set(list.map((entry) => entry?.name));
-  let name = asset.name;
-  for (let suffix = 2; used.has(name); suffix += 1) name = `${asset.name} ${suffix}`;
+  const name = uniqueAssetName(list, asset.name);
   list.push({ ...asset, name });
   target[key] = list;
+  return name;
 }
 
 /** Encodes browser-selected bytes without reading a native filesystem path. */

@@ -136,7 +136,7 @@ pub fn classify_candidates(root: &Path, mut candidates: Vec<PathBuf>) -> Scratch
 /// bytes would already be in hand. Dropping rather than refusing is deliberate:
 /// a workspace whose only `.sb3` escapes holds no readable project, which is
 /// exactly what `Absent` means.
-fn workspace_candidates(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn workspace_candidates(root: &Path) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };

@@ -49,12 +49,14 @@ fn resolve_project(root: &Path) -> Result<(String, std::path::PathBuf), (String,
     };
     // The guard is what makes this command safe: a `.sb3` that is a symlink
     // pointing outside the workspace is rejected rather than read.
-    let guard = WorkspaceRoot::open(root)
-        .map_err(|error| ("outside_workspace".to_owned(), error.to_string()))?;
-    let absolute = guard
-        .resolve(&relative)
-        .map_err(|error| ("outside_workspace".to_owned(), error.to_string()))?;
+    let absolute = resolve_project_path(root, &relative)?;
     Ok((relative, absolute))
+}
+
+fn resolve_project_path(root: &Path, relative: &str) -> Result<std::path::PathBuf, (String, String)> {
+    WorkspaceRoot::open(root)
+        .and_then(|guard| guard.resolve(relative))
+        .map_err(|error| ("outside_workspace".to_owned(), error.to_string()))
 }
 
 /// Read the workspace's `.sb3` manifest as JSON text to keep script order intact.
@@ -194,6 +196,96 @@ fn asset_format(file_name: &str, kind: &str, bytes: &[u8]) -> Result<&'static st
     };
     if !valid { return Err(format!("file is not a valid {format} asset")); }
     Ok(*format)
+}
+
+fn read_workspace_artwork(
+    root: &Path,
+    project_id: &str,
+    payload: &Value,
+) -> Result<(&'static str, Vec<u8>), (String, String)> {
+    let stale = || {
+        (
+            "stale_project".to_owned(),
+            "This artwork belongs to a different project.".to_owned(),
+        )
+    };
+    if payload["projectId"].as_str() != Some(project_id) {
+        return Err(stale());
+    }
+    // A thumbnail read need not decompress project.json or load the whole archive.
+    let candidates = crate::scratch::workspace_candidates(root);
+    let [project] = candidates.as_slice() else {
+        return Err(stale());
+    };
+    let relative = project.file_name().unwrap_or_default().to_string_lossy();
+    if payload["fileName"].as_str() != Some(relative.as_ref()) {
+        return Err(stale());
+    }
+    let path = resolve_project_path(root, &relative)?;
+    let invalid = |message: String| ("asset_invalid".to_owned(), message);
+    let name = payload["memberName"]
+        .as_str()
+        .unwrap_or("")
+        .trim_start_matches("./");
+    if name.contains(['/', '\\', '\0'])
+        || !name.rsplit_once('.').is_some_and(|(stem, extension)| {
+            !stem.is_empty()
+                && COSTUME_FORMATS
+                    .iter()
+                    .any(|(format, _)| extension.eq_ignore_ascii_case(format))
+        })
+    {
+        return Err(invalid("Invalid artwork member name.".to_owned()));
+    }
+    let input = std::fs::File::open(path).map_err(|error| invalid(error.to_string()))?;
+    let mut archive = zip::ZipArchive::new(input).map_err(|error| invalid(error.to_string()))?;
+    let entry = archive
+        .index_for_name(name)
+        .or_else(|| {
+            archive
+                .file_names()
+                .find(|candidate| candidate.trim_start_matches("./") == name)
+                .and_then(|candidate| archive.index_for_name(candidate))
+        })
+        .ok_or_else(|| ("asset_missing".to_owned(), format!("Artwork {name} is missing.")))?;
+    let entry = archive.by_index(entry).map_err(|error| invalid(error.to_string()))?;
+    const MAX_ARTWORK_BYTES: u64 = 32 * 1024 * 1024;
+    if entry.size() > MAX_ARTWORK_BYTES {
+        return Err(invalid("Artwork exceeds the 32 MiB preview limit.".to_owned()));
+    }
+    let mut bytes = Vec::with_capacity(entry.size() as usize);
+    entry
+        .take(MAX_ARTWORK_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| invalid(error.to_string()))?;
+    if bytes.len() as u64 > MAX_ARTWORK_BYTES {
+        return Err(invalid("Artwork exceeds the 32 MiB preview limit.".to_owned()));
+    }
+    let format = asset_format(name, "costume", &bytes).map_err(invalid)?;
+    Ok((format, bytes))
+}
+
+/// Read one image from the currently selected project without mutating its archive.
+#[tauri::command]
+pub async fn read_scratch_artwork(app: tauri::AppHandle, payload: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let active = state.active_project_id.lock().unwrap();
+        let root = state.workspace_root.lock().unwrap();
+        let (Some(project_id), Some(root)) = (active.as_deref(), root.as_deref()) else {
+            return json!({"ok": false, "reason": "no_workspace", "message": "no workspace is selected"});
+        };
+        match read_workspace_artwork(root, project_id, &payload) {
+            Ok((data_format, bytes)) => json!({
+                "ok": true,
+                "dataFormat": data_format,
+                "bytesBase64": base64::engine::general_purpose::STANDARD.encode(bytes),
+            }),
+            Err((reason, message)) => json!({"ok": false, "reason": reason, "message": message}),
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 fn asset_name(file_name: &str) -> String {
@@ -529,6 +621,48 @@ mod tests {
         assert!(rewrite_archive(&broken, USABLE_SB3.as_bytes(), BTreeMap::new()).is_err());
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         assert_eq!(fs::read(&broken).unwrap(), b"not a zip");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn artwork_read_preserves_bytes_and_checks_both_parts_of_project_identity() {
+        let root = temp_workspace("artwork-read");
+        let project = root.join("game.sb3");
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='17' height='9'><rect width='3' height='9'/></svg>";
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0c0AAAAASUVORK5CYII=")
+            .unwrap();
+        let authored = r#"{"targets":[{"isStage":true,"name":"Stage","costumes":[{"name":"Sky","md5ext":"stage.svg","rotationCenterX":4,"rotationCenterY":2}]},{"name":"Sprite","costumes":[{"name":"White","md5ext":"dot.png","bitmapResolution":2}]}]}"#;
+        write_sb3_with_asset(&project, authored, svg);
+        let mut writer = zip::ZipWriter::new_append(
+            fs::OpenOptions::new().read(true).write(true).open(&project).unwrap(),
+        ).unwrap();
+        writer.start_file("./dot.png", zip::write::SimpleFileOptions::default()).unwrap();
+        writer.write_all(&png).unwrap();
+        writer.finish().unwrap();
+        let before = fs::read(&project).unwrap();
+        let read = |id: &str, file: &str, member: &str| {
+            read_workspace_artwork(
+                &root,
+                "current",
+                &json!({"projectId": id, "fileName": file, "memberName": member}),
+            )
+        };
+        let (format, bytes) = read("current", "game.sb3", "stage.svg").unwrap();
+        assert_eq!(format, "svg");
+        assert_eq!(bytes, svg);
+        assert_eq!(read("old", "game.sb3", "stage.svg").unwrap_err().0, "stale_project");
+        assert_eq!(read("current", "other.sb3", "stage.svg").unwrap_err().0, "stale_project");
+        assert!(read("current", "game.sb3", "../stage.svg").is_err());
+        assert!(read("current", "game.sb3", "project.json").is_err());
+        assert_eq!(fs::read(&project).unwrap(), before);
+        let renamed = authored.replace("\"Sky\"", "\"Sunrise\"").replace("\"White\"", "\"Dot\"");
+        save_workspace_project(&root, "current", &json!({
+            "projectId": "current", "fileName": "game.sb3", "projectJson": renamed, "additions": []
+        })).unwrap();
+        assert_eq!(crate::scratch::project_json(&project).as_deref(), Some(renamed.as_str()));
+        assert_eq!(read("current", "game.sb3", "stage.svg").unwrap(), ("svg", svg.to_vec()));
+        assert_eq!(read("current", "game.sb3", "dot.png").unwrap(), ("png", png));
         let _ = fs::remove_dir_all(root);
     }
 

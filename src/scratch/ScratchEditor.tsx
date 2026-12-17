@@ -15,6 +15,10 @@ import { SpriteDialog } from "./SpriteDialog";
 import { addSprite, deleteSprite, renameSprite } from "./sprites";
 import { blockDefinition, categoryColour, isNoop } from "./vocabulary";
 import { appendImportedAsset, bytesToBase64, type PrepareScratchAssetResult, type ScratchAssetInput, type ScratchAssetKind } from "./assetImport";
+import { changeAppearance, readAppearances } from "./appearance";
+import { ArtworkPane } from "./ArtworkPane";
+import type { ArtworkSize } from "./ArtworkViewport";
+import { createScratchArtwork, type ReadScratchArtwork } from "./artwork";
 import { type ScratchJsonResult, type ScratchProjectIdentity, type ScratchTarget, orderedTargets, readProject, scriptsOf } from "./project";
 
 type LoadState =
@@ -98,6 +102,8 @@ export function ScratchEditor({
   readProject: load,
   saveProject,
   prepareAsset,
+  readArtwork,
+  artboard,
   onDraggingChange,
   attachHandle,
   spriteHost,
@@ -105,6 +111,8 @@ export function ScratchEditor({
   readProject: () => Promise<ScratchJsonResult>;
   saveProject?: SaveProject;
   prepareAsset?: PrepareAsset;
+  readArtwork?: ReadScratchArtwork;
+  artboard?: ArtworkSize;
   /** Told when a palette drag starts and settles, so the run controls can wait. */
   onDraggingChange?: (dragging: boolean) => void;
   attachHandle?: (editor: ScratchEditorHandle | null) => void;
@@ -140,6 +148,8 @@ export function ScratchEditor({
       manifest={state.manifest}
       saveProject={saveProject}
       prepareAsset={prepareAsset}
+      readArtwork={readArtwork}
+      artboard={artboard}
       onDraggingChange={onDraggingChange}
       attachHandle={attachHandle}
       spriteHost={spriteHost}
@@ -160,6 +170,8 @@ export function ScratchEditorView({
   manifest: initialManifest,
   saveProject,
   prepareAsset,
+  readArtwork,
+  artboard,
   onDraggingChange,
   attachHandle,
   spriteHost,
@@ -168,6 +180,8 @@ export function ScratchEditorView({
   manifest: ScratchManifest;
   saveProject?: SaveProject;
   prepareAsset?: PrepareAsset;
+  readArtwork?: ReadScratchArtwork;
+  artboard?: ArtworkSize;
   onDraggingChange?: (dragging: boolean) => void;
   attachHandle?: (editor: ScratchEditorHandle | null) => void;
   spriteHost?: HTMLElement | null;
@@ -181,6 +195,7 @@ export function ScratchEditorView({
   const editorRootRef = useRef<HTMLDivElement | null>(null);
   const leaving = useRef(false);
   const [drag, setDrag] = useState<Drag | null>(null);
+  const [mode, setMode] = useState<"scripts" | "paint">("scripts");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [transferError, setTransferError] = useState<string | null>(null);
   const [invalidSpriteName, setInvalidSpriteName] = useState<string | null>(null);
@@ -231,6 +246,16 @@ export function ScratchEditorView({
     }
     return result;
   }, [session]);
+
+  const artwork = useMemo(() => readArtwork && prepareAsset ? createScratchArtwork({
+    identity,
+    session,
+    getManifest: () => manifestRef.current,
+    edit,
+    isLocked: () => leaving.current,
+    read: readArtwork,
+    prepare: prepareAsset,
+  }) : null, [edit, identity, prepareAsset, readArtwork, session]);
 
   const stepHistory = useCallback((direction: "undo" | "redo") => {
     if (drag || importingAsset || leaving.current) return;
@@ -459,6 +484,7 @@ export function ScratchEditorView({
   }, [attachHandle, flush]);
 
   const stage = targets.find((target) => target.isStage);
+  const appearances = mode === "paint" && selected ? readAppearances(manifest, selected.name) : null;
   const spriteActionsDisabled = dragging || importingAsset !== null;
   const targetButton = (target: ScratchTarget) => (
     <button
@@ -593,6 +619,25 @@ export function ScratchEditorView({
           {saving ? "Saving…" : dirty ? "Unsaved edits" : "Saved"}
         </span>
       </header>
+      <div className="sb-editor__modes" role="group" aria-label="Scratch editor view">
+        <button type="button" className="sb-art__button" aria-pressed={mode === "scripts"} disabled={dragging} onClick={() => setMode("scripts")}>Scripts</button>
+        <button type="button" className="sb-art__button" aria-pressed={mode === "paint"} disabled={dragging} onClick={() => setMode("paint")}>Paint</button>
+      </div>
+      {mode === "paint" ? selected && appearances ? (
+        <div className="sb-editor__body sb-editor__body--paint">
+          <ArtworkPane
+            key={selected.name}
+            targetName={selected.name}
+            isStage={selected.isStage}
+            entries={appearances.entries}
+            active={appearances.active}
+            artwork={artwork}
+            artboard={artboard}
+            disabled={spriteActionsDisabled}
+            onChange={(entry, action) => edit((draft) => changeAppearance(draft, entry, action))}
+          />
+        </div>
+      ) : <div className="sb-editor--message">No sprite or stage to paint.</div> : (
       <div className="sb-editor__body">
         <Palette
           paletteRef={paletteRef}
@@ -628,6 +673,7 @@ export function ScratchEditorView({
           />
         </EditorContext.Provider>
       </div>
+      )}
       {dock ? createPortal(spritePanel, dock) : spritePanel}
       {confirmDelete && selectedSprite ? (
         <SpriteDialog

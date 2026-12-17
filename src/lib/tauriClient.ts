@@ -71,6 +71,7 @@ import type {
 import type { PrepareScratchAssetResult, ScratchAssetInput } from "../scratch/assetImport";
 import type { ScratchDraft } from "../scratch/editorSession";
 import type { ScratchJsonResult, ScratchProjectIdentity } from "../scratch/project";
+import type { ReadScratchArtwork, ScratchArtworkResult } from "../scratch/artwork";
 
 type Listener<T> = (value: T) => void;
 
@@ -151,6 +152,7 @@ export function createTauriClient() {
     readScratchJson: () => invoke<ScratchJsonResult>("read_scratch_json"),
     saveScratchJson: (payload: ScratchDraft & ScratchProjectIdentity) => invoke<{ ok: boolean; fileName?: string; reason?: string; message?: string }>("save_scratch_json", payload),
     prepareScratchAsset: (payload: ScratchAssetInput) => invoke<PrepareScratchAssetResult>("prepare_scratch_asset", payload),
+    readScratchArtwork: ((payload) => invoke<ScratchArtworkResult>("read_scratch_artwork", payload)) satisfies ReadScratchArtwork,
     copyStartupDiagnostics: () => invoke<void>("copy_startup_diagnostics"),
     resetRendererState: () => invoke<void>("reset_renderer_state"),
     restartApp: () => invoke<void>("restart_app"),
