@@ -1120,60 +1120,53 @@ fn sideload_dimensions(conf: &Value) -> Result<[u32; 2], String> {
     }
 }
 
-/// The device's full panel. A game fills it and so does a Scratch project: the
-/// Scratch runtime is the device's shared painter, not a widget in a slot.
 const FULL_PANEL_SIZE: [u32; 2] = [128, 160];
 
-/// What a deploy of this workspace is named on the device, and which panel it
-/// asks for.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 struct DeployTarget {
     app_id: String,
-    /// Resolved eagerly so one scan serves both paths, and fallible so a legacy
-    /// deploy — which never asks the device for a panel — does not start
-    /// failing on a size it never used.
+    // Legacy Python deploy never asks the device for dimensions.
     size: Result<[u32; 2], String>,
-    /// True when this payload is a Scratch project. The legacy SSH path cannot
-    /// deploy one: it extracts the folder and runs `python3 main.py`, and a
-    /// Scratch payload has no `main.py` until the firmware's install path
-    /// writes it. Only `safe_sideload` scaffolds, so only it can run one.
-    scratch: bool,
+    scratch_archive: Option<PathBuf>,
 }
 
-/// Names the deploy from the workspace, and decides its panel.
-///
-/// `conf.json` names a Python project. A Scratch workspace has no `conf.json`
-/// until the firmware writes its launch scaffolding at install, so the `.sb3`
-/// — the same stem eligibility reports as `appId` — names it instead, and the
-/// project fills the panel because the Scratch runtime is the device's shared
-/// painter rather than a widget in a slot. Falling back to the placeholder name
-/// or asking a widget for its size would put the project on the device under a
-/// name the user never chose, or fail it on a file it never has.
-fn deploy_target(root: &Path, conf: &Value) -> DeployTarget {
-    let conf_id = conf
+fn deploy_target(root: &Path, conf: &Value) -> Result<DeployTarget, String> {
+    use crate::scratch::{self, ScratchWorkspace};
+
+    match scratch::scan_workspace(root) {
+        ScratchWorkspace::Project { app_id, path } => {
+            let size = scratch::read_run_target(root).map(|target| {
+                let (width, height) = target.dimensions();
+                [width as u32, height as u32]
+            });
+            return Ok(DeployTarget {
+                app_id,
+                size,
+                scratch_archive: Some(path),
+            });
+        }
+        ScratchWorkspace::Refused { reason, .. } => {
+            return Err(scratch::refusal_message(reason).to_owned());
+        }
+        ScratchWorkspace::Absent => {}
+    }
+    let app_id = conf
         .get("appId")
         .or_else(|| conf.get("app_id"))
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty());
-    let scratch = match crate::scratch::scan_workspace(root) {
-        crate::scratch::ScratchWorkspace::Project { app_id, .. } => Some(app_id),
-        crate::scratch::ScratchWorkspace::Absent
-        | crate::scratch::ScratchWorkspace::Refused { .. } => None,
-    };
-    let app_id = conf_id
-        .map(str::to_owned)
-        .or_else(|| scratch.clone())
-        .unwrap_or_else(|| "dartsnut-app".to_owned());
-    let size = if scratch.is_some() || conf.get("type").and_then(Value::as_str) == Some("game") {
+        .filter(|value| !value.is_empty())
+        .unwrap_or("dartsnut-app")
+        .to_owned();
+    let size = if conf.get("type").and_then(Value::as_str) == Some("game") {
         Ok(FULL_PANEL_SIZE)
     } else {
         sideload_dimensions(conf)
     };
-    DeployTarget {
+    Ok(DeployTarget {
         app_id,
         size,
-        scratch: scratch.is_some(),
-    }
+        scratch_archive: None,
+    })
 }
 
 #[tauri::command]
@@ -1346,7 +1339,10 @@ pub async fn deploy_run(
         .ok()
         .and_then(|body| serde_json::from_str::<Value>(&body).ok())
         .unwrap_or(Value::Null);
-    let target = deploy_target(&workspace, &conf);
+    let target = match deploy_target(&workspace, &conf) {
+        Ok(target) => target,
+        Err(error) => return Ok(json!({"ok":false,"error":error})),
+    };
     let app_id = target.app_id.as_str();
     if !app_id
         .chars()
@@ -1359,13 +1355,20 @@ pub async fn deploy_run(
             Ok(size) => size,
             Err(error) => return Ok(json!({"ok":false,"error":error})),
         };
-        let params = payload
-            .as_ref()
-            .and_then(|value| value.get("widgetParamsJson"))
-            .and_then(Value::as_str)
-            .and_then(|value| serde_json::from_str::<Value>(value).ok())
-            .unwrap_or_else(|| json!({}));
-        return sideload.start(&app, &workspace, app_id, size, params).map(
+        use crate::deploy::sideload::SideloadPayload;
+
+        let payload = if let Some(archive) = target.scratch_archive.as_deref() {
+            SideloadPayload::Scratch(archive)
+        } else {
+            let params = payload
+                .as_ref()
+                .and_then(|value| value.get("widgetParamsJson"))
+                .and_then(Value::as_str)
+                .and_then(|value| serde_json::from_str::<Value>(value).ok())
+                .unwrap_or_else(|| json!({}));
+            SideloadPayload::Python(params)
+        };
+        return sideload.start(&app, &workspace, app_id, size, payload).map(
             |session_id| json!({"ok":true,"sessionId":session_id,"deployMode":"safe_sideload"}),
         );
     }
@@ -1373,7 +1376,7 @@ pub async fn deploy_run(
     // it, and this path never runs that path: it extracts the folder and execs
     // `python3 main.py`. Deploying here would leave a project on the device that
     // cannot start, so refuse and say what to do instead of failing at launch.
-    if target.scratch {
+    if target.scratch_archive.is_some() {
         return Ok(json!({
             "ok": false,
             "error": "This device did not answer the safe sideload protocol, so a Scratch project cannot be installed. Nothing scaffolds its launch files over the SSH fallback. Reconnect the device, or update its firmware, then deploy again.",
@@ -2848,17 +2851,81 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    /// A Scratch game runs on the whole 128x160 panel and has no `conf.json` to
-    /// name its size, so deploy must not consult widget sizes for it, and must
-    /// take its app id from the `.sb3` the way eligibility reports it.
     #[test]
-    fn scratch_deploy_target_uses_the_payload_name_and_the_full_panel() {
+    fn scratch_deploy_requests_the_latest_saved_target_and_archive() {
+        use crate::deploy::sideload::{send_launch, SideloadPayload};
+        use crate::scratch::{write_run_target, RunTarget};
+
         let root = scratch_workspace("target");
-        let target = deploy_target(&root, &Value::Null);
-        assert_eq!(target.app_id, "game");
-        assert_eq!(target.size, Ok([128, 160]));
-        assert!(target.scratch, "a .sb3 payload must be marked as Scratch");
-        let _ = std::fs::remove_dir_all(root);
+        let archive = root.join("game.sb3");
+        std::fs::write(root.join("main.py"), b"# local tooling, not the Scratch launcher").unwrap();
+        for (selection, size) in [
+            (None, [128, 160]),
+            (Some(RunTarget::Widget128x128), [128, 128]),
+            (Some(RunTarget::Widget128x64), [128, 64]),
+            (Some(RunTarget::Widget64x32), [64, 32]),
+            (Some(RunTarget::Game), [128, 160]),
+        ] {
+            if let Some(selection) = selection {
+                write_run_target(&root, selection).unwrap();
+                write_sb3(&archive, r#"{"targets":[{"isStage":true,"name":"Edited stage"}]}"#);
+            }
+            let target = deploy_target(&root, &Value::Null).unwrap();
+            let mut messages = Vec::new();
+            send_launch(
+                &root,
+                "preview",
+                &target.app_id,
+                target.size.unwrap(),
+                SideloadPayload::Scratch(target.scratch_archive.as_deref().unwrap()),
+                |_| {},
+                |request| {
+                    messages.push(request);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            let bytes = std::fs::read(&archive).unwrap();
+            assert_eq!(messages, [
+                json!({
+                    "action":"sideload_upload", "session_id":"preview", "app_id":"game",
+                    "relative_path":"game.sb3",
+                    "file_data":base64::engine::general_purpose::STANDARD.encode(bytes)
+                }),
+                json!({
+                    "action":"sideload_start", "session_id":"preview", "app_id":"game",
+                    "size":size, "params":{}
+                }),
+            ]);
+        }
+        std::fs::write(root.join(".dartsnut/scratch.json"), b"{\"runTarget\":\"bad\"}").unwrap();
+        assert!(deploy_target(&root, &Value::Null).unwrap().size.is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scratch_deploy_refuses_an_archive_replaced_with_an_external_link() {
+        use crate::deploy::sideload::{send_launch, SideloadPayload};
+
+        let root = scratch_workspace("link");
+        let archive = root.join("game.sb3");
+        let target = deploy_target(&root, &Value::Null).unwrap();
+        let outside = scratch_workspace("outside");
+        std::fs::remove_file(&archive).unwrap();
+        std::os::unix::fs::symlink(outside.join("game.sb3"), &archive).unwrap();
+        let result = send_launch(
+            &root,
+            "preview",
+            &target.app_id,
+            target.size.unwrap(),
+            SideloadPayload::Scratch(target.scratch_archive.as_deref().unwrap()),
+            |_| {},
+            |_| panic!("sent a file outside the selected workspace"),
+        );
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(outside).unwrap();
+        assert_eq!(result.unwrap_err(), "path escapes workspace root");
     }
 
     /// The SSH fallback extracts the folder and execs `python3 main.py`, and a
@@ -2868,7 +2935,10 @@ mod tests {
     #[test]
     fn scratch_deploy_target_is_marked_so_the_legacy_path_can_refuse() {
         let scratch = scratch_workspace("legacy-refusal");
-        assert!(deploy_target(&scratch, &Value::Null).scratch);
+        assert!(deploy_target(&scratch, &Value::Null)
+            .unwrap()
+            .scratch_archive
+            .is_some());
         let _ = std::fs::remove_dir_all(scratch);
 
         let python = std::env::temp_dir().join(format!(
@@ -2878,30 +2948,54 @@ mod tests {
         std::fs::create_dir_all(&python).unwrap();
         std::fs::write(python.join("main.py"), b"print('ok')\n").unwrap();
         assert!(
-            !deploy_target(&python, &Value::Null).scratch,
+            deploy_target(&python, &Value::Null)
+                .unwrap()
+                .scratch_archive
+                .is_none(),
             "a Python game must keep using the legacy path"
         );
         let _ = std::fs::remove_dir_all(python);
     }
 
-    /// A Python project's deploy target is unchanged: `conf.json` still names
-    /// the app and still decides the panel.
     #[test]
-    fn python_deploy_target_still_comes_from_conf_json() {
+    fn python_sideload_keeps_the_configured_size_and_params() {
+        use crate::deploy::sideload::{send_launch, SideloadPayload};
+
         let root =
             std::env::temp_dir().join(format!("dartsnut-deploy-python-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("main.py"), b"print('ok')\n").unwrap();
-        let widget = deploy_target(&root, &json!({"appId":"clock","size":[64,32]}));
-        assert_eq!(widget.app_id, "clock");
-        assert_eq!(widget.size, Ok([64, 32]));
-        let game = deploy_target(&root, &json!({"appId":"pong","type":"game"}));
-        assert_eq!(game.app_id, "pong");
-        assert_eq!(game.size, Ok([128, 160]));
+        for (conf, app_id, size, params) in [
+            (json!({"appId":"clock","size":[64,32]}), "clock", [64, 32], json!({"colour":"red"})),
+            (json!({"appId":"pong","type":"game"}), "pong", [128, 160], json!({})),
+        ] {
+            std::fs::write(root.join("conf.json"), conf.to_string()).unwrap();
+            let target = deploy_target(&root, &conf).unwrap();
+            let mut messages = Vec::new();
+            send_launch(
+                &root,
+                "preview",
+                &target.app_id,
+                target.size.unwrap(),
+                SideloadPayload::Python(params.clone()),
+                |_| {},
+                |message| {
+                    messages.push(message);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert!(messages.iter().any(|message| message["relative_path"] == "main.py"));
+            assert!(messages.iter().any(|message| message["relative_path"] == "conf.json"));
+            assert_eq!(messages.last(), Some(&json!({
+                "action":"sideload_start", "session_id":"preview", "app_id":app_id,
+                "size":size, "params":params
+            })));
+        }
         // No conf and no .sb3: the existing fallback identity is untouched, and
         // the widget rule still refuses a workspace that declares no panel
         // rather than inventing one.
-        let bare = deploy_target(&root, &Value::Null);
+        let bare = deploy_target(&root, &Value::Null).unwrap();
         assert_eq!(bare.app_id, "dartsnut-app");
         assert!(bare.size.is_err());
         let _ = std::fs::remove_dir_all(root);
