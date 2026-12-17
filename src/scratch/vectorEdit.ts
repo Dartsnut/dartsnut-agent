@@ -57,8 +57,8 @@ function shapePath(scope: paper.PaperScope, node: SVGElement): paper.PathItem {
   }
 }
 
-/** Ordered editable leaf shapes; unfamiliar painted content is never guessed at or flattened. */
-export function vectorObjects(document: VectorDocument, scope: paper.PaperScope): VectorObject[] {
+/** Ordered editable leaf shapes; selection may supply hit geometry for additional passive objects. */
+export function vectorObjects(document: VectorDocument, scope: paper.PaperScope, selectionGeometry?: (node: SVGElement) => paper.PathItem | null): VectorObject[] {
   if (document.hasActiveContent || document.root.hasAttribute("transform")) throw unsupported();
   scope.activate();
   const objects: VectorObject[] = [];
@@ -77,11 +77,21 @@ export function vectorObjects(document: VectorDocument, scope: paper.PaperScope)
       if (value && value !== "inherit") paint[key] = value;
     }
     if (node === document.root || node.localName === "g") {
-      for (const child of node.children) if (child.namespaceURI === node.namespaceURI) visit(child as SVGElement, toSource, paint);
+      for (const child of node.children) {
+        if (child.namespaceURI !== node.namespaceURI) continue;
+        const before = objects.length;
+        try {
+          visit(child as SVGElement, toSource, paint);
+        } catch (error) {
+          if (!selectionGeometry || node !== document.root || !(error instanceof UnsafeVectorEdit)) throw error;
+          // Don't select part of a group whose bounds we can't establish.
+          objects.length = before;
+        }
+      }
       return;
     }
     if (paint.visibility === "hidden" || paint.visibility === "collapse") return;
-    const geometry = shapePath(scope, node);
+    const geometry = selectionGeometry?.(node) ?? shapePath(scope, node);
     // Paper's path-data constructor inserts by default; keep the project empty.
     geometry.remove();
     geometry.fillRule = paint["fill-rule"] === "evenodd" ? "evenodd" : "nonzero";
@@ -92,14 +102,14 @@ export function vectorObjects(document: VectorDocument, scope: paper.PaperScope)
 }
 
 /** Fill a topmost edge or enclosing shape, including the inside of a hollow closed shape. */
-export function hitVector(objects: readonly VectorObject[], scope: paper.PaperScope, point: VectorPoint) {
+export function hitVector(objects: readonly VectorObject[], scope: paper.PaperScope, point: VectorPoint, forSelection = false) {
   for (let i = objects.length - 1; i >= 0; --i) {
     const object = objects[i], { geometry, paint, toSource } = object;
     const at = toSource.inverse().transformPoint(point);
     const width = solid(paint.stroke) ? svgLength(paint["stroke-width"]) : 0;
     const miter = Number(paint["stroke-miterlimit"]);
     if (width > 0 && geometry.bounds.expand(width * Math.max(2, miter)).contains(at)) {
-      if (paint["stroke-dasharray"] !== "none") throw unsupported();
+      if (!forSelection && paint["stroke-dasharray"] !== "none") throw unsupported();
       const stroke = strokeOutline(scope, geometry, width, paint["stroke-linecap"], paint["stroke-linejoin"], miter);
       if (stroke.contains(at)) return { object, channel: "stroke" } as const;
     }

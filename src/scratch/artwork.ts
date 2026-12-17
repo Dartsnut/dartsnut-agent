@@ -34,6 +34,7 @@ export type ArtworkFile = {
 };
 
 export type ScratchArtwork = {
+  readonly identity: ScratchProjectIdentity;
   read: (memberName: string) => Promise<ScratchArtworkSource>;
   append: (targetName: string, file: ArtworkFile) => Promise<string | false>;
   replace: (entry: ScratchAppearance, file: ArtworkFile, onReplaced?: (memberName: string) => void) => Promise<boolean>;
@@ -62,6 +63,7 @@ export function createScratchArtwork({ identity, session, getManifest, edit, isL
     return { asset: result.asset, additions: [{ name: result.asset.md5ext, bytesBase64 }] };
   };
   return {
+    identity,
     read(memberName) {
       const pending = session.pendingAsset(memberName);
       if (pending) {
