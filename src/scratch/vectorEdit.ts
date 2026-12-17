@@ -28,12 +28,14 @@ function svgLength(value: string) {
   return parseFloat(value);
 }
 
-function shapePath(scope: paper.PaperScope, node: SVGElement): paper.PathItem {
+type ReadPath = (element: SVGElement, data: string) => string;
+
+function shapePath(scope: paper.PaperScope, node: SVGElement, readPath?: ReadPath): paper.PathItem {
   const attr = (name: string, fallback = 0) => node.hasAttribute(name) ? svgLength(node.getAttribute(name)!) : fallback;
   switch (node.localName) {
     case "path": {
       const d = node.getAttribute("d");
-      return d ? scope.PathItem.create(d) : new scope.Path({ insert: false });
+      return d ? scope.PathItem.create(readPath ? readPath(node, d) : d) : new scope.Path({ insert: false });
     }
     case "line": return new scope.Path({ segments: [[attr("x1"), attr("y1")], [attr("x2"), attr("y2")]], insert: false });
     case "circle": return new scope.Path.Circle({ center: [attr("cx"), attr("cy")], radius: attr("r"), insert: false });
@@ -58,12 +60,25 @@ function shapePath(scope: paper.PaperScope, node: SVGElement): paper.PathItem {
 }
 
 /** Ordered editable leaf shapes; selection may supply hit geometry for additional passive objects. */
-export function vectorObjects(document: VectorDocument, scope: paper.PaperScope, selectionGeometry?: (node: SVGElement) => paper.PathItem | null): VectorObject[] {
+export function vectorObjects(document: VectorDocument, scope: paper.PaperScope, options?: {
+  selectionGeometry?: (node: SVGElement) => paper.PathItem | null;
+  preserveUnsupported?: true;
+  readPath?: ReadPath;
+}): VectorObject[] {
   if (document.hasActiveContent || document.root.hasAttribute("transform")) throw unsupported();
   scope.activate();
   const objects: VectorObject[] = [];
+  const referenced = options?.preserveUnsupported ? new Set<string>() : undefined;
+  if (referenced) {
+    for (const element of [document.root, ...document.root.querySelectorAll("*")]) {
+      for (const attribute of element.attributes) {
+        if (attribute.localName === "href" && attribute.value.startsWith("#")) referenced.add(attribute.value.slice(1));
+        for (const match of attribute.value.matchAll(/url\(\s*['"]?#([\w:.-]+)['"]?\s*\)/gi)) referenced.add(match[1]);
+      }
+    }
+  }
   const visit = (node: SVGElement, parent: DOMMatrix, inherited: Paint) => {
-    if (/^(?:title|desc|defs|metadata)$/.test(node.localName) || styleValue(node, "display") === "none" || styleValue(node, "opacity") === "0") return;
+    if (referenced?.has(node.id) || /^(?:title|desc|defs|metadata)$/.test(node.localName) || styleValue(node, "display") === "none" || styleValue(node, "opacity") === "0") return;
     if (["clip-path", "mask", "filter", "marker", "marker-start", "marker-mid", "marker-end", "vector-effect"].some((key) => {
       const value = styleValue(node, key);
       return value && value !== "none";
@@ -83,15 +98,18 @@ export function vectorObjects(document: VectorDocument, scope: paper.PaperScope,
         try {
           visit(child as SVGElement, toSource, paint);
         } catch (error) {
-          if (!selectionGeometry || node !== document.root || !(error instanceof UnsafeVectorEdit)) throw error;
-          // Don't select part of a group whose bounds we can't establish.
-          objects.length = before;
+          if (!(error instanceof UnsafeVectorEdit)) throw error;
+          if (!options?.preserveUnsupported) {
+            if (!options?.selectionGeometry || node !== document.root) throw error;
+            // Don't select part of a group whose bounds we can't establish.
+            objects.length = before;
+          }
         }
       }
       return;
     }
     if (paint.visibility === "hidden" || paint.visibility === "collapse") return;
-    const geometry = selectionGeometry?.(node) ?? shapePath(scope, node);
+    const geometry = options?.selectionGeometry?.(node) ?? shapePath(scope, node, options?.readPath);
     // Paper's path-data constructor inserts by default; keep the project empty.
     geometry.remove();
     geometry.fillRule = paint["fill-rule"] === "evenodd" ? "evenodd" : "nonzero";

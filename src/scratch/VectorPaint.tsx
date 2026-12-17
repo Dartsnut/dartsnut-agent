@@ -7,6 +7,7 @@ import type { ScratchArtwork } from "./artwork";
 import { applyVectorGesture } from "./vectorEdit";
 import { geometryScope, lineEnds, markBounds, type VectorModifiers, type VectorPoint, type VectorStyle, type VectorTool } from "./vectorGeometry";
 import { readVector, simplifiedVector, UnsafeVectorEdit, type VectorFile } from "./vectorSvg";
+import { VectorPathReshape } from "./VectorPathReshape";
 import { storedVectorSelection, useVectorSelection } from "./VectorSelection";
 import { VectorTools, type VectorMode } from "./VectorTools";
 import "./vectorPaint.css";
@@ -80,7 +81,7 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
   }
 
   function begin(event: PointerEvent<HTMLDivElement>) {
-    if (tool === "select" || blocked || drag.current || event.defaultPrevented || event.button !== 0 || !event.isPrimary) return;
+    if (tool === "select" || tool === "reshape" || blocked || drag.current || event.defaultPrevented || event.button !== 0 || !event.isPrimary) return;
     const point = coordinate(event);
     if (!point) return;
     event.preventDefault();
@@ -129,6 +130,7 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
   }
 
   async function commit(revision: VectorFile, origin: ArtworkSurface, onMember?: (member: string) => void): Promise<boolean> {
+    if (blocked || origin.source !== source) return false;
     setBusy(true);
     setMessage(undefined);
     try {
@@ -214,6 +216,8 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
   const erasePreview = preview?.tool === "eraser" && !blocked;
   return <>
     {view?.toolbarHost ? createPortal(controls, view.toolbarHost) : !view ? controls : null}
+    {tool === "reshape" && document ? <VectorPathReshape document={document} scope={scopeRef.current ??= geometryScope()} surface={surface} bounds={bounds}
+      image={image} disabled={blocked} commit={commit} report={report} /> : <>
     <span id={helpId} hidden>Hold Shift for constrained lines and shapes, Alt to draw shapes from their centre, and Escape to cancel.</span>
     {!erasePreview ? <img src={selection.image?.url ?? image} style={selection.image?.style} alt={appearance.name} draggable={false} className="sb-vector-image" /> : null}
     {selecting ? selection.overlay : <div
@@ -244,6 +248,7 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
         </> : <MarkPreview {...preview} />}
       </svg> : null}
     </div>}
+    </>}
   </>;
 }
 

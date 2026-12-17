@@ -99,7 +99,7 @@ function passiveHitGeometry(scope: paper.PaperScope) {
 }
 
 export function vectorSelectionScene(document: VectorDocument, scope: paper.PaperScope): VectorSelectionScene {
-  const objects = vectorObjects(document, scope, passiveHitGeometry(scope));
+  const objects = vectorObjects(document, scope, { selectionGeometry: passiveHitGeometry(scope) });
   const indices = new Map(Array.from(document.root.children, (node, index) => [node, index]));
   const roots = new Map<SVGElement, VectorSelectionItem>();
   const leaves = new Map<SVGElement, VectorSelectionItem>();

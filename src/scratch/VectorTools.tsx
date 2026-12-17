@@ -1,10 +1,10 @@
-import { Brush, Circle, Eraser, Minus, MousePointer2, PaintBucket, Square } from "lucide-react";
+import { Brush, Circle, Eraser, Minus, MousePointer2, PaintBucket, Spline, Square } from "lucide-react";
 import type { VectorStyle, VectorTool } from "./vectorGeometry";
 
-export type VectorMode = VectorTool | "select";
+export type VectorMode = VectorTool | "select" | "reshape";
 
 const tools = [
-  ["select", "Select objects", MousePointer2],
+  ["select", "Select objects", MousePointer2], ["reshape", "Reshape", Spline],
   ["brush", "Brush", Brush], ["eraser", "Eraser", Eraser], ["fill", "Fill", PaintBucket],
   ["line", "Line", Minus], ["rectangle", "Rectangle", Square], ["ellipse", "Ellipse", Circle],
 ] as const;
@@ -31,7 +31,7 @@ export function VectorTools({ tool, style, onTool, onStyle, disabled }: {
         <Icon size={16} aria-hidden />
       </button>)}
     </div>
-    {tool !== "select" ? <div role="group" aria-label="Vector tool style" className="sb-vector-tools__group">
+    {tool !== "select" && tool !== "reshape" ? <div role="group" aria-label="Vector tool style" className="sb-vector-tools__group">
       {tool !== "eraser" && tool !== "line" ? colour("fill", "Fill") : null}
       {tool === "line" || tool === "rectangle" || tool === "ellipse" ? colour("stroke", "Outline") : null}
       {tool !== "fill" ? <label className="sb-vector-tools__style">
