@@ -1266,40 +1266,38 @@ export function App() {
 
   const api = tauriClient;
 
+  const attachScratchEditor = useCallback((editor: ScratchEditorHandle | null) => {
+    scratchFlushRef.current = editor;
+    if (scratchTransition.current) editor?.lock(true);
+  }, []);
+
   const withScratchSave = useCallback(async <T,>(action: () => T | Promise<T>): Promise<T | null> => {
     if (scratchTransition.current) return null;
     const editor = scratchFlushRef.current;
-    if (!editor) return action();
     scratchTransition.current = true;
     try {
-      editor.lock(true);
-      if (!(await editor.flush())) return null;
+      editor?.lock(true);
+      if (editor && !(await editor.flush())) return null;
       return await action();
     } finally {
-      editor.lock(false);
       scratchTransition.current = false;
+      scratchFlushRef.current?.lock(false);
     }
   }, []);
-  const scratchProjectId = bootstrap?.activeProjectId ?? undefined;
-  const saveScratchProject = useCallback((payload: { projectJson: string; fileName?: string }) =>
-    api.saveScratchJson({ ...payload, projectId: scratchProjectId }), [api, scratchProjectId]);
-  const importScratchAsset = useCallback((payload: { fileName: string; kind: "costume" | "sound"; targetName: string; bytesBase64: string }) =>
-    api.importScratchAsset({ ...payload, projectId: scratchProjectId }), [api, scratchProjectId]);
 
   useEffect(() => api.onFlushBeforeQuit(() => {
     const reply = async () => {
       if (scratchTransition.current) return api.ackQuitFlush(false);
       const editor = scratchFlushRef.current;
-      if (!editor) return api.ackQuitFlush(true);
       scratchTransition.current = true;
       const unlock = () => {
-        editor.lock(false);
         scratchTransition.current = false;
+        scratchFlushRef.current?.lock(false);
         releaseScratchQuitLock.current = null;
       };
       try {
-        editor.lock(true);
-        const saved = await editor.flush();
+        editor?.lock(true);
+        const saved = editor ? await editor.flush() : true;
         if (saved) releaseScratchQuitLock.current = unlock;
         else unlock();
         await api.ackQuitFlush(saved);
@@ -3546,10 +3544,10 @@ export function App() {
           <ScratchEditor
             key={bootstrap?.activeProjectId ?? "no-workspace"}
             readProject={api.readScratchJson}
-            saveProject={saveScratchProject}
-            importAsset={importScratchAsset}
+            saveProject={api.saveScratchJson}
+            prepareAsset={api.prepareScratchAsset}
             onDraggingChange={setScratchDragging}
-            flushRef={scratchFlushRef}
+            attachHandle={attachScratchEditor}
             spriteHost={scratchSpriteHost}
           />
           {emulatorSplitter}
@@ -4061,6 +4059,7 @@ export function App() {
                 communitySessionVersion={communitySessionVersion + communityAuthSkippedVersion}
                 onCommunitySessionChange={refreshCommunitySession}
                 onAuthRequired={requestDeployCommunityAuth}
+                withScratchSave={withScratchSave}
               />
             </div>
             <div className={cn("flex min-h-0 flex-1 flex-col", deployPaneTab !== "games" && "hidden")}>
@@ -4072,6 +4071,7 @@ export function App() {
                 onCommunitySessionChange={refreshCommunitySession}
                 onAuthRequired={requestMyGamesCommunityAuth}
                 onSubmitProgress={handleCommunitySubmitProgress}
+                withScratchSave={withScratchSave}
               />
             </div>
           </div>

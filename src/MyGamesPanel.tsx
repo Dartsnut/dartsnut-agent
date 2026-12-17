@@ -35,6 +35,7 @@ export type MyGamesPanelProps = {
   onCommunitySessionChange: () => Promise<void>;
   onAuthRequired: () => void;
   onSubmitProgress: (progress: CommunitySubmitProgress | null) => void;
+  withScratchSave: <T>(action: () => Promise<T>) => Promise<T | null>;
 };
 
 type Screen = "portfolio" | "project" | "submit";
@@ -144,7 +145,8 @@ export const MyGamesPanel = memo(function MyGamesPanel({
   communityWorkspaceRefreshKey,
   onCommunitySessionChange,
   onAuthRequired,
-  onSubmitProgress
+  onSubmitProgress,
+  withScratchSave
 }: MyGamesPanelProps) {
   const api = tauriClient;
   const stagedImagesRef = useRef<{ icon: StagedImage | null; previews: StagedImage[] }>({ icon: null, previews: [] });
@@ -876,7 +878,7 @@ export const MyGamesPanel = memo(function MyGamesPanel({
       {screen === "submit" ? (
         <div className="community-submit-dock">
           {submitDisabledReason ? <p className="mb-2 text-[11px] leading-relaxed text-[var(--color-text-subtle)]">{submitDisabledReason}</p> : null}
-          <button type="button" className="ui-btn-primary min-h-11 w-full px-3 text-[13px]" disabled={Boolean(submitDisabledReason) || submitting} data-analytics-id="community_submit" data-analytics-area="community" onClick={() => void submitForReview()}>
+          <button type="button" className="ui-btn-primary min-h-11 w-full px-3 text-[13px]" disabled={Boolean(submitDisabledReason) || submitting} data-analytics-id="community_submit" data-analytics-area="community" onClick={() => void withScratchSave(submitForReview)}>
             {submitting ? "Submitting…" : "Submit for official review"}
           </button>
         </div>
