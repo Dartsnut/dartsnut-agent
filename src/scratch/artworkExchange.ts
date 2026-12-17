@@ -57,9 +57,7 @@ export async function exportAppearance(artwork: ScratchArtwork, appearance: Scra
   const context = canvas.getContext("2d");
   if (!context) throw new Error("Could not create a PNG image.");
   context.drawImage(image, 0, 0);
-  const { promise, resolve } = Promise.withResolvers<Blob | null>();
-  canvas.toBlob(resolve, "image/png");
-  const png = await promise;
+  const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
   if (!png) throw new Error("Could not encode the artwork as PNG.");
   return save({ name, dataFormat: "png", bytesBase64: bytesToBase64(new Uint8Array(await png.arrayBuffer())) });
 }

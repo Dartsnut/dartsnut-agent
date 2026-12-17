@@ -106,15 +106,16 @@ describe("authored appearances", () => {
       sounds: [{ name: "Click", md5ext: "click.wav" }],
       currentCostume: 0,
     };
-    const prepare = Promise.withResolvers<typeof target>();
+    let finishPrepare!: (sprite: typeof target) => void;
+    const prepare = new Promise<typeof target>((resolve) => { finishPrepare = resolve; });
     const pending = session.runPending(async () => {
-      const name = insertImportedSprite(manifest, await prepare.promise);
+      const name = insertImportedSprite(manifest, await prepare);
       session.record(JSON.stringify(manifest), [{ name: "imported.svg", bytesBase64: "PHN2Zy8+" }]);
       return name;
     });
     Object.assign(manifest.targets[1].blocks, { pending: { opcode: "event_whenflagclicked", x: 17 } });
     session.record(JSON.stringify(manifest));
-    prepare.resolve(target);
+    finishPrepare(target);
     expect(await pending).toBe("Bird 2");
     const undone = JSON.parse(session.undo()!);
     expect(undone.targets.map((entry: { name: string }) => entry.name)).toEqual(["Stage", "Bird", "Cat"]);
