@@ -1225,6 +1225,7 @@ export function App() {
   const [communityAuthIntent, setCommunityAuthIntent] = useState<CommunityAuthIntent>("deploy-devices");
   const [communityAuthSkippedVersion, setCommunityAuthSkippedVersion] = useState(0);
   const [communitySessionVersion, setCommunitySessionVersion] = useState(0);
+  const [communityTargetRevision, setCommunityTargetRevision] = useState(0);
   const [llmQuota, setLlmQuota] = useState<CommunityLlmQuotaStatus | null>(null);
   const [llmQuotaLoading, setLlmQuotaLoading] = useState(false);
   const [llmQuotaError, setLlmQuotaError] = useState<string | null>(null);
@@ -1292,6 +1293,7 @@ export function App() {
       const path = bootstrap?.workspaceRoot;
       if (!path) throw new Error("No workspace is selected.");
       await api.setScratchRunTarget({ ...identity, runTarget });
+      setCommunityTargetRevision((revision) => revision + 1);
       try {
         const reply = await api.sendEmulatorCommand({ type: "reload_widget", path });
         if (reply.ok) return {};
@@ -2512,7 +2514,8 @@ export function App() {
   const communityWorkspaceRefreshKey = [
     bootstrap?.workspaceRoot ?? "",
     deployEligibility?.ok ? deployEligibility.appId : "",
-    deployEligibility?.ok ? deployEligibility.projectType : (deployEligibility?.reason ?? "")
+    deployEligibility?.ok ? deployEligibility.projectType : (deployEligibility?.reason ?? ""),
+    communityTargetRevision,
   ].join("|");
   const communityAuthSkipped = communityAuthSkippedVersion >= 0 && isCommunityAuthSkippedForSession();
   const gamesTabDisabled = !communitySession.loggedIn && communityAuthSkipped;

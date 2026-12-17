@@ -60,3 +60,10 @@ export function communityProjectMatchesWorkspace(
       workspace.appId.trim() === project.appId.trim()
   );
 }
+
+export function communityWidgetSizeMatchesWorkspace(
+  project: CommunityAppSummary,
+  workspace: CommunityWorkspaceDefaults
+): boolean {
+  return !workspace.scratchRunTarget || workspace.projectType !== "widget" || project.widgetSize === workspace.widgetSize;
+}
