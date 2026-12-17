@@ -305,7 +305,11 @@ export function ScratchEditorView({
     identity,
     session,
     getManifest: () => manifestRef.current,
-    edit,
+    edit: (change, additions) => edit((draft) => {
+      const result = change(draft);
+      if (result !== false && result !== null) saveImmediately.current = true;
+      return result;
+    }, additions),
     isLocked: () => leaving.current,
     read: readArtwork,
     prepare: prepareAsset,

@@ -514,13 +514,14 @@ fn handle_worker_message(
             }
         }
         "sideload_exit" => {
-            if state.lock().ok().and_then(|mut s| s.finish(session_id)).is_some() {
-                let replaced = message.get("reason").and_then(Value::as_str) == Some("replaced");
-                let _ = app.emit("deploy:exit", message);
-                // Keep showing the last frame until the replacement publishes.
-                if !replaced {
-                    let _ = app.emit("deploy:frame", json!({"active": false}));
-                }
+            if state.lock().ok().and_then(|mut s| s.finish(session_id)).is_none() {
+                return;
+            }
+            let replaced = message.get("reason").and_then(Value::as_str) == Some("replaced");
+            let _ = app.emit("deploy:exit", message);
+            // Keep showing the last frame until the replacement publishes.
+            if !replaced {
+                let _ = app.emit("deploy:frame", json!({"active": false}));
             }
         }
         _ => {}
