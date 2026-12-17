@@ -40,7 +40,7 @@ export async function encodeBitmapPng(frame: BitmapFrame): Promise<Uint8Array> {
 }
 
 /** Encode within the shared pending-edit barrier, retaining the stage-space pivot on expansion. */
-export function replaceBitmap(artwork: ScratchArtwork, surface: ArtworkSurface, frame: BitmapFrame): Promise<boolean> {
+export function replaceBitmap(artwork: ScratchArtwork, surface: ArtworkSurface, frame: BitmapFrame, onReplaced?: (memberName: string) => void): Promise<boolean> {
   if (surface.source.dataFormat === "svg") return Promise.reject(new Error("Convert vector artwork before editing its pixels."));
   const { x, y, width, height } = frame.bounds;
   const resized = x !== 0 || y !== 0 || width !== surface.sourceSize.width || height !== surface.sourceSize.height;
@@ -52,7 +52,7 @@ export function replaceBitmap(artwork: ScratchArtwork, surface: ArtworkSurface, 
       rotationCenterX: surface.rotationCenter.x - x,
       rotationCenterY: surface.rotationCenter.y - y,
     } : undefined,
-  });
+  }, onReplaced);
 }
 
 export function unionBounds(a: BitmapBounds, b: BitmapBounds): BitmapBounds {

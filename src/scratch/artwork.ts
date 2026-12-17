@@ -36,7 +36,7 @@ export type ArtworkFile = {
 export type ScratchArtwork = {
   read: (memberName: string) => Promise<ScratchArtworkSource>;
   append: (targetName: string, file: ArtworkFile) => Promise<string | false>;
-  replace: (entry: ScratchAppearance, file: ArtworkFile) => Promise<boolean>;
+  replace: (entry: ScratchAppearance, file: ArtworkFile, onReplaced?: (memberName: string) => void) => Promise<boolean>;
 };
 
 /** Only use as an image source. Never insert an archive SVG into the document. */
@@ -96,11 +96,13 @@ export function createScratchArtwork({ identity, session, getManifest, edit, isL
         }, additions);
       });
     },
-    async replace(entry, file) {
+    async replace(entry, file, onReplaced) {
       if (isLocked()) return false;
       return session.runPending(async () => {
         const { asset, additions } = await stage(file);
-        return edit((draft) => replaceAppearance(draft, entry, asset, file.placement), additions);
+        const replaced = edit((draft) => replaceAppearance(draft, entry, asset, file.placement), additions);
+        if (replaced) onReplaced?.(asset.md5ext);
+        return replaced;
       });
     },
   };

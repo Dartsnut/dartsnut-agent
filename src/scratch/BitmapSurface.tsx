@@ -1,8 +1,9 @@
-import { Brush, Circle, Eraser, PaintBucket, Slash, Square } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { Brush, Circle, Eraser, PaintBucket, Slash, Square, SquareDashed } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import type { ScratchArtwork } from "./artwork";
 import type { ArtworkSurface } from "./ArtworkViewport";
+import { BitmapSelectionControls, BitmapSelectionOverlay, useBitmapSelection } from "./BitmapSelection";
 import {
   bitmapChanged, brushBounds, copyBitmap, decodeBitmap, drawShape, drawStroke, fillBitmap, lineEnd, replaceBitmap,
   shapeBounds, unionBounds, type BitmapBounds, type BitmapFrame, type BitmapPoint,
@@ -10,6 +11,7 @@ import {
 import "./bitmapPaint.css";
 
 const tools = [
+  { id: "select", label: "Select pixels", icon: SquareDashed },
   { id: "brush", label: "Brush", icon: Brush },
   { id: "eraser", label: "Eraser", icon: Eraser },
   { id: "line", label: "Line", icon: Slash },
@@ -38,7 +40,7 @@ type Modifiers = { shiftKey: boolean; altKey: boolean };
 
 export function BitmapSurface({ surface, artwork, disabled = false }: { surface: ArtworkSurface; artwork: ScratchArtwork; disabled?: boolean }) {
   const [settings, setSettings] = useState(() => lastSettings.get(artwork) ?? defaults);
-  const [base, setBase] = useState<BitmapFrame>();
+  const [decoded, setDecoded] = useState<{ url: string; frame: BitmapFrame }>();
   const [preview, setPreview] = useState<BitmapFrame>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -46,36 +48,86 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
   const anchor = useRef<HTMLDivElement>(null);
   const display = useRef<HTMLDivElement>(null);
   const hit = useRef<HTMLDivElement>(null);
+  const floatingDisplay = useRef<HTMLDivElement>(null);
   const { width, height } = surface.sourceSize;
   const view = surface.view;
   const work = view?.workBounds ?? { x: 0, y: 0, width, height };
-  const active = preview ?? base;
+  const [handleUnit, setHandleUnit] = useState(1);
+  const base = decoded?.url === surface.imageUrl ? decoded.frame : undefined;
   const frozen = disabled || busy || !base;
+  const selecting = settings.tool === "select";
+  const report = (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure));
+  const selection = useBitmapSelection(artwork, base, surface.appearance.memberName,
+    (frame, onReplaced) => void commit(frame, surface, onReplaced), report);
+  const selectionCommand = useRef(selection.command);
+  selectionCommand.current = selection.command;
+  const floating = selecting ? selection.floating : undefined;
+  const active = floating?.underlay ?? preview ?? base;
   const shape = settings.tool === "rectangle" || settings.tool === "ellipse";
   const eraser = settings.tool === "eraser";
   const size = eraser ? settings.eraserSize : settings.size;
   const sizing = eraser || settings.tool === "brush" || settings.tool === "line" || (shape && !settings.filled);
 
   function update(patch: Partial<BitmapSettings>) {
+    if (patch.tool && patch.tool !== settings.tool) selection.command("clear");
     const next = { ...settings, ...patch };
     lastSettings.set(artwork, next);
     setSettings(next);
   }
 
   useEffect(() => {
-    let mounted = true;
+    let current = true;
+    setPreview(undefined);
     decodeBitmap(surface).then((frame) => {
-      if (mounted) setBase(frame);
+      if (current) setDecoded({ url: surface.imageUrl, frame });
     }, (failure: unknown) => {
-      if (mounted) setError(failure instanceof Error ? failure.message : String(failure));
+      if (current) report(failure);
     });
-    return () => { mounted = false; };
-    // PaintSurface keys this component to the source revision.
+    return () => { current = false; };
   }, [surface.imageUrl]);
 
   useLayoutEffect(() => {
     if (active) display.current?.replaceChildren(active.canvas);
   }, [active]);
+
+  useLayoutEffect(() => {
+    if (floating) floatingDisplay.current?.replaceChildren(floating.patch.canvas);
+  }, [floating]);
+
+  useLayoutEffect(() => {
+    const layer = hit.current;
+    if (!selecting || !layer) return;
+    const screenWidth = layer.getBoundingClientRect().width;
+    if (screenWidth) setHandleUnit(parseFloat(getComputedStyle(layer).width) / screenWidth);
+  }, [selecting, work.width]);
+
+  // A costume/backdrop chooser keeps focus in the rail; paste still belongs to the displayed bitmap.
+  useEffect(() => {
+    if (!selecting || frozen || !selection.canPaste) return;
+    const pane = anchor.current?.closest<HTMLElement>(".sb-art");
+    if (!pane) return;
+    function pasteFromRail(event: globalThis.KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.shiftKey || event.altKey || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "v") return;
+      if (!(event.target instanceof HTMLElement) || !event.target.matches("button[role='option'][aria-selected='true']")) return;
+      if (selectionCommand.current("paste")) {
+        event.preventDefault();
+        hit.current?.focus({ preventScroll: true });
+      }
+    }
+    pane.addEventListener("keydown", pasteFromRail);
+    return () => pane.removeEventListener("keydown", pasteFromRail);
+  }, [selecting, frozen, selection.canPaste]);
+
+  async function commit(frame: BitmapFrame, target: ArtworkSurface, onReplaced?: (memberName: string) => void) {
+    setBusy(true);
+    setError(undefined);
+    setPreview(frame);
+    try {
+      if (await replaceBitmap(artwork, target, frame, onReplaced)) return;
+    } catch (failure) { report(failure); }
+    finally { setBusy(false); }
+    setPreview(undefined);
+  }
 
   function project(event: PointerEvent): BitmapPoint | null {
     const box = view ? null : anchor.current?.getBoundingClientRect();
@@ -84,7 +136,10 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
       y: (event.clientY - box.top) * height / box.height,
     } : null);
     if (!point || work.width <= 0 || work.height <= 0) return null;
-    // Captured drags outside the well still finish at its last visible pixel.
+    if (selecting) return {
+      x: Math.max(work.x, Math.min(work.x + work.width, point.x)),
+      y: Math.max(work.y, Math.min(work.y + work.height, point.y)),
+    };
     return {
       x: Math.max(Math.floor(work.x), Math.min(Math.ceil(work.x + work.width) - 1, Math.floor(point.x))),
       y: Math.max(Math.floor(work.y), Math.min(Math.ceil(work.y + work.height) - 1, Math.floor(point.y))),
@@ -92,11 +147,33 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
   }
 
   function cancel() {
-    const gesture = drag.current;
-    if (!gesture) return;
+    const id = selection.cancel() ?? drag.current?.id;
+    if (id === undefined) return;
     drag.current = undefined;
     setPreview(undefined);
-    if (hit.current?.hasPointerCapture(gesture.id)) hit.current.releasePointerCapture(gesture.id);
+    if (hit.current?.hasPointerCapture(id)) hit.current.releasePointerCapture(id);
+  }
+
+  function pointerDown(event: PointerEvent, handle?: Parameters<typeof selection.start>[3]) {
+    if (frozen || !base || drag.current || selection.drag.current || event.defaultPrevented || event.button !== 0 || !event.isPrimary) return;
+    const point = project(event);
+    if (!point) return;
+    event.preventDefault();
+    event.stopPropagation();
+    hit.current?.focus({ preventScroll: true });
+    hit.current?.setPointerCapture(event.pointerId);
+    setError(undefined);
+    if (selecting) selection.start(event.pointerId, point, event, handle);
+    else {
+      const gesture = { id: event.pointerId, tool: settings, base, start: point, last: point, surface };
+      drag.current = gesture;
+      draw(gesture, point, event);
+    }
+  }
+
+  function updateSelection(id: number, point: BitmapPoint, modifiers: Modifiers) {
+    try { selection.update(id, point, modifiers); }
+    catch (failure) { cancel(); report(failure); }
   }
 
   useLayoutEffect(() => {
@@ -123,7 +200,7 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
       gesture.area = brushBounds(start, end, size);
       gesture.frame = copyBitmap(base, unionBounds(base.bounds, gesture.area), frame);
       drawStroke(gesture.frame, start, end, size, colour);
-    } else {
+    } else if (tool === "rectangle" || tool === "ellipse") {
       gesture.area = shapeBounds(start, point, modifiers.shiftKey, modifiers.altKey);
       gesture.frame = copyBitmap(base, unionBounds(base.bounds, gesture.area), frame);
       drawShape(gesture.frame, tool, gesture.area, colour, filled ? 0 : size);
@@ -137,15 +214,25 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
     width: `${box.width / width * 100}%`, height: `${box.height / height * 100}%`,
   });
 
+  const hitBounds = (box: BitmapBounds) => ({
+    left: `${(box.x - work.x) / work.width * 100}%`, top: `${(box.y - work.y) / work.height * 100}%`,
+    width: `${box.width / work.width * 100}%`, height: `${box.height / work.height * 100}%`,
+  });
+
   const toolbar = (
     <div className="sb-bitmap__toolbar" role="group" aria-label="Bitmap tools">
       {tools.map(({ id, label, icon: Icon }) => (
         <button key={id} type="button" className="sb-art__button" disabled={disabled || busy} aria-label={label} title={label}
-          aria-pressed={settings.tool === id} onClick={() => update({ tool: id })}>
+          aria-pressed={settings.tool === id} onClick={() => {
+            update({ tool: id });
+            if (id === "select") hit.current?.focus({ preventScroll: true });
+          }}>
           <Icon size={16} aria-hidden />
         </button>
       ))}
-      {!eraser && <label>Colour <input type="color" value={settings.colour} disabled={disabled || busy} onChange={(event) => update({ colour: event.currentTarget.value })} /></label>}
+      {selecting && <BitmapSelectionControls disabled={frozen} selected={selection.hasSelection} canPaste={selection.canPaste}
+        run={(command) => { if (selection.command(command)) hit.current?.focus({ preventScroll: true }); }} />}
+      {!eraser && !selecting && <label>Colour <input type="color" value={settings.colour} disabled={disabled || busy} onChange={(event) => update({ colour: event.currentTarget.value })} /></label>}
       {sizing && <label>{eraser ? "Eraser size" : "Size"} <input key={eraser ? "eraser" : "stroke"} type="number" min={1} max={100} step={1}
         defaultValue={size} disabled={disabled || busy} onChange={(event) => {
           const input = event.currentTarget;
@@ -166,60 +253,58 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
       {view?.toolbarHost && createPortal(toolbar, view.toolbarHost)}
       {!base && <img src={surface.imageUrl} alt={surface.appearance.name} draggable={false} />}
       {active && <div ref={display} className="sb-bitmap__pixels" style={cssBounds(active.bounds)} aria-hidden="true" />}
-      <div ref={hit} className="sb-bitmap__hit" style={cssBounds(work)} tabIndex={frozen ? -1 : 0} role="region" aria-label="Bitmap canvas"
-        aria-busy={busy} aria-disabled={frozen} title={settings.tool === "fill" ? "Shift: replace matching colours" : shape ? "Shift: equal sides. Alt: draw from centre." : settings.tool === "line" ? "Shift: snap line angle" : undefined}
-        onPointerDown={(event) => {
-          if (frozen || !base || drag.current || event.defaultPrevented || event.button !== 0 || !event.isPrimary) return;
-          const point = project(event);
-          if (!point) return;
-          event.currentTarget.focus({ preventScroll: true });
-          event.currentTarget.setPointerCapture(event.pointerId);
-          setError(undefined);
-          const gesture = { id: event.pointerId, tool: settings, base, start: point, last: point, surface };
-          drag.current = gesture;
-          draw(gesture, point, event);
-        }}
+      {floating && <div ref={floatingDisplay} className="sb-bitmap__pixels" style={cssBounds(floating.patch.bounds)} aria-hidden="true" />}
+      <div ref={hit} className="sb-bitmap__hit" style={{ ...cssBounds(work), "--bitmap-ui-px": `${handleUnit}px` } as CSSProperties} tabIndex={frozen ? -1 : 0} role="region" aria-label="Bitmap canvas"
+        aria-busy={busy} aria-disabled={frozen} title={selecting ? "Drag to select pixels. Arrow keys move the selection." : settings.tool === "fill" ? "Shift: replace matching colours" : shape ? "Shift: equal sides. Alt: draw from centre." : settings.tool === "line" ? "Shift: snap line angle" : undefined}
+        onPointerDown={(event) => pointerDown(event)}
         onPointerMove={(event) => {
           const gesture = drag.current;
-          if (!gesture || gesture.id !== event.pointerId || gesture.tool.tool === "fill") return;
+          const selectingDrag = selection.drag.current?.id === event.pointerId;
+          if (!selectingDrag && (gesture?.id !== event.pointerId || gesture.tool.tool === "fill")) return;
           const point = project(event);
-          if (point) draw(gesture, point, event);
+          if (!point) return;
+          if (selectingDrag) updateSelection(event.pointerId, point, event);
+          else if (gesture) draw(gesture, point, event);
         }}
-        onPointerUp={async (event) => {
+        onPointerUp={(event) => {
           const gesture = drag.current;
+          if (selection.drag.current?.id === event.pointerId) selection.end(event.pointerId, project(event), event);
           if (!gesture || gesture.id !== event.pointerId) return;
           const point = project(event);
           if (point && gesture.tool.tool !== "fill" && (point.x !== gesture.last.x || point.y !== gesture.last.y)) draw(gesture, point, event);
           drag.current = undefined;
           const { base, frame, area } = gesture;
-          try {
-            if (frame && area && (gesture.tool.tool === "fill" || bitmapChanged(base, frame, area))) {
-              setBusy(true);
-              if (await replaceBitmap(artwork, gesture.surface, frame)) return;
-            }
-          } catch (failure) {
-            setError(failure instanceof Error ? failure.message : String(failure));
-          }
-          setBusy(false);
-          setPreview(undefined);
+          if (frame && area && (gesture.tool.tool === "fill" || bitmapChanged(base, frame, area))) void commit(frame, gesture.surface);
+          else setPreview(undefined);
         }}
-        onPointerCancel={(event) => { if (drag.current?.id === event.pointerId) cancel(); }}
-        onLostPointerCapture={(event) => { if (drag.current?.id === event.pointerId) cancel(); }}
+        onPointerCancel={(event) => { if (drag.current?.id === event.pointerId || selection.drag.current?.id === event.pointerId) cancel(); }}
+        onLostPointerCapture={(event) => { if (drag.current?.id === event.pointerId || selection.drag.current?.id === event.pointerId) cancel(); }}
         onBlur={cancel}
         onKeyDown={(event) => {
           const gesture = drag.current;
-          if (!gesture) return;
-          if (event.key === "Escape") {
+          const selectingDrag = selection.drag.current;
+          if (!gesture && !selectingDrag) {
+            if (selecting && !frozen) selection.key(event);
+          } else if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
             cancel();
-          } else if (event.key === "Shift" || event.key === "Alt") draw(gesture, gesture.last, event);
+          } else if (event.key === "Shift" || event.key === "Alt") {
+            if (gesture) draw(gesture, gesture.last, event);
+            else if (selectingDrag?.last) updateSelection(selectingDrag.id, selectingDrag.last, event);
+          }
         }}
         onKeyUp={(event) => {
+          if (event.key !== "Shift" && event.key !== "Alt") return;
           const gesture = drag.current;
-          if (gesture && (event.key === "Shift" || event.key === "Alt")) draw(gesture, gesture.last, event);
+          const selectingDrag = selection.drag.current;
+          if (gesture) draw(gesture, gesture.last, event);
+          else if (selectingDrag?.last) updateSelection(selectingDrag.id, selectingDrag.last, event);
         }}
-      />
+      >
+        {selecting && selection.box && <BitmapSelectionOverlay box={selection.box} position={hitBounds}
+          showHandles={selection.hasSelection && !selection.drag.current} disabled={frozen} down={pointerDown} keyDown={selection.key} />}
+      </div>
     </div>
   );
 }
