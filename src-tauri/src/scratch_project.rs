@@ -4,6 +4,8 @@
 //! arrives through these commands, resolved through `WorkspaceRoot` so a path
 //! can never escape the workspace.
 
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use base64::Engine;
@@ -11,6 +13,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::Manager;
 
+use crate::commands::AppState;
 use crate::scratch::ScratchWorkspace;
 use crate::workspace::WorkspaceRoot;
 
@@ -54,29 +57,21 @@ fn resolve_project(root: &Path) -> Result<(String, std::path::PathBuf), (String,
     Ok((relative, absolute))
 }
 
-fn workspace_root(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
-    let state = app.state::<crate::commands::AppState>();
-    state
-        .workspace_root
-        .lock()
-        .ok()
-        .and_then(|value| value.clone())
-}
-
 /// Read the workspace's `.sb3` manifest as JSON text to keep script order intact.
-#[tauri::command]
-pub fn read_scratch_json(app: tauri::AppHandle) -> Value {
-    let Some(root) = workspace_root(&app) else {
+pub fn read_scratch_json(state: &AppState) -> Value {
+    let active = state.active_project_id.lock().unwrap();
+    let root = state.workspace_root.lock().unwrap();
+    let (Some(project_id), Some(root)) = (active.as_deref(), root.as_deref()) else {
         return json!({"ok": false, "reason": "no_workspace", "message": "no workspace is selected"});
     };
-    let (relative, absolute) = match resolve_project(&root) {
+    let (relative, absolute) = match resolve_project(root) {
         Ok(found) => found,
         Err((reason, message)) => return json!({"ok": false, "reason": reason, "message": message}),
     };
     match crate::scratch::project_json(&absolute) {
         Some(project) => json!({
             "ok": true,
-            "identity": {"fileName": relative},
+            "identity": {"projectId": project_id, "fileName": relative},
             "projectJson": project
         }),
         None => json!({
@@ -95,71 +90,73 @@ const MANIFEST: &str = "project.json";
 /// The editor serialises, so what arrives is text. Refusing here rather than at
 /// the next open is the difference between a refused save and a workspace that
 /// no longer classifies as a Scratch project.
-fn manifest_bytes(raw: &str) -> Result<Vec<u8>, String> {
+fn manifest_bytes(raw: &str) -> Result<&[u8], String> {
     let parsed: Value = serde_json::from_str(raw).map_err(|error| error.to_string())?;
     match parsed.get("targets").and_then(Value::as_array) {
-        Some(targets) if !targets.is_empty() => Ok(raw.as_bytes().to_vec()),
+        Some(targets) if !targets.is_empty() => Ok(raw.as_bytes()),
         _ => Err("the manifest holds no targets".to_owned()),
     }
 }
 
-/// Replace one member of the `.sb3`, copying every other member through.
-///
-/// An edit changes the manifest and nothing else, so costumes and sounds must
-/// reach the file with their bytes intact — the editor never loads them and
-/// could not write them back. Staging then renaming keeps the previous archive
-/// whole if the write is interrupted.
-fn rewrite_manifest(path: &Path, manifest: &[u8]) -> Result<(), String> {
-    let staging = path.with_extension("sb3.saving");
-    let written = (|| -> Result<(), String> {
-        let source = std::fs::File::open(path).map_err(|error| error.to_string())?;
-        let mut archive = zip::ZipArchive::new(source).map_err(|error| error.to_string())?;
-        let out = std::fs::File::create(&staging).map_err(|error| error.to_string())?;
+/// Preserve original members, appending only new immutable assets. Use a fresh
+/// sibling opened exclusively so an existing path or symlink is never truncated.
+fn rewrite_archive(
+    path: &Path,
+    manifest: &[u8],
+    mut additions: BTreeMap<&str, Vec<u8>>,
+) -> Result<(), String> {
+    let source = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut archive = zip::ZipArchive::new(source).map_err(|error| error.to_string())?;
+    let staging = path.with_file_name(format!(".{}.sb3.saving", uuid::Uuid::new_v4()));
+    let out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)
+        .map_err(|error| error.to_string())?;
+    let result = (|| -> Result<(), String> {
+        let options = zip::write::SimpleFileOptions::default();
         let mut writer = zip::ZipWriter::new(out);
-        let mut replaced = false;
+        writer.start_file(MANIFEST, options).map_err(|error| error.to_string())?;
+        writer.write_all(manifest).map_err(|error| error.to_string())?;
         for index in 0..archive.len() {
-            let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
-            let name = entry.name().to_owned();
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(entry.compression())
-                .unix_permissions(entry.unix_mode().unwrap_or(0o644));
-            if name == MANIFEST {
-                replaced = true;
-                writer
-                    .start_file(name, options)
-                    .map_err(|error| error.to_string())?;
-                std::io::Write::write_all(&mut writer, manifest).map_err(|error| error.to_string())?;
+            let mut entry = archive.by_index_raw(index).map_err(|error| error.to_string())?;
+            if entry.name().trim_start_matches("./") == MANIFEST {
                 continue;
             }
-            if entry.is_dir() {
-                writer
-                    .add_directory(name, options)
-                    .map_err(|error| error.to_string())?;
-                continue;
+            if let Some(bytes) = additions.remove(entry.name()) {
+                if entry.size() != bytes.len() as u64 {
+                    return Err(format!("archive member collision for {}", entry.name()));
+                }
+                drop(entry);
+                let mut decoded = archive.by_index(index).map_err(|error| error.to_string())?;
+                let mut buffer = [0; 8192];
+                for expected in bytes.chunks(buffer.len()) {
+                    let actual = &mut buffer[..expected.len()];
+                    decoded.read_exact(actual).map_err(|error| error.to_string())?;
+                    if actual != expected {
+                        return Err(format!("archive member collision for {}", decoded.name()));
+                    }
+                }
+                drop(decoded);
+                entry = archive.by_index_raw(index).map_err(|error| error.to_string())?;
             }
-            writer
-                .start_file(name, options)
-                .map_err(|error| error.to_string())?;
-            std::io::copy(&mut entry, &mut writer).map_err(|error| error.to_string())?;
+            writer.raw_copy_file(entry).map_err(|error| error.to_string())?;
         }
-        if !replaced {
-            writer
-                .start_file(MANIFEST, zip::write::SimpleFileOptions::default())
-                .map_err(|error| error.to_string())?;
-            std::io::Write::write_all(&mut writer, manifest).map_err(|error| error.to_string())?;
+        for (name, bytes) in additions {
+            writer.start_file(name, options).map_err(|error| error.to_string())?;
+            writer.write_all(&bytes).map_err(|error| error.to_string())?;
         }
-        writer.finish().map_err(|error| error.to_string())?;
-        Ok(())
+        writer
+            .finish()
+            .map_err(|error| error.to_string())?
+            .sync_all()
+            .map_err(|error| error.to_string())?;
+        std::fs::rename(&staging, path).map_err(|error| error.to_string())
     })();
-    if written.is_ok() {
-        if let Err(error) = std::fs::rename(&staging, path) {
-            let _ = std::fs::remove_file(&staging);
-            return Err(error.to_string());
-        }
-        return Ok(());
+    if result.is_err() {
+        let _ = std::fs::remove_file(&staging);
     }
-    let _ = std::fs::remove_file(&staging);
-    written
+    result
 }
 
 const COSTUME_FORMATS: &[(&str, &str)] = &[
@@ -178,8 +175,14 @@ fn asset_format(file_name: &str, kind: &str, bytes: &[u8]) -> Result<&'static st
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    let formats = if kind == "costume" { COSTUME_FORMATS } else if kind == "sound" { SOUND_FORMATS } else { return Err("asset kind must be costume or sound".to_owned()) };
-    let Some((_, format)) = formats.iter().find(|(source, _)| *source == extension) else { return Err(format!("unsupported {kind} format")); };
+    let formats = match kind {
+        "costume" => COSTUME_FORMATS,
+        "sound" => SOUND_FORMATS,
+        _ => return Err("asset kind must be costume or sound".to_owned()),
+    };
+    let Some((_, format)) = formats.iter().find(|(source, _)| *source == extension) else {
+        return Err(format!("unsupported {kind} format"));
+    };
     let valid = match *format {
         "svg" => bytes.windows(4).any(|window| window == b"<svg") || bytes.windows(5).any(|window| window == b"<SVG"),
         "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
@@ -193,7 +196,7 @@ fn asset_format(file_name: &str, kind: &str, bytes: &[u8]) -> Result<&'static st
     Ok(*format)
 }
 
-fn asset_name(file_name: &str, index: usize) -> String {
+fn asset_name(file_name: &str) -> String {
     let raw = file_name.rsplit(['/', '\\']).next().unwrap_or(file_name);
     let stem = raw.rsplit_once('.').map_or(raw, |(stem, _)| stem);
     let name: String = stem
@@ -201,7 +204,7 @@ fn asset_name(file_name: &str, index: usize) -> String {
         .filter(|character| !character.is_control())
         .collect();
     if name.trim().is_empty() {
-        format!("asset {index}")
+        "asset".to_owned()
     } else {
         name
     }
@@ -227,144 +230,16 @@ fn wav_metadata(bytes: &[u8]) -> (u32, u32) {
     (rate, if block_align == 0 { 0 } else { (data_bytes / block_align as usize) as u32 })
 }
 
-fn update_asset_manifest(
-    manifest: &mut Value,
-    target_name: &str,
-    kind: &str,
-    file_name: &str,
-    format: &str,
-    digest: &str,
-    bytes: &[u8],
-) -> Result<(), String> {
-    let targets = manifest.get_mut("targets").and_then(Value::as_array_mut).ok_or_else(|| "the manifest has no targets".to_owned())?;
-    let target = targets.iter_mut().find(|target| target.get("name").and_then(Value::as_str) == Some(target_name)).ok_or_else(|| "the selected sprite no longer exists".to_owned())?;
-    let target = target.as_object_mut().ok_or_else(|| "the selected target is invalid".to_owned())?;
-    let key = if kind == "costume" { "costumes" } else if kind == "sound" { "sounds" } else { return Err("asset kind must be costume or sound".to_owned()) };
-    let assets = target.entry(key).or_insert_with(|| Value::Array(Vec::new())).as_array_mut().ok_or_else(|| format!("target {key} is invalid"))?;
-    let name = asset_name(file_name, assets.len() + 1);
-    let mut asset = serde_json::Map::new();
-    asset.insert("name".to_owned(), Value::String(name));
-    asset.insert("assetId".to_owned(), Value::String(digest.to_owned()));
-    asset.insert("dataFormat".to_owned(), Value::String(format.to_owned()));
-    asset.insert("md5ext".to_owned(), Value::String(format!("{digest}.{format}")));
-    if kind == "costume" {
-        asset.insert("bitmapResolution".to_owned(), Value::Number(1.into()));
-        asset.insert("rotationCenterX".to_owned(), Value::Number(0.into()));
-        asset.insert("rotationCenterY".to_owned(), Value::Number(0.into()));
-    } else {
-        let (rate, sample_count) = wav_metadata(bytes);
-        asset.insert("format".to_owned(), Value::String(String::new()));
-        asset.insert("rate".to_owned(), Value::Number(rate.into()));
-        asset.insert("sampleCount".to_owned(), Value::Number(sample_count.into()));
-    }
-    assets.push(Value::Object(asset));
-    Ok(())
-}
-
-fn rewrite_with_asset(
-    path: &Path,
-    manifest: &[u8],
-    asset_name: &str,
-    asset: &[u8],
-) -> Result<(), String> {
-    let staging = path.with_extension("sb3.saving");
-    let written = (|| -> Result<(), String> {
-        let source = std::fs::File::open(path).map_err(|error| error.to_string())?;
-        let mut archive = zip::ZipArchive::new(source).map_err(|error| error.to_string())?;
-        let out = std::fs::File::create(&staging).map_err(|error| error.to_string())?;
-        let mut writer = zip::ZipWriter::new(out);
-        for index in 0..archive.len() {
-            let mut entry = archive.by_index(index).map_err(|error| error.to_string())?;
-            let name = entry.name().to_owned();
-            if name == MANIFEST || name == asset_name {
-                continue;
-            }
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(entry.compression())
-                .unix_permissions(entry.unix_mode().unwrap_or(0o644));
-            if entry.is_dir() {
-                writer
-                    .add_directory(name, options)
-                    .map_err(|error| error.to_string())?;
-                continue;
-            }
-            writer
-                .start_file(name, options)
-                .map_err(|error| error.to_string())?;
-            std::io::copy(&mut entry, &mut writer).map_err(|error| error.to_string())?;
-        }
-        writer
-            .start_file(MANIFEST, zip::write::SimpleFileOptions::default())
-            .map_err(|error| error.to_string())?;
-        std::io::Write::write_all(&mut writer, manifest).map_err(|error| error.to_string())?;
-        writer
-            .start_file(asset_name, zip::write::SimpleFileOptions::default())
-            .map_err(|error| error.to_string())?;
-        std::io::Write::write_all(&mut writer, asset).map_err(|error| error.to_string())?;
-        writer.finish().map_err(|error| error.to_string())?;
-        Ok(())
-    })();
-    if written.is_ok() {
-        if let Err(error) = std::fs::rename(&staging, path) {
-            let _ = std::fs::remove_file(&staging);
-            return Err(error.to_string());
-        }
-        return Ok(());
-    }
-    let _ = std::fs::remove_file(&staging);
-    written
-}
-
-/// Import browser-provided bytes into the guarded Scratch archive.
+/// Validate an import and derive its metadata without reading or writing a workspace.
 #[tauri::command]
-pub fn import_scratch_asset(app: tauri::AppHandle, payload: Value) -> Value {
-    let Some(root) = workspace_root(&app) else {
-        return json!({"ok": false, "reason": "no_workspace", "message": "no workspace is selected"});
-    };
-    let (relative, absolute) = match resolve_project(&root) {
-        Ok(found) => found,
-        Err((reason, message)) => return json!({"ok": false, "reason": reason, "message": message}),
-    };
-    let active_project = app
-        .state::<crate::commands::AppState>()
-        .active_project_id
-        .lock()
-        .ok()
-        .and_then(|value| value.clone());
-    if let (Some(active), Some(claimed)) = (
-        active_project.as_deref(),
-        payload
-            .get("projectId")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty()),
-    ) {
-        if active != claimed {
-            return json!({"ok": false, "reason": "stale_project", "message": "this import belongs to a project that is no longer open"});
-        }
-    }
-    let Some(file_name) = payload
-        .get("fileName")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-    else {
-        return json!({"ok": false, "reason": "asset_invalid", "message": "fileName is required"});
-    };
-    let Some(target_name) = payload
-        .get("targetName")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-    else {
-        return json!({"ok": false, "reason": "asset_invalid", "message": "targetName is required"});
-    };
-    let kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
-    let encoded = payload
-        .get("bytesBase64")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+pub fn prepare_scratch_asset(payload: Value) -> Value {
+    let file_name = payload["fileName"].as_str().unwrap_or("");
+    let kind = payload["kind"].as_str().unwrap_or("");
+    let encoded = payload["bytesBase64"].as_str().unwrap_or("");
     let bytes = match base64::engine::general_purpose::STANDARD.decode(encoded) {
         Ok(bytes) => bytes,
         Err(error) => {
-            return json!({"ok": false, "reason": "asset_invalid", "message": error.to_string()})
+            return json!({"ok": false, "reason": "asset_invalid", "message": error.to_string()});
         }
     };
     let format = match asset_format(file_name, kind, &bytes) {
@@ -372,99 +247,98 @@ pub fn import_scratch_asset(app: tauri::AppHandle, payload: Value) -> Value {
         Err(message) => return json!({"ok": false, "reason": "asset_invalid", "message": message}),
     };
     let digest = format!("{:x}", Sha256::digest(&bytes));
-    let raw = match crate::scratch::project_json(&absolute) {
-        Some(raw) => raw,
-        None => {
-            return json!({"ok": false, "reason": "project_missing", "message": "the Scratch project could not be read"})
-        }
-    };
-    let mut manifest: Value = match serde_json::from_str(&raw) {
-        Ok(value) => value,
-        Err(error) => {
-            return json!({"ok": false, "reason": "manifest_invalid", "message": error.to_string()})
-        }
-    };
-    if let Err(message) =
-        update_asset_manifest(&mut manifest, target_name, kind, file_name, format, &digest, &bytes)
-    {
-        return json!({"ok": false, "reason": "asset_invalid", "message": message});
+    let mut asset = json!({
+        "name": asset_name(file_name),
+        "assetId": digest,
+        "dataFormat": format,
+        "md5ext": format!("{digest}.{format}"),
+    });
+    if kind == "costume" {
+        asset["bitmapResolution"] = json!(1);
+        asset["rotationCenterX"] = json!(0);
+        asset["rotationCenterY"] = json!(0);
+    } else {
+        let (rate, sample_count) = wav_metadata(&bytes);
+        asset["format"] = json!("");
+        asset["rate"] = json!(rate);
+        asset["sampleCount"] = json!(sample_count);
     }
-    let manifest = match serde_json::to_vec(&manifest) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return json!({"ok": false, "reason": "manifest_invalid", "message": error.to_string()})
-        }
-    };
-    let member = format!("{digest}.{format}");
-    if let Err(message) = rewrite_with_asset(&absolute, &manifest, &member, &bytes) {
-        return json!({"ok": false, "reason": "write_failed", "message": message});
-    }
-    json!({"ok": true, "projectJson": String::from_utf8_lossy(&manifest), "fileName": relative})
+    json!({"ok": true, "asset": asset})
 }
 
-/// Write the editor's manifest back into the workspace's `.sb3`.
-///
-/// Only `project.json` changes: opening is a read, and an edit is one member
-/// rewritten, never a rebuild of an archive whose assets this side has never
-/// seen. A save is only honoured when the identity it echoes is still the
-/// project that is open: one that outlived its workspace must not land in the
-/// next one's file.
+fn decode_additions(additions: &Value) -> Result<BTreeMap<&str, Vec<u8>>, String> {
+    let additions = additions.as_array().ok_or("additions must be an array")?;
+    let mut members = BTreeMap::new();
+    for addition in additions {
+        let name = addition["name"].as_str().ok_or("asset member name is required")?;
+        let (digest, format) = name.split_once('.').ok_or("asset member name is invalid")?;
+        if format.is_empty()
+            || format.len() > 8
+            || !format.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        {
+            return Err("asset member format is invalid".to_owned());
+        }
+        let encoded = addition["bytesBase64"].as_str().ok_or("asset member bytes are required")?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|error| error.to_string())?;
+        if digest != format!("{:x}", Sha256::digest(&bytes)) {
+            return Err(format!("asset bytes do not match {name}"));
+        }
+        if members.insert(name, bytes).is_some() {
+            return Err(format!("duplicate asset member {name}"));
+        }
+    }
+    Ok(members)
+}
+
+fn save_workspace_project(
+    root: &Path,
+    project_id: &str,
+    payload: &Value,
+) -> Result<String, (String, String)> {
+    if payload["projectId"].as_str() != Some(project_id) {
+        return Err((
+            "stale_project".to_owned(),
+            "This save belongs to a workspace that is no longer open.".to_owned(),
+        ));
+    }
+    let (relative, absolute) = resolve_project(root)?;
+    if payload["fileName"].as_str() != Some(relative.as_str()) {
+        return Err((
+            "stale_project".to_owned(),
+            "This save belongs to a different project file.".to_owned(),
+        ));
+    }
+    let manifest = payload["projectJson"].as_str().ok_or_else(|| {
+        ("manifest_invalid".to_owned(), "projectJson is required".to_owned())
+    })?;
+    let manifest = manifest_bytes(manifest)
+        .map_err(|message| ("manifest_invalid".to_owned(), message))?;
+    let additions = decode_additions(&payload["additions"])
+        .map_err(|message| ("asset_invalid".to_owned(), message))?;
+    rewrite_archive(&absolute, manifest, additions)
+        .map_err(|message| ("write_failed".to_owned(), message))?;
+    Ok(relative)
+}
+
+/// Commit one editor snapshot. The selection stays locked until the atomic rename.
 #[tauri::command]
-pub fn save_scratch_json(app: tauri::AppHandle, payload: Value) -> Value {
-    let Some(root) = workspace_root(&app) else {
-        return json!({"ok": false, "reason": "no_workspace", "message": "no workspace is selected"});
-    };
-    let (relative, absolute) = match resolve_project(&root) {
-        Ok(found) => found,
-        Err((reason, message)) => return json!({"ok": false, "reason": reason, "message": message}),
-    };
-    let active_project = app
-        .state::<crate::commands::AppState>()
-        .active_project_id
-        .lock()
-        .ok()
-        .and_then(|value| value.clone());
-    if let (Some(active), Some(claimed)) = (
-        active_project.as_deref(),
-        payload
-            .get("projectId")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty()),
-    ) {
-        if active != claimed {
-            return json!({
-                "ok": false,
-                "reason": "stale_project",
-                "message": "this save belongs to a project that is no longer open"
-            });
+pub async fn save_scratch_json(app: tauri::AppHandle, payload: Value) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let active = state.active_project_id.lock().unwrap();
+        let root = state.workspace_root.lock().unwrap();
+        let (Some(project_id), Some(root)) = (active.as_deref(), root.as_deref()) else {
+            return json!({"ok": false, "reason": "no_workspace", "message": "no workspace is selected"});
+        };
+        match save_workspace_project(root, project_id, &payload) {
+            Ok(relative) => json!({"ok": true, "fileName": relative}),
+            Err((reason, message)) => json!({"ok": false, "reason": reason, "message": message}),
         }
-    }
-    if let Some(claimed_file) = payload
-        .get("fileName")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-    {
-        if claimed_file != relative {
-            return json!({
-                "ok": false,
-                "reason": "stale_project",
-                "message": "this save belongs to a different project file"
-            });
-        }
-    }
-    let Some(raw) = payload.get("projectJson").and_then(Value::as_str) else {
-        return json!({"ok": false, "reason": "manifest_invalid", "message": "projectJson is required"});
-    };
-    let manifest = match manifest_bytes(raw) {
-        Ok(bytes) => bytes,
-        Err(message) => {
-            return json!({"ok": false, "reason": "manifest_invalid", "message": message})
-        }
-    };
-    match rewrite_manifest(&absolute, &manifest) {
-        Ok(()) => json!({"ok": true, "fileName": relative}),
-        Err(message) => json!({"ok": false, "reason": "write_failed", "message": message}),
-    }
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -585,9 +459,32 @@ mod tests {
         let costume = b"<svg xmlns='http://www.w3.org/2000/svg'><rect/></svg>";
         write_sb3_with_asset(&project, USABLE_SB3, costume);
         let edited = r#"{"targets":[{"isStage":true,"name":"Stage","blocks":{}}]}"#;
-        rewrite_manifest(&project, edited.as_bytes()).unwrap();
+        rewrite_archive(&project, edited.as_bytes(), BTreeMap::new()).unwrap();
         assert_eq!(member(&project, "project.json").unwrap(), edited.as_bytes());
         assert_eq!(member(&project, "stage.svg").unwrap(), costume);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn saves_an_archive_with_a_dot_prefixed_manifest() {
+        let root = temp_workspace("prefixed-manifest");
+        let project = root.join("game.sb3");
+        let mut writer = zip::ZipWriter::new(fs::File::create(&project).unwrap());
+        writer.start_file("./project.json", zip::write::SimpleFileOptions::default()).unwrap();
+        writer.write_all(USABLE_SB3.as_bytes()).unwrap();
+        writer.finish().unwrap();
+        let edited = r#"{"targets":[{"isStage":true,"name":"Edited stage"}]}"#;
+        save_workspace_project(
+            &root,
+            "original",
+            &json!({
+                "projectId": "original", "fileName": "game.sb3",
+                "projectJson": edited, "additions": []
+            }),
+        )
+        .unwrap();
+        assert_eq!(crate::scratch::project_json(&project).as_deref(), Some(edited));
+        assert!(member(&project, "./project.json").is_none());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -603,7 +500,7 @@ mod tests {
             .unwrap();
         writer.write_all(b"<svg/>").unwrap();
         writer.finish().unwrap();
-        rewrite_manifest(&project, USABLE_SB3.as_bytes()).unwrap();
+        rewrite_archive(&project, USABLE_SB3.as_bytes(), BTreeMap::new()).unwrap();
         assert_eq!(
             member(&project, "project.json").unwrap(),
             USABLE_SB3.as_bytes()
@@ -629,31 +526,101 @@ mod tests {
         let root = temp_workspace("save-staging");
         let broken = root.join("broken.sb3");
         fs::write(&broken, b"not a zip").unwrap();
-        assert!(rewrite_manifest(&broken, USABLE_SB3.as_bytes()).is_err());
-        assert!(!broken.with_extension("sb3.saving").exists());
+        assert!(rewrite_archive(&broken, USABLE_SB3.as_bytes(), BTreeMap::new()).is_err());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         assert_eq!(fs::read(&broken).unwrap(), b"not a zip");
         let _ = fs::remove_dir_all(root);
     }
 
     #[test]
-    fn imported_asset_uses_sha_named_member_and_preserves_bytes() {
+    fn asset_edits_round_trip_with_script_order_and_undo() {
         let root = temp_workspace("import-asset");
         let project = root.join("game.sb3");
-        let manifest = r#"{"targets":[{"isStage":true,"name":"Stage","costumes":[]},{"isStage":false,"name":"Sprite","costumes":[],"sounds":[]}] }"#;
-        let asset = b"<svg xmlns='http://www.w3.org/2000/svg'><rect/></svg>";
-        write_sb3_with_asset(&project, manifest, b"keep");
-        let mut parsed: Value = serde_json::from_str(manifest).unwrap();
-        let digest = format!("{:x}", Sha256::digest(asset));
-        update_asset_manifest(&mut parsed, "Sprite", "costume", "hero.svg", "svg", &digest, asset)
+        let script_edit = r#"{"targets":[{"isStage":true,"name":"Stage","blocks":{"z-flag":{"opcode":"event_whenflagclicked"},"appended-a":{"opcode":"event_whenflagclicked"}},"costumes":[]}]}"#;
+        write_sb3_with_asset(&project, USABLE_SB3, b"keep");
+        let bytes = b"<svg/>";
+        let encoded = "PHN2Zy8+";
+        let original = fs::read(&project).unwrap();
+        let prepared = prepare_scratch_asset(json!({"fileName":"hero.svg","kind":"costume","bytesBase64":encoded}));
+        let member_name = "d4dc56669143034f31aa309635d4113d9ad76a02b1739da22c965ed2049be9e6.svg";
+        assert_eq!(prepared["asset"]["md5ext"], member_name);
+        assert_eq!(fs::read(&project).unwrap(), original);
+        let imported = script_edit.replace(
+            r#""costumes":[]"#,
+            &format!(r#""costumes":[{}]"#, prepared["asset"]),
+        );
+        let save = |project_json: &str, additions: Value| {
+            save_workspace_project(
+                &root,
+                "original",
+                &json!({
+                    "projectId": "original", "fileName": "game.sb3",
+                    "projectJson": project_json, "additions": additions
+                }),
+            )
             .unwrap();
-        let bytes = serde_json::to_vec(&parsed).unwrap();
-        let member_name = format!("{digest}.svg");
-        rewrite_with_asset(&project, &bytes, &member_name, asset).unwrap();
-        assert_eq!(member(&project, &member_name).unwrap(), asset);
-        assert_eq!(member(&project, "stage.svg").unwrap(), b"keep");
-        let saved: Value =
-            serde_json::from_slice(&member(&project, "project.json").unwrap()).unwrap();
-        assert_eq!(saved["targets"][1]["costumes"][0]["md5ext"], member_name);
+            assert_eq!(crate::scratch::project_json(&project).unwrap(), project_json);
+            assert_eq!(member(&project, "stage.svg").unwrap(), b"keep");
+        };
+
+        save(script_edit, json!([]));
+        save(&imported, json!([{"name": member_name, "bytesBase64": encoded}]));
+        assert_eq!(member(&project, member_name).unwrap(), bytes);
+        save(script_edit, json!([]));
+        save(&imported, json!([]));
+        assert_eq!(member(&project, member_name).unwrap(), bytes);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn refuses_a_stale_write_even_if_the_next_workspace_has_the_same_file_name() {
+        let root = temp_workspace("other-workspace");
+        let project = root.join("game.sb3");
+        write_sb3(&project, USABLE_SB3);
+        let before = fs::read(&project).unwrap();
+        let error = save_workspace_project(
+            &root,
+            "other",
+            &json!({
+                "projectId": "original", "fileName": "game.sb3",
+                "projectJson": r#"{"targets":[{"name":"From another workspace"}]}"#,
+                "additions": []
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(error.0, "stale_project");
+        assert_eq!(fs::read(&project).unwrap(), before);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn member_collision_leaves_the_previous_archive_readable() {
+        let root = temp_workspace("member-collision");
+        let project = root.join("game.sb3");
+        write_sb3_with_asset(&project, USABLE_SB3, b"keep");
+        let member_name = format!("{:x}.svg", Sha256::digest(b"<svg/>"));
+        let mut writer = zip::ZipWriter::new_append(
+            fs::OpenOptions::new().read(true).write(true).open(&project).unwrap(),
+        ).unwrap();
+        writer.start_file(&member_name, zip::write::SimpleFileOptions::default()).unwrap();
+        writer.write_all(b"<oops>").unwrap();
+        writer.finish().unwrap();
+        let before = fs::read(&project).unwrap();
+        let edited = r#"{"targets":[{"isStage":true,"name":"Edited stage"}]}"#;
+        let error = save_workspace_project(
+            &root,
+            "current",
+            &json!({
+                "projectId": "current", "fileName": "game.sb3", "projectJson": edited,
+                "additions": [{"name": member_name, "bytesBase64": "PHN2Zy8+"}]
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(error.0, "write_failed");
+        assert_eq!(fs::read(&project).unwrap(), before);
+        assert_eq!(crate::scratch::project_json(&project).unwrap(), USABLE_SB3);
+        assert_eq!(member(&project, &member_name).unwrap(), b"<oops>");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         let _ = fs::remove_dir_all(root);
     }
 

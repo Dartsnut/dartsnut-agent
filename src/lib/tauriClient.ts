@@ -68,6 +68,10 @@ import type {
   EmulatorStateSnapshot
 } from "@dartsnut/emulator-protocol";
 
+import type { PrepareScratchAssetResult, ScratchAssetInput } from "../scratch/assetImport";
+import type { ScratchDraft } from "../scratch/editorSession";
+import type { ScratchJsonResult, ScratchProjectIdentity } from "../scratch/project";
+
 type Listener<T> = (value: T) => void;
 
 // WebView File objects do not expose native paths in Tauri. Keep a short-lived
@@ -133,8 +137,6 @@ function subscribe<T>(event: string, listener: Listener<T>): () => void {
   };
 }
 
-import type { ScratchJsonResult } from "../scratch/project";
-
 function subscribeNoPayload(event: string, listener: () => void): () => void {
   return subscribe(event, () => listener());
 }
@@ -147,8 +149,8 @@ export function createTauriClient() {
     openStartupLogs: () => invoke<void>("open_startup_logs"),
     openWorkspaceFolder: (projectId: string) => invoke<void>("open_workspace_folder", projectId),
     readScratchJson: () => invoke<ScratchJsonResult>("read_scratch_json"),
-    saveScratchJson: (payload: { projectJson: string; projectId?: string; fileName?: string }) => invoke<{ ok: boolean; fileName?: string; reason?: string; message?: string }>("save_scratch_json", payload),
-    importScratchAsset: (payload: { projectId?: string; fileName: string; kind: "costume" | "sound"; targetName: string; bytesBase64: string }) => invoke<{ ok: true; projectJson: string } | { ok: false; reason: string; message: string }>("import_scratch_asset", payload),
+    saveScratchJson: (payload: ScratchDraft & ScratchProjectIdentity) => invoke<{ ok: boolean; fileName?: string; reason?: string; message?: string }>("save_scratch_json", payload),
+    prepareScratchAsset: (payload: ScratchAssetInput) => invoke<PrepareScratchAssetResult>("prepare_scratch_asset", payload),
     copyStartupDiagnostics: () => invoke<void>("copy_startup_diagnostics"),
     resetRendererState: () => invoke<void>("reset_renderer_state"),
     restartApp: () => invoke<void>("restart_app"),
