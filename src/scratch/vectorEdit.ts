@@ -167,6 +167,7 @@ function eraseVector(draft: VectorDocument, scope: paper.PaperScope, points: rea
     const stroke = stroked ? strokeOutline(scope, geometry, geometry.strokeWidth, paint["stroke-linecap"], paint["stroke-linejoin"], geometry.miterLimit) : null;
     const strokeCut = stroke ? subtract(stroke, cutter) : null;
     if (!fillCut && !strokeCut) continue;
+    if (element.hasAttribute("data-dartsnut-font")) throw new UnsafeVectorEdit("Use the Text tool or select and delete this text.");
     const fillInk = fillCut ? keepVectorInk(draft, paint.fill, geometry.bounds) : paint.fill;
     const strokeInk = strokeCut ? keepVectorInk(draft, paint.stroke, geometry.bounds) : paint.stroke;
     // An id reused by <use> or a paint server must not silently change a second object.

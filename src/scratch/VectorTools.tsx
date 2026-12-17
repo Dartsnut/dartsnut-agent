@@ -1,15 +1,15 @@
-import { Brush, Circle, Eraser, Minus, MousePointer2, PaintBucket, Spline, Square } from "lucide-react";
+import { Brush, Circle, Eraser, Minus, MousePointer2, PaintBucket, Spline, Square, Type } from "lucide-react";
 import type { VectorStyle, VectorTool } from "./vectorGeometry";
 import { PaintColourControl } from "./PaintColourControl";
 import { solidInk, type PaintInk } from "./paintInk";
 import type { VectorStylePatch } from "./vectorInk";
 
-export type VectorMode = VectorTool | "select" | "reshape";
+export type VectorMode = VectorTool | "select" | "reshape" | "text";
 
 const tools = [
   ["select", "Select objects", MousePointer2], ["reshape", "Reshape", Spline],
   ["brush", "Brush", Brush], ["eraser", "Eraser", Eraser], ["fill", "Fill", PaintBucket],
-  ["line", "Line", Minus], ["rectangle", "Rectangle", Square], ["ellipse", "Ellipse", Circle],
+  ["line", "Line", Minus], ["rectangle", "Rectangle", Square], ["ellipse", "Ellipse", Circle], ["text", "Text", Type],
 ] as const;
 
 export function VectorTools({ tool, style, onTool, onStyle, onSample, disabled, selectionStyle, onSelectionStyle }: {
@@ -22,7 +22,7 @@ export function VectorTools({ tool, style, onTool, onStyle, onSample, disabled, 
   selectionStyle?: { fill: PaintInk | null; stroke: PaintInk | null; strokeWidth: number | null };
   onSelectionStyle?: (patch: VectorStylePatch) => void;
 }) {
-  const mode: string = tool;
+  const mode = tool;
   const shape = mode === "rectangle" || mode === "ellipse";
   const showFill = Boolean(selectionStyle) || shape || mode === "brush" || mode === "fill" || mode === "text";
   const showStroke = Boolean(selectionStyle) || shape || mode === "line";

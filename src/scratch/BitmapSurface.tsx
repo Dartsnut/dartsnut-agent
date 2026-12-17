@@ -1,4 +1,4 @@
-import { Brush, Circle, Eraser, PaintBucket, Slash, Square, SquareDashed } from "lucide-react";
+import { Brush, Circle, Eraser, PaintBucket, Slash, Square, SquareDashed, Type } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import type { ScratchArtwork } from "./artwork";
@@ -6,8 +6,10 @@ import { ArtworkConversion } from "./ArtworkConversion";
 import type { ArtworkSurface } from "./ArtworkViewport";
 import { BitmapSelectionControls, BitmapSelectionOverlay, useBitmapSelection } from "./BitmapSelection";
 import { PaintColourControl } from "./PaintColourControl";
+import { PaintTextControls, usePaintText, type PaintTextAccept } from "./PaintTextControls";
+import { rasterBitmapText } from "./bitmapText";
 import { usePaintEyedropper } from "./paintEyedropper";
-import { inkVisible, solidInk, splitInk, type PaintInk } from "./paintInk";
+import { cssInk, inkVisible, solidInk, splitInk, type PaintInk } from "./paintInk";
 import {
   bitmapChanged, brushBounds, copyBitmap, createBitmapFrame, decodeBitmap, drawShape, drawStroke, fillBitmap, lineEnd, paintBitmapMask, readBitmapPixel, replaceBitmap,
   shapeBounds, unionBounds, type BitmapBounds, type BitmapFrame, type BitmapPoint,
@@ -22,6 +24,7 @@ const tools = [
   { id: "rectangle", label: "Rectangle", icon: Square },
   { id: "ellipse", label: "Ellipse", icon: Circle },
   { id: "fill", label: "Fill", icon: PaintBucket },
+  { id: "text", label: "Text", icon: Type },
 ] as const;
 
 type BitmapTool = typeof tools[number]["id"];
@@ -46,6 +49,7 @@ type Modifiers = { shiftKey: boolean; altKey: boolean };
 
 export function BitmapSurface({ surface, artwork, disabled = false }: { surface: ArtworkSurface; artwork: ScratchArtwork; disabled?: boolean }) {
   const [settings, setSettings] = useState(() => lastSettings.get(artwork) ?? defaults);
+  const text = usePaintText<BitmapPoint>(surface.source, settings.tool === "text");
   const [decoded, setDecoded] = useState<{ url: string; frame: BitmapFrame }>();
   const [preview, setPreview] = useState<BitmapFrame>();
   const [busy, setBusy] = useState(false);
@@ -133,11 +137,21 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
     setError(undefined);
     setPreview(frame);
     try {
-      if (await replaceBitmap(artwork, target, frame, onReplaced)) return;
+      if (await replaceBitmap(artwork, target, frame, onReplaced)) return true;
     } catch (failure) { report(failure); }
     finally { setBusy(false); }
     setPreview(undefined);
+    return false;
   }
+
+  const acceptText: PaintTextAccept<BitmapPoint> = (draft, _style, outline) => {
+    if (!base || frozen || surface.reading) return false;
+    if (!outline) return true;
+    try {
+      const frame = rasterBitmapText(base, draft.at, outline, settings.colour);
+      return frame ? commit(frame, surface) : true;
+    } catch (failure) { report(failure); return false; }
+  };
 
   function project(event: PointerEvent): BitmapPoint | null {
     const box = view ? null : anchor.current?.getBoundingClientRect();
@@ -165,12 +179,18 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
   }
 
   function pointerDown(event: PointerEvent, handle?: Parameters<typeof selection.start>[3]) {
-    if (frozen || !base || drag.current || selection.drag.current || event.defaultPrevented || event.button !== 0 || !event.isPrimary) return;
+    if (frozen || text.applying || !base || drag.current || selection.drag.current || event.defaultPrevented || event.button !== 0 || !event.isPrimary) return;
     const point = project(event);
     if (!point) return;
     if (eyedropper.pick(event, () => readBitmapPixel(base, point))) { hit.current?.focus({ preventScroll: true }); return; }
     event.preventDefault();
     event.stopPropagation();
+    if (settings.tool === "text") {
+      if (surface.reading) return;
+      if (!text.draft) text.open(point);
+      else void text.apply(acceptText).then((applied) => { if (applied) hit.current?.focus({ preventScroll: true }); });
+      return;
+    }
     hit.current?.focus({ preventScroll: true });
     hit.current?.setPointerCapture(event.pointerId);
     setError(undefined);
@@ -251,8 +271,9 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
   const toolbar = (
     <div className="sb-bitmap__toolbar" role="group" aria-label="Bitmap tools">
       {tools.map(({ id, label, icon: Icon }) => (
-        <button key={id} type="button" className="sb-art__button" disabled={disabled || busy} aria-label={label} title={label}
-          aria-pressed={settings.tool === id} onClick={() => {
+        <button key={id} type="button" className="sb-art__button" disabled={disabled || busy || text.applying} aria-label={label} title={label}
+          aria-pressed={settings.tool === id} onClick={async () => {
+            if (id !== settings.tool && text.draft && !await text.apply(acceptText)) return;
             update({ tool: id });
             if (id === "select") hit.current?.focus({ preventScroll: true });
           }}>
@@ -261,7 +282,7 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
       ))}
       {selecting && <BitmapSelectionControls disabled={frozen} selected={selection.hasSelection} canPaste={selection.canPaste}
         run={(command) => { if (selection.command(command)) hit.current?.focus({ preventScroll: true }); }} />}
-      {!eraser && !selecting && <PaintColourControl label="Paint" gradients={gradientTool} ink={(gradientTool ? settings.ink : undefined) ?? settings.colour} disabled={frozen}
+      {!eraser && !selecting && <PaintColourControl label="Paint" gradients={gradientTool} ink={(gradientTool ? settings.ink : undefined) ?? settings.colour} disabled={frozen || text.applying}
         onChange={(ink) => update({ ink, colour: solidInk(ink) })} onSample={eyedropper.arm} />}
       {eyedropper.active && <span className="sb-ink__sampling" role="status">Pick a colour on the artwork · Esc to cancel</span>}
       {sizing && <label>{eraser ? "Eraser size" : "Size"} <input key={eraser ? "eraser" : "stroke"} type="number" min={1} max={100} step={1}
@@ -275,7 +296,9 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
       </select></label>}
       {settings.tool === "fill" && <label><input type="checkbox" checked={settings.replace} disabled={disabled || busy}
         onChange={(event) => update({ replace: event.currentTarget.checked })} /> Replace matching colours</label>}
-      <ArtworkConversion key={surface.appearance.memberName} surface={surface} artwork={artwork} disabled={frozen} />
+      {settings.tool === "text" && <PaintTextControls text={text} disabled={frozen || text.applying || surface.reading === true}
+        focusCanvas={() => hit.current?.focus({ preventScroll: true })} accept={acceptText} />}
+      <ArtworkConversion key={surface.appearance.memberName} surface={surface} artwork={artwork} disabled={frozen || !!text.draft} />
       {error && <span className="sb-targets__error" role="alert">{error}</span>}
     </div>
   );
@@ -318,6 +341,11 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
           const selectingDrag = selection.drag.current;
           if (!gesture && !selectingDrag) {
             if (selecting && !frozen) selection.key(event);
+            else if (settings.tool === "text" && !frozen && !surface.reading && !text.draft && event.key === "Enter") {
+              event.preventDefault();
+              event.stopPropagation();
+              text.open({ x: Math.floor(surface.rotationCenter.x), y: Math.floor(surface.rotationCenter.y) });
+            }
           } else if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
@@ -335,6 +363,12 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
           else if (selectingDrag?.last) updateSelection(selectingDrag.id, selectingDrag.last, event);
         }}
       >
+        {text.draft && !eyedropper.active && <svg className="sb-paint-text__preview" aria-hidden="true" viewBox={`${work.x} ${work.y} ${work.width} ${work.height}`} preserveAspectRatio="none">
+          <g transform={`translate(${text.draft.at.x} ${text.draft.at.y})`}>
+            {text.outline && <path d={text.outline.path} fill={cssInk(settings.colour)} />}
+            <rect {...(text.outline?.bounds ?? { x: 0, y: 0, width: 1, height: text.style.size })} />
+          </g>
+        </svg>}
         {selecting && selection.box && <BitmapSelectionOverlay box={selection.box} position={hitBounds}
           showHandles={selection.hasSelection && !selection.drag.current} disabled={frozen} down={pointerDown} keyDown={selection.key} />}
       </div>

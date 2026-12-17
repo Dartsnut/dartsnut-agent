@@ -62,11 +62,10 @@ function gradientKind(chain: readonly SVGGradientElement[]) {
   return Math.abs(dx) >= Math.abs(dy) ? "horizontal" : "vertical";
 }
 
-function readInk(document: VectorDocument, { element, paint }: VectorObject, channel: Channel): PaintInk | null {
-  const value = paint[channel];
-  const alpha = alphaValue((channel === "stroke" && element.getAttribute(hiddenStrokeOpacity)) || paint[`${channel}-opacity`]);
+export function readVectorInk(document: VectorDocument, value: string, opacity: string): PaintInk | null {
+  const alpha = alphaValue(opacity);
   const node = gradient(document, value);
-  if (!node) return normalizedInk(value === "currentColor" ? paint.color : value, alpha);
+  if (!node) return normalizedInk(value, alpha);
   const chain = gradientChain(document, node);
   const source = chain.find((item) => Array.from(item.children).some((child) => child.localName === "stop"));
   const stops: PaintStop[] = [];
@@ -80,6 +79,11 @@ function readInk(document: VectorDocument, { element, paint }: VectorObject, cha
   }
   if (stops.length < 2) return stops[0]?.colour ?? "none";
   return { kind: gradientKind(chain), stops };
+}
+
+function readInk(document: VectorDocument, { element, paint }: VectorObject, channel: Channel) {
+  const value = paint[channel] === "currentColor" ? paint.color : paint[channel];
+  return readVectorInk(document, value, (channel === "stroke" && element.getAttribute(hiddenStrokeOpacity)) || paint[`${channel}-opacity`]);
 }
 
 function addGradient(document: VectorDocument, paint: SVGGradientElement) {
