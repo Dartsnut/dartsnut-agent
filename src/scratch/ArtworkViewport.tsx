@@ -1,8 +1,14 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { artworkImageUrl, type ScratchArtwork, type ScratchArtworkSource } from "./artwork";
 import type { ScratchAppearance } from "./appearance";
 
 export type ArtworkSize = Readonly<{ width: number; height: number }>;
+
+export type ArtworkSurfaceView = Readonly<{
+  toolbarHost: HTMLElement | null;
+  toSource: (clientX: number, clientY: number) => { x: number; y: number } | null;
+  workBounds: { x: number; y: number; width: number; height: number };
+}>;
 
 /** Source space has its origin at the top left and y increases downwards. */
 export type ArtworkSurface = Readonly<{
@@ -11,6 +17,9 @@ export type ArtworkSurface = Readonly<{
   imageUrl: string;
   sourceSize: ArtworkSize;
   rotationCenter: { x: number; y: number };
+  view?: ArtworkSurfaceView;
+  /** A prior image is still displayed while the next committed revision decodes. */
+  reading?: boolean;
 }>;
 
 type SourceState =
@@ -61,6 +70,9 @@ export function ArtworkViewport({ artwork, appearance, renderArtwork }: {
   renderArtwork?: (surface: ArtworkSurface) => ReactNode;
 }) {
   const state = useArtworkSource(artwork, appearance?.memberName ?? null);
+  const [toolbarHost, setToolbarHost] = useState<HTMLDivElement | null>(null);
+  const well = useRef<HTMLDivElement>(null);
+  const [previous, setPrevious] = useState<ArtworkSurface | null>(null);
   const url = state.status === "ready" ? state.imageUrl : null;
   const [size, setSize] = useState<{ url: string; dimensions: ArtworkSize | null }>();
   useEffect(() => {
@@ -73,7 +85,7 @@ export function ArtworkViewport({ artwork, appearance, renderArtwork }: {
   }, [url]);
 
   const sourceSize = size?.url === url ? size.dimensions : undefined;
-  const surface = appearance && state.status === "ready" && sourceSize ? {
+  const decoded = appearance && state.status === "ready" && sourceSize ? {
     appearance,
     source: state.source,
     imageUrl: state.imageUrl,
@@ -83,11 +95,17 @@ export function ArtworkViewport({ artwork, appearance, renderArtwork }: {
       y: appearance.rotationCenterY ?? sourceSize.height / 2,
     },
   } satisfies ArtworkSurface : null;
+  const sameEntry = previous?.appearance.name === appearance?.name && previous?.appearance.index === appearance?.index;
+  const surface = decoded ?? (previous && sameEntry && state.status !== "failed" && sourceSize !== null ? { ...previous, reading: true } : null);
+  useEffect(() => {
+    if (decoded && (previous?.source !== decoded.source || !sameEntry)) setPrevious(decoded);
+  }, [decoded, previous, sameEntry]);
 
   return (
     <section className="sb-art__view" aria-label="Artwork viewport">
-      <div className="sb-art__well">
-        {surface ? <ArtworkPlane surface={surface} renderArtwork={renderArtwork} /> : <p role="status">{
+      {renderArtwork ? <div ref={setToolbarHost} /> : null}
+      <div className="sb-art__well" ref={well}>
+        {surface ? <ArtworkPlane surface={surface} renderArtwork={renderArtwork} well={well} toolbarHost={toolbarHost} /> : <p role="status">{
           !appearance ? "Create an appearance to view its artwork." : state.status === "failed" ? state.message : sourceSize === null ? "This artwork could not be displayed." : "Loading artwork…"
         }</p>}
       </div>
@@ -99,16 +117,41 @@ export function ArtworkViewport({ artwork, appearance, renderArtwork }: {
   );
 }
 
-function ArtworkPlane({ surface, renderArtwork }: { surface: ArtworkSurface; renderArtwork?: (surface: ArtworkSurface) => ReactNode }) {
+function ArtworkPlane({ surface, renderArtwork, well, toolbarHost }: {
+  surface: ArtworkSurface;
+  renderArtwork?: (surface: ArtworkSurface) => ReactNode;
+  well: { current: HTMLDivElement | null };
+  toolbarHost: HTMLElement | null;
+}) {
   const { appearance, sourceSize: { width, height }, rotationCenter: { x, y } } = surface;
+  const sourceAnchor = useRef<HTMLDivElement>(null);
+  const [workBounds, setWorkBounds] = useState({ x: 0, y: 0, width, height });
+  const toSource = useCallback((clientX: number, clientY: number) => {
+    const rect = sourceAnchor.current?.getBoundingClientRect();
+    return rect?.width && rect.height ? { x: (clientX - rect.left) * width / rect.width, y: (clientY - rect.top) * height / rect.height } : null;
+  }, [width, height]);
+  useLayoutEffect(() => {
+    const source = sourceAnchor.current, viewport = well.current;
+    if (!source || !viewport || !renderArtwork) return;
+    const project = () => {
+      const rect = viewport.getBoundingClientRect();
+      const start = toSource(rect.left, rect.top), end = toSource(rect.right, rect.bottom);
+      if (start && end) setWorkBounds({ ...start, width: end.x - start.x, height: end.y - start.y });
+    };
+    project();
+    const observer = new ResizeObserver(project);
+    observer.observe(viewport);
+    observer.observe(source);
+    return () => observer.disconnect();
+  }, [well, toSource, Boolean(renderArtwork), x, y]);
   const left = Math.min(0, x);
   const top = Math.min(0, y);
   const viewWidth = Math.max(width, x) - left;
   const viewHeight = Math.max(height, y) - top;
   return (
     <div className="sb-art__plane" style={{ "--art-ratio": viewWidth / viewHeight } as CSSProperties}>
-      <div className="sb-art__layer sb-art__checker" style={{ left: `${-left / viewWidth * 100}%`, top: `${-top / viewHeight * 100}%`, width: `${width / viewWidth * 100}%`, height: `${height / viewHeight * 100}%` }}>
-        {renderArtwork ? renderArtwork(surface) : <img src={surface.imageUrl} alt={appearance.name} draggable={false} />}
+      <div ref={sourceAnchor} className="sb-art__layer sb-art__checker" style={{ left: `${-left / viewWidth * 100}%`, top: `${-top / viewHeight * 100}%`, width: `${width / viewWidth * 100}%`, height: `${height / viewHeight * 100}%` }}>
+        {renderArtwork ? renderArtwork({ ...surface, view: { toolbarHost, toSource, workBounds } }) : <img src={surface.imageUrl} alt={appearance.name} draggable={false} />}
       </div>
       <span className="sb-art__pivot" aria-hidden="true" style={{ left: `${(x - left) / viewWidth * 100}%`, top: `${(y - top) / viewHeight * 100}%` }} />
     </div>
