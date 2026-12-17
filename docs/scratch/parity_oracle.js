@@ -80,11 +80,6 @@ async function replay(project, {ticks, seed, inputs}) {
     try { return glide(...args); } finally { Date.now = previous; }
   };
 
-  const output = document.createElement('canvas');
-  output.width = 128;
-  output.height = 96;
-  const context = output.getContext('2d');
-  context.imageSmoothingEnabled = false;
   const rows = [];
   vm.greenFlag();
   for (tick = 1; tick <= ticks; tick++) {
@@ -101,7 +96,6 @@ async function replay(project, {ticks, seed, inputs}) {
       canvasWidth: 480, canvasHeight: 360,
     });
     runtime._step();
-    context.drawImage(canvas, 0, 0, 128, 96);
     rows.push({
       targets: runtime.targets.slice().sort((a, b) => a.getLayerOrder() - b.getLayerOrder()).map(target => ({
         name: target.getName(), clone: !target.isOriginal, x: target.x, y: target.y,
@@ -112,7 +106,6 @@ async function replay(project, {ticks, seed, inputs}) {
           .map(([id, variable]) => [id, structuredClone(variable.value)])),
       })),
       soundStarts,
-      pixels: output.toDataURL().split(',')[1],
     });
     soundStarts = [];
   }

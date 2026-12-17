@@ -15,10 +15,15 @@ describe("toDartCoord", () => {
     expect(board(toDartCoord(38 + 4 * 127, 38 + 4 * 127)!.x)).toBe(127);
   });
 
-  it("puts the centre of the square at board 64, which is stage (0, 0)", () => {
+  it("puts the centre of the square at board (64, 64)", () => {
     const dart = toDartCoord(38 + 256, 38 + 256);
     expect(board(dart!.x)).toBe(64);
     expect(board(dart!.y)).toBe(64);
+  });
+
+  it("sends consecutive board rows through the former Scratch control-band boundary", () => {
+    expect(board(toDartCoord(38 + 4 * 3, 38 + 4 * 95)!.y)).toBe(95);
+    expect(board(toDartCoord(38 + 4 * 3, 38 + 4 * 96)!.y)).toBe(96);
   });
 
   it("carries a cell that starts at a fraction of a pixel to the unit it begins in", () => {

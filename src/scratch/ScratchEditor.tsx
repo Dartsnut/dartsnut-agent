@@ -12,6 +12,8 @@ import { dataPaletteBlocks, flyoutOpcodes, paletteBlockSpec } from "./paletteDef
 import { createData, dataReferences, deleteData, renameData } from "./data";
 import { DataControls } from "./DataControls";
 import { SpriteDialog } from "./SpriteDialog";
+import { SpriteInspector } from "./SpriteInspector";
+import { readSpriteProperties, updateSpriteProperty } from "./spriteProperties";
 import { addSprite, deleteSprite, renameSprite } from "./sprites";
 import { blockDefinition, categoryColour, isNoop } from "./vocabulary";
 import { appendImportedAsset, bytesToBase64, type PrepareScratchAssetResult, type ScratchAssetInput, type ScratchAssetKind } from "./assetImport";
@@ -194,6 +196,7 @@ export function ScratchEditorView({
   const { dirty, saving, error: saveMessage } = session;
   const editorRootRef = useRef<HTMLDivElement | null>(null);
   const leaving = useRef(false);
+  const saveImmediately = useRef(false);
   const [drag, setDrag] = useState<Drag | null>(null);
   const [mode, setMode] = useState<"scripts" | "paint">("scripts");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -261,6 +264,7 @@ export function ScratchEditorView({
     if (drag || importingAsset || leaving.current) return;
     const previous = session[direction]();
     if (previous === null) return;
+    saveImmediately.current = true;
     manifestRef.current = JSON.parse(previous) as ScratchManifest;
     setManifest(manifestRef.current);
     setTransferError(null);
@@ -454,10 +458,13 @@ export function ScratchEditorView({
   const flush = useCallback(() => session.flush(write), [session, write]);
 
   useEffect(() => {
+    if (!dirty) saveImmediately.current = false;
     if (!saveProject || !dirty || dragging || saving || saveMessage) return;
     const timer = window.setTimeout(() => {
-      if (session.current === draft && !leaving.current) void session.save(write);
-    }, 650);
+      if (session.current !== draft || leaving.current) return;
+      saveImmediately.current = false;
+      void session.save(write);
+    }, saveImmediately.current ? 0 : 650);
     return () => window.clearTimeout(timer);
   }, [dirty, draft, dragging, saveMessage, saveProject, saving, session, write]);
 
@@ -501,6 +508,7 @@ export function ScratchEditorView({
   );
   const dock = narrow ? null : spriteHost;
   const selectedSprite = selected && !selected.isStage ? selected : null;
+  const spriteProperties = selectedSprite ? readSpriteProperties(manifest, selectedSprite.name) : null;
   const nameInvalid = selectedSprite !== null && invalidSpriteName === selectedSprite.name;
   const importAssetFile = async (kind: ScratchAssetKind, file: File) => {
     if (!prepareAsset || !selectedSprite || spriteActionsDisabled || leaving.current) return;
@@ -562,6 +570,18 @@ export function ScratchEditorView({
         />
       </label>
       {nameInvalid ? <p id={spriteNameErrorId} className="sb-targets__error" role="alert">Choose a non-empty, available sprite name.</p> : null}
+      {selectedSprite && spriteProperties ? (
+        <SpriteInspector
+          key={selectedSprite.name}
+          properties={spriteProperties}
+          disabled={spriteActionsDisabled}
+          onEdit={(key, value) => edit((draft) => {
+            const result = updateSpriteProperty(draft, selectedSprite.name, key, value);
+            if (result === true) saveImmediately.current = true;
+            return result;
+          })}
+        />
+      ) : null}
       {assetError ? <p className="sb-targets__error" role="alert">Could not import asset. {assetError}</p> : null}
       <div className="sb-targets__assets" aria-label="Import assets">
         <button type="button" className="sb-targets__asset" disabled={!selectedSprite || spriteActionsDisabled || !prepareAsset} onClick={() => costumeInputRef.current?.click()}>{importingAsset === "costume" ? "Importing costume…" : "Import costume"}</button>
