@@ -6,7 +6,9 @@ samples — and the two answers are counted. Same engine, same rule (`alpha > 0`
 same costumes, different texel pitch: what differs is the lattice and nothing
 else.
 
-    python collision_corpus.py --sb3 "…/Flappy Bird!.sb3" --flap-below -10
+    uv run --with pydartsnut-scratch==0.4.1 python collision_corpus.py --sb3 "…/Flappy Bird!.sb3" --flap-below -10
+
+This historical measurement requires the pre-native lattice of engine 0.4.1.
 
 `--tap-every N` presses the panel's A button every N ticks, and `--flap-below Y`
 presses it whenever the named sprite is below Y. Both are the panel's one input:

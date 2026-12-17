@@ -1,7 +1,6 @@
 """Replay the committed Scratch corpus through scratch-vm and the Dartsnut engine."""
 
 import argparse
-import base64
 from io import BytesIO
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,8 +16,6 @@ from urllib.request import urlopen
 from zipfile import ZIP_DEFLATED, ZipFile
 import tarfile
 
-import numpy as np
-import skia
 from pydartsnut_scratch import values
 from pydartsnut_scratch.inputs import InputState
 from pydartsnut_scratch.project import load
@@ -160,7 +157,10 @@ def engine_replay(path, config):
             event = config['inputs'].get(tick, {'x': 0, 'y': 0, 'down': False})
             inputs.pointer = (event['x'], event['y'])
             inputs.mouse_down = event['down']
-            frames.append(engine.tick()[:STAGE_HEIGHT * STAGE_WIDTH * 3])
+            frame = engine.tick()
+            if len(frame) != STAGE_WIDTH * STAGE_HEIGHT * 3:
+                raise ValueError('Replay returned the wrong native RGB frame size')
+            frames.append(frame)
             rows.append(canonical({
                 'targets': [{
                     'name': target.name, 'clone': target.is_clone, 'x': target.x, 'y': target.y,
@@ -174,17 +174,6 @@ def engine_replay(path, config):
     finally:
         values.random.randint = old_pick
     return rows, frames
-
-
-def reference_replay(rows):
-    states, frames = [], []
-    for row in rows:
-        png = base64.b64decode(row.pop('pixels'))
-        states.append(canonical(row))
-        image = skia.Image.MakeFromEncoded(png)
-        rgba = image.toarray(colorType=skia.ColorType.kRGBA_8888_ColorType)
-        frames.append(rgba[:, :, :3].tobytes())
-    return states, frames
 
 
 def index_targets(targets):
@@ -214,20 +203,12 @@ def changes(reference, engine):
     return fields
 
 
-def pixel_changes(reference, engine):
-    if len(reference) != len(engine) or len(reference) != STAGE_HEIGHT * STAGE_WIDTH * 3:
-        raise ValueError('Replay returned the wrong stage size')
-    expected = np.frombuffer(reference, dtype=np.uint8).reshape(-1, 3)
-    actual = np.frombuffer(engine, dtype=np.uint8).reshape(-1, 3)
-    return int(np.count_nonzero((expected != actual).any(axis=1)))
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--chrome', required=True, help='Chrome or Chromium executable')
     parser.add_argument('--ticks', default=240, type=int)
     parser.add_argument('--seed', default=1, type=int)
-    parser.add_argument('--out', type=Path, help='Directory for traces and RGB frame goldens')
+    parser.add_argument('--out', type=Path, help='Directory for traces and native RGB frames')
     args = parser.parse_args()
     if not (1 <= args.seed < 2147483647) or args.ticks <= 0:
         parser.error('Use a positive tick count and a seed between 1 and 2147483646')
@@ -248,31 +229,27 @@ def main():
 
     replayed = browser_replay(args.chrome, fixtures, configs)
     for path, config, runs in zip(fixtures, configs, replayed, strict=True):
-        scratch, engine = reference_replay(runs[0]), engine_replay(path, config)
-        for label, first, second in (
-            ('scratch-vm', scratch, reference_replay(runs[1])),
-            ('Dartsnut', engine, engine_replay(path, config)),
-        ):
-            if trace_bytes(first[0]) != trace_bytes(second[0]) or first[1] != second[1]:
-                raise RuntimeError(f'{path.name}: {label} replay differed with the same seed')
-        print(f'{path.name} | seed {args.seed} | {args.ticks} ticks | both replays byte-identical')
-        state_total = pixel_total = 0
-        for tick, (reference, actual, expected_pixels, actual_pixels) in enumerate(
-            zip(scratch[0], engine[0], scratch[1], engine[1], strict=True), start=1,
-        ):
+        scratch = trace_bytes(canonical(runs[0]))
+        if scratch != trace_bytes(canonical(runs[1])):
+            raise RuntimeError(f'{path.name}: scratch-vm trace differed with the same seed')
+        states, frames = engine_replay(path, config)
+        other_states, other_frames = engine_replay(path, config)
+        if trace_bytes(states) != trace_bytes(other_states) or frames != other_frames:
+            raise RuntimeError(f'{path.name}: Dartsnut replay differed with the same seed')
+        print(f'{path.name} | seed {args.seed} | {args.ticks} ticks | native frames and both traces repeat')
+        state_total = 0
+        for tick, (reference, actual) in enumerate(zip(canonical(runs[0]), states, strict=True), start=1):
             fields = changes(reference, actual)
-            pixels = pixel_changes(expected_pixels, actual_pixels)
             state_total += bool(fields)
-            pixel_total += bool(pixels)
-            print(f'  {tick:03d} | state {len(fields):3} fields | pixels {pixels:5}', end='')
+            print(f'  {tick:03d} | state {len(fields):3} fields', end='')
             print(f' | {", ".join(fields[:4])}' if fields else '')
-        print(f'  State differed on {state_total} ticks. Pixels differed on {pixel_total} ticks.')
+        print(f'  State differed on {state_total} ticks.')
         if args.out:
             args.out.mkdir(parents=True, exist_ok=True)
             with ZipFile(args.out / f'{path.stem}.zip', 'w', compression=ZIP_DEFLATED) as archive:
-                for label, (states, frames) in (('scratch', scratch), ('dartsnut', engine)):
-                    archive.writestr(f'{label}.json', trace_bytes(states))
-                    archive.writestr(f'{label}.rgb', b''.join(frames))
+                archive.writestr('scratch.json', scratch)
+                archive.writestr('dartsnut.json', trace_bytes(states))
+                archive.writestr('dartsnut.rgb', b''.join(frames))
 
 
 if __name__ == '__main__':

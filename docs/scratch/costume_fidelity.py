@@ -16,7 +16,7 @@ import skia
 from pydartsnut_scratch.costume import Costume
 from pydartsnut_scratch.costume_svg import rasterise_svg
 from pydartsnut_scratch.project import Project, Target
-from pydartsnut_scratch.renderer import STAGE_HEIGHT, STAGE_WIDTH, UNIT, Renderer
+from pydartsnut_scratch.renderer import STAGE_HEIGHT, STAGE_WIDTH, Renderer
 
 SAMPLE = """
 159f0ffd26b4d379e0a166267aaa9c39
@@ -143,7 +143,7 @@ def main():
         image = rasterise_svg(data, digest[:8], {})
         width, height = image.width(), image.height()
         # Show at authored size unless it would clip on stage.
-        sprite.size = min(100, 100 * STAGE_WIDTH / (UNIT * width), 100 * STAGE_HEIGHT / (UNIT * height))
+        sprite.size = min(100, 100 * STAGE_WIDTH / width, 100 * STAGE_HEIGHT / height)
         sprite.costumes = [Costume(digest[:8], image, 1, (width / 2, height / 2))]
         native = stage_pixels(renderer)
         indices = {"full": len(variants)}
@@ -178,7 +178,7 @@ def main():
             if blink_ink and not engine_ink:
                 failures.append(f"{name}: no {tag} ink")
             if engine_ink and not stage_ink:
-                failures.append(f"{name}: {tag} lost on the 128×96 stage")
+                failures.append(f"{name}: {tag} lost on the native stage")
             coverage.append(f"{tag} {blink_ink}/{engine_ink}/{stage_ink}")
         if not panel_ink:
             failures.append(f"{name}: blank on stage")
