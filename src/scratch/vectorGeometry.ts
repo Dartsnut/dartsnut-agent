@@ -138,13 +138,17 @@ export function markBounds(start: VectorPoint, end: VectorPoint, { shift, alt }:
     : { x: Math.min(start.x, start.x + dx), y: Math.min(start.y, start.y + dy), width: Math.abs(dx), height: Math.abs(dy) };
 }
 
-export function lineEnds(start: VectorPoint, end: VectorPoint, { shift }: VectorModifiers): readonly [VectorPoint, VectorPoint] {
-  if (!shift) return [start, end];
-  const dx = end.x - start.x, dy = end.y - start.y;
+export function projectOctant(dx: number, dy: number): VectorPoint {
   const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
   const x = Math.cos(angle), y = Math.sin(angle);
   const length = dx * x + dy * y;
-  return [start, { x: start.x + x * length, y: start.y + y * length }];
+  return { x: x * length, y: y * length };
+}
+
+export function lineEnds(start: VectorPoint, end: VectorPoint, { shift }: VectorModifiers): readonly [VectorPoint, VectorPoint] {
+  if (!shift) return [start, end];
+  const at = projectOctant(end.x - start.x, end.y - start.y);
+  return [start, { x: start.x + at.x, y: start.y + at.y }];
 }
 
 export type VectorMark = { geometry: paper.PathItem; fill: PaintInk; stroke: PaintInk; strokeWidth: number };

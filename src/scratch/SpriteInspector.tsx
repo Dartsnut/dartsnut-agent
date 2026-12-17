@@ -14,7 +14,7 @@ const rotationLabels = ["All around", "Left–right", "Don't rotate"];
 export function SpriteInspector({ properties, disabled, onEdit }: {
   properties: SpriteProperties;
   disabled: boolean;
-  onEdit: (key: keyof SpriteProperties, value: string | boolean) => boolean | null;
+  onEdit: (key: keyof SpriteProperties, value: string | boolean) => Promise<boolean | null>;
 }) {
   return (
     <fieldset className="sb-inspector" data-scratch-inspector disabled={disabled}>
@@ -40,15 +40,15 @@ function NumericField({ label, value, nonnegative, onEdit }: {
   label: string;
   value: number;
   nonnegative: boolean;
-  onEdit: (text: string) => boolean | null;
+  onEdit: (text: string) => Promise<boolean | null>;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [invalid, setInvalid] = useState(false);
   const fieldId = useId();
   const errorId = `${fieldId}-error`;
-  const commit = (text: string) => {
+  const commit = async (text: string) => {
     if (draft === null) return;
-    if (onEdit(text) === null) {
+    if (await onEdit(text) === null) {
       setInvalid(true);
     } else {
       setDraft(null);

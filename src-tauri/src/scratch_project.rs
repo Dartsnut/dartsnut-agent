@@ -4,8 +4,8 @@
 //! arrives through these commands, resolved through `WorkspaceRoot` so a path
 //! can never escape the workspace.
 
-use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Seek, Write};
 use std::path::Path;
 
 use base64::Engine;
@@ -105,29 +105,169 @@ fn manifest_bytes(raw: &str) -> Result<&[u8], String> {
     }
 }
 
-/// Preserve original members, appending only new immutable assets. Use a fresh
-/// sibling opened exclusively so an existing path or symlink is never truncated.
+// Only files introduced by this writer may leave the archive on undo. Never
+// infer ownership from a hash-shaped filename: third-party projects use them too.
+const ASSET_MARKER_ID: u16 = 0xD471;
+const ASSET_MARKER: &[u8] = b"Dartsnut asset v1";
+
+fn editor_owned(mut extra: &[u8]) -> bool {
+    while let Some(header) = extra.get(..4) {
+        let kind = u16::from_le_bytes([header[0], header[1]]);
+        let size = usize::from(u16::from_le_bytes([header[2], header[3]]));
+        let Some(value) = extra.get(4..4 + size) else { break; };
+        if kind == ASSET_MARKER_ID && value == ASSET_MARKER {
+            return true;
+        }
+        extra = &extra[4 + size..];
+    }
+    false
+}
+
+fn member_references(value: &Value, refs: &mut BTreeSet<String>) {
+    match value {
+        Value::String(name) => { refs.insert(name.clone()); }
+        Value::Array(values) => values.iter().for_each(|value| member_references(value, refs)),
+        Value::Object(object) => {
+            if let (Some(id), Some(format)) = (value["assetId"].as_str(), value["dataFormat"].as_str()) {
+                refs.insert(format!("{id}.{format}"));
+            }
+            object.values().for_each(|value| member_references(value, refs));
+        }
+        _ => {}
+    }
+}
+
+fn svg_member_references(bytes: &[u8], refs: &mut BTreeSet<String>) -> Result<(), ()> {
+    let mut xml = quick_xml::Reader::from_reader(bytes);
+    loop {
+        match xml.read_event().map_err(|_| ())? {
+            quick_xml::events::Event::Start(tag) | quick_xml::events::Event::Empty(tag) => {
+                for attribute in tag.attributes() {
+                    let attribute = attribute.map_err(|_| ())?;
+                    if matches!(attribute.key.local_name().as_ref(), b"href" | b"src") {
+                        refs.insert(attribute.unescape_value().map_err(|_| ())?.trim().to_owned());
+                    }
+                }
+            }
+            quick_xml::events::Event::Eof => return Ok(()),
+            _ => {}
+        }
+    }
+}
+
+fn retired_members<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>, manifest: &[u8], additions: &BTreeMap<&str, Vec<u8>>,
+) -> BTreeSet<String> {
+    let mut refs = BTreeSet::new();
+    let mut original = BTreeSet::new();
+    let mut owned = BTreeSet::new();
+    let mut svgs = BTreeSet::new();
+    let mut manifest_index = None;
+    // Validation already parsed this manifest.
+    member_references(&serde_json::from_slice(manifest).expect("validated manifest"), &mut refs);
+    for index in 0..archive.len() {
+        let Ok(file) = archive.by_index_raw(index) else { return BTreeSet::new(); };
+        if file.name().trim_start_matches("./") == MANIFEST {
+            manifest_index = Some(index);
+        }
+        let managed_name = file.name().split_once('.').is_some_and(|(digest, _)|
+            digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        if managed_name && file.size() <= MAX_ASSET_BYTES as u64 && file.extra_data().is_some_and(editor_owned) {
+            owned.insert(file.name().to_owned());
+        } else {
+            refs.insert(file.name().to_owned());
+        }
+        if file.name().to_ascii_lowercase().ends_with(".svg") {
+            svgs.insert(file.name().to_owned());
+        }
+    }
+    if owned.is_subset(&refs) {
+        return BTreeSet::new();
+    }
+    let Some(index) = manifest_index else { return BTreeSet::new(); };
+    let Ok(old) = archive.by_index(index) else { return BTreeSet::new(); };
+    let Ok(previous) = serde_json::from_reader::<_, Value>(old.take(MAX_ASSET_BYTES as u64)) else {
+        return BTreeSet::new();
+    };
+    member_references(&previous, &mut original);
+    svgs.extend(additions.keys().filter(|name| name.ends_with(".svg")).map(|name| (*name).to_owned()));
+    // Follow local artwork dependencies on either side of the edit, reusing
+    // immutable SVG references. Never erase a marked member already unrelated
+    // to the original manifest (e.g. a user-provided archive attachment).
+    let mut dependencies = BTreeMap::<String, BTreeSet<String>>::new();
+    for reachable in [&mut refs, &mut original] {
+        let mut pending = reachable.intersection(&svgs).cloned().collect::<Vec<_>>();
+        while let Some(name) = pending.pop() {
+            if !dependencies.contains_key(&name) {
+                let mut links = BTreeSet::new();
+                let result = if let Some(bytes) = additions.get(name.as_str()) {
+                    svg_member_references(bytes, &mut links)
+                } else {
+                    let Ok(file) = archive.by_name(&name) else { return BTreeSet::new(); };
+                    if file.size() > MAX_ASSET_BYTES as u64 { return BTreeSet::new(); }
+                    let mut bytes = Vec::new();
+                    if file.take(MAX_ASSET_BYTES as u64 + 1).read_to_end(&mut bytes).is_err() {
+                        return BTreeSet::new();
+                    }
+                    svg_member_references(&bytes, &mut links)
+                };
+                if result.is_err() { return BTreeSet::new(); }
+                dependencies.insert(name.clone(), links);
+            }
+            for link in &dependencies[&name] {
+                if reachable.insert(link.clone()) && svgs.contains(link) {
+                    pending.push(link.clone());
+                }
+            }
+        }
+    }
+    owned.retain(|name| original.contains(name) && !refs.contains(name));
+    owned
+}
+
+/// Preserve unrelated members and hand retired editor-owned bytes back to the
+/// local undo history only after the new archive has been installed.
 fn rewrite_archive(
     path: &Path,
     manifest: &[u8],
     mut additions: BTreeMap<&str, Vec<u8>>,
-) -> Result<(), String> {
+) -> Result<Vec<Value>, String> {
     let source = std::fs::File::open(path).map_err(|error| error.to_string())?;
     let mut archive = zip::ZipArchive::new(source).map_err(|error| error.to_string())?;
+    let retired = retired_members(&mut archive, manifest, &additions);
     let staging = path.with_file_name(format!(".{}.sb3.saving", uuid::Uuid::new_v4()));
     let out = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&staging)
         .map_err(|error| error.to_string())?;
-    let result = (|| -> Result<(), String> {
+    let result = (|| -> Result<Vec<Value>, String> {
         let options = zip::write::SimpleFileOptions::default();
         let mut writer = zip::ZipWriter::new(out);
+        if !archive.comment().is_empty() {
+            writer.set_raw_comment(archive.comment().into());
+        }
         writer.start_file(MANIFEST, options).map_err(|error| error.to_string())?;
         writer.write_all(manifest).map_err(|error| error.to_string())?;
+        let mut private = Vec::new();
+        let mut asset_options = zip::write::FullFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        asset_options.add_extra_data(ASSET_MARKER_ID, ASSET_MARKER.into(), false).map_err(|error| error.to_string())?;
         for index in 0..archive.len() {
             let mut entry = archive.by_index_raw(index).map_err(|error| error.to_string())?;
             if entry.name().trim_start_matches("./") == MANIFEST {
+                continue;
+            }
+            if retired.contains(entry.name()) && !additions.contains_key(entry.name()) {
+                let name = entry.name().to_owned();
+                drop(entry);
+                let mut bytes = Vec::new();
+                archive.by_index(index).map_err(|error| error.to_string())?.take(MAX_ASSET_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+                if bytes.len() > MAX_ASSET_BYTES || !name.starts_with(&format!("{:x}.", Sha256::digest(&bytes))) {
+                    return Err(format!("Invalid managed asset: {name}"));
+                }
+                private.push(json!({"name": name, "bytesBase64": base64::engine::general_purpose::STANDARD.encode(bytes)}));
                 continue;
             }
             if let Some(bytes) = additions.remove(entry.name()) {
@@ -147,10 +287,23 @@ fn rewrite_archive(
                 drop(decoded);
                 entry = archive.by_index_raw(index).map_err(|error| error.to_string())?;
             }
-            writer.raw_copy_file(entry).map_err(|error| error.to_string())?;
+            // zip's raw_copy_file drops extra fields. Keep ownership through
+            // script-only autosaves and across editor sessions.
+            if entry.extra_data().is_some_and(editor_owned) && entry.size() <= MAX_ASSET_BYTES as u64 {
+                let name = entry.name().to_owned();
+                drop(entry);
+                let decoded = archive.by_index(index).map_err(|error| error.to_string())?;
+                writer.start_file(name, asset_options.clone()).map_err(|error| error.to_string())?;
+                let count = std::io::copy(&mut decoded.take(MAX_ASSET_BYTES as u64 + 1), &mut writer).map_err(|error| error.to_string())?;
+                if count > MAX_ASSET_BYTES as u64 {
+                    return Err("Invalid managed asset size.".to_owned());
+                }
+            } else {
+                writer.raw_copy_file(entry).map_err(|error| error.to_string())?;
+            }
         }
         for (name, bytes) in additions {
-            writer.start_file(name, options).map_err(|error| error.to_string())?;
+            writer.start_file(name, asset_options.clone()).map_err(|error| error.to_string())?;
             writer.write_all(&bytes).map_err(|error| error.to_string())?;
         }
         writer
@@ -158,7 +311,8 @@ fn rewrite_archive(
             .map_err(|error| error.to_string())?
             .sync_all()
             .map_err(|error| error.to_string())?;
-        std::fs::rename(&staging, path).map_err(|error| error.to_string())
+        std::fs::rename(&staging, path).map_err(|error| error.to_string())?;
+        Ok(private)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&staging);
@@ -351,7 +505,7 @@ pub fn prepare_scratch_asset(payload: Value) -> Value {
     let prepared = decode_asset_bytes(encoded).and_then(|bytes| {
         let format = asset_format(file_name, kind, &bytes)?;
         if format == "svg" {
-            crate::scratch_exchange::validate_svg(&bytes)?;
+            crate::scratch_exchange::validate_svg(&bytes, true)?;
         }
         Ok((bytes, format))
     });
@@ -388,9 +542,7 @@ fn decode_additions(additions: &Value) -> Result<BTreeMap<&str, Vec<u8>>, String
             return Err("asset member format is invalid".to_owned());
         }
         let encoded = addition["bytesBase64"].as_str().ok_or("asset member bytes are required")?;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .map_err(|error| error.to_string())?;
+        let bytes = decode_asset_bytes(encoded)?;
         if digest != format!("{:x}", Sha256::digest(&bytes)) {
             return Err(format!("asset bytes do not match {name}"));
         }
@@ -426,7 +578,7 @@ fn save_workspace_project(
     root: &Path,
     project_id: &str,
     payload: &Value,
-) -> Result<String, (String, String)> {
+) -> Result<Value, (String, String)> {
     let (relative, absolute) = resolve_editor_project(root, project_id, payload)?;
     let manifest = payload["projectJson"].as_str().ok_or_else(|| {
         ("manifest_invalid".to_owned(), "projectJson is required".to_owned())
@@ -435,9 +587,9 @@ fn save_workspace_project(
         .map_err(|message| ("manifest_invalid".to_owned(), message))?;
     let additions = decode_additions(&payload["additions"])
         .map_err(|message| ("asset_invalid".to_owned(), message))?;
-    rewrite_archive(&absolute, manifest, additions)
+    let retired = rewrite_archive(&absolute, manifest, additions)
         .map_err(|message| ("write_failed".to_owned(), message))?;
-    Ok(relative)
+    Ok(json!({"ok": true, "fileName": relative, "retired": retired}))
 }
 
 /// Commit one editor snapshot. The selection stays locked until the atomic rename.
@@ -451,7 +603,7 @@ pub async fn save_scratch_json(app: tauri::AppHandle, payload: Value) -> Result<
             return json!({"ok": false, "reason": "no_workspace", "message": "no workspace is selected"});
         };
         match save_workspace_project(root, project_id, &payload) {
-            Ok(relative) => json!({"ok": true, "fileName": relative}),
+            Ok(saved) => saved,
             Err((reason, message)) => json!({"ok": false, "reason": reason, "message": message}),
         }
     })
@@ -792,7 +944,7 @@ mod tests {
             &format!(r#""costumes":[{}]"#, prepared["asset"]),
         );
         let save = |project_json: &str, additions: Value| {
-            save_workspace_project(
+            let result = save_workspace_project(
                 &root,
                 "original",
                 &json!({
@@ -803,13 +955,17 @@ mod tests {
             .unwrap();
             assert_eq!(crate::scratch::project_json(&project).unwrap(), project_json);
             assert_eq!(member(&project, "stage.svg").unwrap(), b"keep");
+            result
         };
 
         save(script_edit, json!([]));
         save(&imported, json!([{"name": member_name, "bytesBase64": encoded}]));
         assert_eq!(member(&project, member_name).unwrap(), bytes);
-        save(script_edit, json!([]));
-        save(&imported, json!([]));
+        save(&imported.replace("appended-a", "moved-a"), json!([]));
+        let undone = save(script_edit, json!([]));
+        assert!(member(&project, member_name).is_none());
+        assert_eq!(undone["retired"], json!([{"name": member_name, "bytesBase64": encoded}]));
+        save(&imported, undone["retired"].clone());
         assert_eq!(member(&project, member_name).unwrap(), bytes);
         let _ = fs::remove_dir_all(root);
     }
@@ -837,6 +993,12 @@ mod tests {
                 .unwrap_or_else(|message| json!({"ok": false, "message": message}))
         };
         let original = fs::read(&project).unwrap();
+        for reporter in ["[4,\"10\"]", "[12,\"score\"]", "[13,0,\"items\"]"] {
+            let manifest = format!(r#"{{"isStage":false,"name":"Bad","costumes":[{{"name":"Stage","md5ext":"stage.svg"}}],"sounds":[],"blocks":{{"b":{reporter}}}}}"#);
+            assert_eq!(prepare(&[("sprite.json", manifest.as_bytes()), ("stage.svg", untouched)])["ok"], false, "{reporter}");
+        }
+        let reporter = br#"{"isStage":false,"name":"Good","costumes":[{"name":"Stage","md5ext":"stage.svg"}],"sounds":[],"blocks":{"10":[12,"score","score",10,10],"2":{"opcode":"future_extension"}}}"#;
+        assert_eq!(prepare(&[("sprite.json", reporter), ("stage.svg", untouched)])["ok"], true);
         for unsafe_name in ["../stage.svg", "./stage.svg", "hidden/extra.svg", "C:stage.svg"] {
             let refused = prepare(&[("sprite.json", sprite), ("stage.svg", imported), (unsafe_name, imported)]);
             assert_eq!(refused["ok"], false, "{unsafe_name} should be refused");

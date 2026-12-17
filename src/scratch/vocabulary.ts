@@ -1,5 +1,4 @@
 import artifact from "./vocabulary.json";
-import { widgetOpcodeNotice } from "./blockRestrictions";
 import { DEFAULT_SCRATCH_RUN_TARGET, SCRATCH_RUN_TARGETS, type ScratchRunTarget } from "./runTarget";
 
 /**
@@ -36,6 +35,9 @@ export interface BlockDefinition {
   supported: boolean;
   /** The engine dispatches it. False means the block is a noop on this device. */
   implemented: boolean;
+  widgetInput?: "buttons" | "dart" | "microphone" | "text" | "audio" | "audio-wait";
+  pointerInput?: readonly [input: string, menuOpcode: string];
+  pointerMenu?: boolean;
 }
 
 export interface CategoryColour {
@@ -78,7 +80,7 @@ export function paletteOpcodes(runTarget: ScratchRunTarget = DEFAULT_SCRATCH_RUN
     .filter((opcode) => blocks[opcode].implemented && blocks[opcode].label.trim() !== ""
       && !opcode.endsWith("menu") && !opcode.startsWith("pen_menu_")
       && !["sensing_keyoptions", "looks_costume", "looks_backdrops"].includes(opcode)
-      && !(widget && widgetOpcodeNotice(opcode, blocks[opcode].category)))
+      && !(widget && blocks[opcode].widgetInput))
     .sort();
 }
 

@@ -41,18 +41,22 @@ export async function encodeBitmapPng(frame: BitmapFrame): Promise<Uint8Array> {
 }
 
 /** Encode within the shared pending-edit barrier, retaining the stage-space pivot on expansion. */
-export function replaceBitmap(artwork: ScratchArtwork, surface: ArtworkSurface, frame: BitmapFrame, onReplaced?: (memberName: string) => void): Promise<boolean> {
+export function replaceBitmap(artwork: ScratchArtwork, surface: ArtworkSurface, frame: BitmapFrame | (() => Promise<BitmapFrame | null>), onReplaced?: (memberName: string) => void): Promise<boolean> {
   if (surface.source.dataFormat === "svg") return Promise.reject(new Error("Convert vector artwork before editing its pixels."));
-  const { x, y, width, height } = frame.bounds;
-  const resized = x !== 0 || y !== 0 || width !== surface.sourceSize.width || height !== surface.sourceSize.height;
-  return artwork.replace(surface.appearance, {
-    fileName: `${surface.appearance.name}.png`,
-    bytes: () => encodeBitmapPng(frame),
-    placement: resized ? {
-      bitmapResolution: surface.appearance.bitmapResolution,
-      rotationCenterX: surface.rotationCenter.x - x,
-      rotationCenterY: surface.rotationCenter.y - y,
-    } : undefined,
+  return artwork.replace(surface.appearance, async () => {
+    const rendered = typeof frame === "function" ? await frame() : frame;
+    if (!rendered) return null;
+    const { x, y, width, height } = rendered.bounds;
+    const resized = x !== 0 || y !== 0 || width !== surface.sourceSize.width || height !== surface.sourceSize.height;
+    return {
+      fileName: `${surface.appearance.name}.png`,
+      bytes: () => encodeBitmapPng(rendered),
+      placement: resized ? {
+        bitmapResolution: surface.appearance.bitmapResolution,
+        rotationCenterX: surface.rotationCenter.x - x,
+        rotationCenterY: surface.rotationCenter.y - y,
+      } : undefined,
+    };
   }, onReplaced);
 }
 
@@ -197,14 +201,43 @@ export function paintBitmapMask(frame: BitmapFrame, mask: BitmapFrame, ink: Pain
   return colour;
 }
 
+/** Visit same-colour source pixels, using horizontal runs rather than one stack entry per pixel. */
+export function visitBitmapRegion(pixels: Uint32Array, width: number, seed: number, replace: boolean, available: (i: number) => boolean, include: (i: number) => void) {
+  const target = pixels[seed];
+  const visit = (i: number) => available(i) && pixels[i] === target;
+  if (replace) {
+    for (let i = 0; i < pixels.length; i++) if (visit(i)) include(i);
+    return;
+  }
+  const pending = [seed];
+  while (pending.length) {
+    let left = pending.pop()!;
+    if (!visit(left)) continue;
+    const first = left - left % width, last = first + width - 1;
+    while (left > first && visit(left - 1)) left--;
+    let above = false, below = false;
+    for (let i = left; i <= last && visit(i); i++) {
+      include(i);
+      const up = i >= width && visit(i - width);
+      const down = i + width < pixels.length && visit(i + width);
+      if (up && !above) pending.push(i - width);
+      if (down && !below) pending.push(i + width);
+      above = up;
+      below = down;
+    }
+  }
+}
+
 /** Four-connected exact RGBA fill; matching-colour replacement ignores connectivity. */
-export function fillBitmap(frame: BitmapFrame, point: BitmapPoint, colour: PaintInk, replace: boolean): boolean {
+export function fillBitmap(frame: BitmapFrame, point: BitmapPoint, colour: PaintInk, replace: boolean, visited?: Uint8Array): boolean {
   const { context: ctx, bounds: { x, y, width, height } } = frame;
   const column = point.x - x, row = point.y - y;
   if (column < 0 || column >= width || row < 0 || row >= height) return false;
+  const seed = row * width + column;
+  if (visited?.[seed]) return false;
   const image = ctx.getImageData(0, 0, width, height);
   const pixels = new Uint32Array(image.data.buffer);
-  const seed = row * width + column, target = pixels[seed];
+  const target = pixels[seed];
   let solid: number | undefined;
   if (typeof colour === "string") {
     const swatch = createBitmapFrame({ x: 0, y: 0, width: 1, height: 1 });
@@ -216,34 +249,14 @@ export function fillBitmap(frame: BitmapFrame, point: BitmapPoint, colour: Paint
   const mask = solid === undefined ? new Uint8Array(pixels.length) : undefined;
   let minX = column, minY = row, maxX = column, maxY = row;
   function include(i: number) {
+    if (visited) visited[i] = 1;
     if (mask) mask[i] = 1;
     else pixels[i] = solid!;
     const rx = i % width, ry = Math.floor(i / width);
     minX = Math.min(minX, rx); maxX = Math.max(maxX, rx);
     minY = Math.min(minY, ry); maxY = Math.max(maxY, ry);
   }
-  if (replace) {
-    for (let i = 0; i < pixels.length; i++) if (pixels[i] === target) include(i);
-  } else {
-    const visit = (i: number) => !mask?.[i] && pixels[i] === target;
-    const pending = [seed];
-    while (pending.length) {
-      let left = pending.pop()!;
-      if (!visit(left)) continue;
-      const first = left - left % width, last = first + width - 1;
-      while (left > first && visit(left - 1)) left--;
-      let above = false, below = false;
-      for (let i = left; i <= last && visit(i); i++) {
-        include(i);
-        const up = i >= width && visit(i - width);
-        const down = i + width < pixels.length && visit(i + width);
-        if (up && !above) pending.push(i - width);
-        if (down && !below) pending.push(i + width);
-        above = up;
-        below = down;
-      }
-    }
-  }
+  visitBitmapRegion(pixels, width, seed, replace, (i) => !visited?.[i] && !mask?.[i], include);
   const span = maxX - minX + 1;
   const box = { x: x + minX, y: y + minY, width: span, height: maxY - minY + 1 };
   if (!mask) {

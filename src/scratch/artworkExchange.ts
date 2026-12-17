@@ -3,6 +3,7 @@ import { artworkImageUrl, isArtworkFormat, type ScratchArtwork } from "./artwork
 import { decodeArtworkImage, intrinsicArtworkSize } from "./artworkImage";
 import type { ScratchAppearance } from "./appearance";
 import type { ScratchAssetAddition } from "./editorSession";
+import { parseTarget } from "./manifestJson";
 
 export type PrepareScratchSpriteResult =
   | { ok: true; targetJson: string; additions: ScratchAssetAddition[] }
@@ -21,7 +22,7 @@ export type ExportScratchArtwork = (payload: {
 export async function prepareLocalSprite(file: File, prepare: PrepareScratchSprite) {
   const result = await prepare({ bytesBase64: bytesToBase64(await readLocalScratchFile(file)) });
   if (!result.ok) throw new Error(result.message || result.reason);
-  const target = JSON.parse(result.targetJson) as Record<string, unknown> & {
+  const target = parseTarget(result.targetJson) as Record<string, unknown> & {
     costumes: Array<{ md5ext: string; dataFormat: string; bitmapResolution?: number; rotationCenterX?: number; rotationCenterY?: number }>;
   };
   const additions = new Map(result.additions.map((addition) => [addition.name, addition.bytesBase64]));

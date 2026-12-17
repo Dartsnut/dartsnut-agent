@@ -2,8 +2,8 @@ import { Cat, Plus, Trash2 } from "lucide-react";
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { BlockStack, CATEGORY_ORDER, type BlockEditor, EditorContext, PaletteBlock, WidgetSpritesContext, categoryName, scriptBlockNotice } from "./BlockView";
-import { widgetCanAuthor } from "./blockRestrictions";
+import { BlockStack, CATEGORY_ORDER, type BlockEditor, EditorContext, PaletteBlock, WidgetSpritesContext, categoryName } from "./BlockView";
+import { scriptBlockNotice, widgetCanAuthor } from "./blockRestrictions";
 import { applyDrop } from "./drop";
 import { MOUTH_INDENT } from "./blockShape";
 import { canConnectValue, type Connection, nearestConnection, type Point } from "./snap";
@@ -16,6 +16,7 @@ import { SpriteDialog } from "./SpriteDialog";
 import { SpriteInspector } from "./SpriteInspector";
 import { readSpriteProperties, updateSpriteProperty } from "./spriteProperties";
 import { addSprite, deleteSprite, insertImportedSprite, renameSprite } from "./sprites";
+import { parseManifest } from "./manifestJson";
 import { blockDefinition, categoryColour } from "./vocabulary";
 import { appendImportedAsset, bytesToBase64, readLocalScratchFile, type PrepareScratchAssetResult, type ScratchAssetInput } from "./assetImport";
 import { changeAppearance, readAppearances } from "./appearance";
@@ -31,7 +32,7 @@ type LoadState =
   | { status: "failed"; message: string }
   | { status: "ready"; identity: ScratchProjectIdentity; manifest: ScratchManifest; runTarget: ScratchRunTarget };
 
-type SaveProject = (payload: ScratchDraft & ScratchProjectIdentity) => Promise<{ ok: boolean; reason?: string; message?: string }>;
+type SaveProject = (payload: ScratchDraft & ScratchProjectIdentity) => Promise<{ ok: boolean; reason?: string; message?: string; retired?: ScratchAssetAddition[] }>;
 type PrepareAsset = (payload: ScratchAssetInput) => Promise<PrepareScratchAssetResult>;
 type ChangeRunTarget = (identity: ScratchProjectIdentity, target: ScratchRunTarget) => Promise<{ previewError?: string } | null>;
 
@@ -141,7 +142,7 @@ export function ScratchEditor({
           setState({ status: "failed", message: result.message });
           return;
         }
-        const manifest = JSON.parse(result.projectJson) as ScratchManifest;
+        const manifest = parseManifest(result.projectJson);
         setState({ status: "ready", identity: result.identity, manifest, runTarget: result.runTarget });
       })
       .catch((error: unknown) => {
@@ -292,7 +293,7 @@ export function ScratchEditorView({
   }, [selected?.name]);
 
   // Apply edits to the current authored state and record new bytes with that manifest.
-  const edit = useCallback(<T,>(change: (draft: ScratchManifest) => T, additions?: readonly ScratchAssetAddition[]): T => {
+  const editNow = useCallback(<T,>(change: (draft: ScratchManifest) => T, additions?: readonly ScratchAssetAddition[]): T => {
     const current = manifestRef.current;
     const result = change(current);
     if (result !== false && result !== null && session.record(serialize(current), additions)) {
@@ -301,11 +302,14 @@ export function ScratchEditorView({
     return result;
   }, [session]);
 
+  const edit = useCallback(<T,>(change: (draft: ScratchManifest) => T, additions?: readonly ScratchAssetAddition[]) =>
+    session.afterPaint(() => editNow(change, additions)), [editNow, session]);
+
   const artwork = useMemo(() => readArtwork && prepareAsset ? createScratchArtwork({
     identity,
     session,
     getManifest: () => manifestRef.current,
-    edit: (change, additions) => edit((draft) => {
+    edit: (change, additions) => editNow((draft) => {
       const result = change(draft);
       if (result !== false && result !== null) saveImmediately.current = true;
       return result;
@@ -313,16 +317,18 @@ export function ScratchEditorView({
     isLocked: () => leaving.current,
     read: readArtwork,
     prepare: prepareAsset,
-  }) : null, [edit, identity, prepareAsset, readArtwork, session]);
+  }) : null, [editNow, identity, prepareAsset, readArtwork, session]);
 
   const stepHistory = useCallback((direction: "undo" | "redo") => {
     if (drag || importingSound || leaving.current) return;
-    const previous = session[direction]();
-    if (previous === null) return;
-    saveImmediately.current = true;
-    manifestRef.current = JSON.parse(previous) as ScratchManifest;
-    setManifest(manifestRef.current);
-    setTransferError(null);
+    void session.afterPaint(() => {
+      const previous = session[direction]();
+      if (previous === null) return;
+      saveImmediately.current = true;
+      manifestRef.current = parseManifest(previous);
+      setManifest(manifestRef.current);
+      setTransferError(null);
+    });
   }, [drag, importingSound, session]);
 
   useEffect(() => {
@@ -421,15 +427,16 @@ export function ScratchEditorView({
       if (!moved && Math.hypot(point.x - drag.start.x, point.y - drag.start.y) < 3) return cancel();
       const sprite = spriteAt(point);
       if (drag.kind === "canvas" && sprite !== null) {
-        const moved = edit((draft) => {
+        void edit((draft) => {
           const reason = moveBlockChainToSprite(draft, selected.name, drag.blockId, sprite);
           if (reason) setTransferError(reason);
           return reason === null;
+        }).then((moved) => {
+          if (moved) {
+            revealMovedBlock.current = drag.blockId;
+            setSelectedName(sprite);
+          }
         });
-        if (moved) {
-          revealMovedBlock.current = drag.blockId;
-          setSelectedName(sprite);
-        }
       } else if (drag.kind === "canvas" && contains(paletteRef.current, point)) {
         edit((draft) => moveBlockChain(draft, selected.name, drag.blockId, { kind: "delete" }));
       } else if (contains(wrap, point)) {
@@ -509,6 +516,7 @@ export function ScratchEditorView({
     if (!saveProject) return;
     const result = await saveProject({ ...identity, ...draft });
     if (!result.ok) throw new Error(result.message ?? result.reason ?? "The project file could not be saved.");
+    return result.retired;
   }, [identity, saveProject]);
   const flush = useCallback(() => session.flush(write), [session, write]);
 
@@ -577,7 +585,7 @@ export function ScratchEditorView({
         const bytesBase64 = bytesToBase64(await readLocalScratchFile(file));
         const result = await prepareAsset({ fileName: file.name, kind: "sound", bytesBase64 });
         if (!result.ok) throw new Error(result.message || result.reason);
-        edit((draft) => appendImportedAsset(draft, targetName, "sound", result.asset), [{ name: result.asset.md5ext, bytesBase64 }]);
+        await edit((draft) => appendImportedAsset(draft, targetName, "sound", result.asset), [{ name: result.asset.md5ext, bytesBase64 }]);
       });
     } catch (error: unknown) {
       setAssetError(error instanceof Error ? error.message : String(error));
@@ -591,7 +599,7 @@ export function ScratchEditorView({
     try {
       await session.runPending(async () => {
         const { target, additions } = await prepareLocalSprite(file, prepareSprite);
-        const name = edit((draft) => insertImportedSprite(draft, target), additions);
+        const name = await edit((draft) => insertImportedSprite(draft, target), additions);
         if (name !== false) setSelectedName(name);
       });
     } catch (error: unknown) {
@@ -612,10 +620,10 @@ export function ScratchEditorView({
           defaultValue={selectedSprite?.name ?? ""}
           disabled={!selectedSprite || spriteActionsDisabled}
           onChange={() => setInvalidSpriteName(null)}
-          onBlur={({ currentTarget }) => {
+          onBlur={async ({ currentTarget }) => {
             if (!selectedSprite || currentTarget.value === selectedSprite.name) return;
             const name = currentTarget.value.trim();
-            if (name !== selectedSprite.name && edit((draft) => renameSprite(draft, selectedSprite.name, name))) {
+            if (name !== selectedSprite.name && await edit((draft) => renameSprite(draft, selectedSprite.name, name))) {
               setSelectedName(name);
               return;
             }
@@ -666,8 +674,8 @@ export function ScratchEditorView({
               </div>
             ))}
           </div>
-          <button type="button" className="sb-target-action sb-target-action--add" aria-label="Add blank sprite" title="Add blank sprite" disabled={spriteActionsDisabled || !Array.isArray(manifest.targets)} onClick={() => {
-            const name = edit(addSprite);
+          <button type="button" className="sb-target-action sb-target-action--add" aria-label="Add blank sprite" title="Add blank sprite" disabled={spriteActionsDisabled || !Array.isArray(manifest.targets)} onClick={async () => {
+            const name = await edit(addSprite);
             if (name) setSelectedName(name);
           }}>
             <Cat size={19} aria-hidden />
@@ -703,12 +711,18 @@ export function ScratchEditorView({
             type="button"
             className="sb-editor__save"
             data-tauri-drag-region="false"
-            onClick={() => void flush()}
+            onClick={() => {
+              session.retryPaint();
+              void flush();
+            }}
             disabled={dragging || saving}
           >
             Retry save
           </button>
         ) : null}
+        {session.paintError && <button type="button" className="sb-editor__save" onClick={session.discardPaint}>
+          Discard failed paint edit
+        </button>}
         {transferError ? <span className="sb-editor__save-error" role="alert">{transferError}</span> : null}
         {targetError ? <span className="sb-editor__save-error" role="alert">{targetError}</span> : null}
         <span className="sb-editor__note" role="status" aria-live="polite">
@@ -734,7 +748,7 @@ export function ScratchEditorView({
             artboard={SCRATCH_RUN_TARGETS[runTarget]}
             disabled={spriteActionsDisabled}
             onChange={(entry, action) => edit((draft) => changeAppearance(draft, entry, action))}
-            renderArtwork={artwork ? (surface) => <PaintSurface surface={surface} artwork={artwork} disabled={spriteActionsDisabled} targetName={selected.name} /> : undefined}
+            renderArtwork={artwork ? (surface) => <PaintSurface surface={surface} artwork={artwork} disabled={spriteActionsDisabled || session.painting} targetName={selected.name} /> : undefined}
           />
         </div>
       ) : <div className="sb-editor--message">No sprite or stage to paint.</div> : (
@@ -783,8 +797,8 @@ export function ScratchEditorView({
         <SpriteDialog
           sprite={selectedSprite.name}
           onClose={() => setConfirmDelete(false)}
-          onConfirm={() => {
-            if (edit((draft) => deleteSprite(draft, selectedSprite.name))) {
+          onConfirm={async () => {
+            if (await edit((draft) => deleteSprite(draft, selectedSprite.name))) {
               setSelectedName(targets.find((target) => !target.isStage && target !== selectedSprite)?.name ?? stage?.name ?? null);
             }
             setConfirmDelete(false);

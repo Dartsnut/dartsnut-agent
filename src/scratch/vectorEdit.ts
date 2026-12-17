@@ -1,8 +1,8 @@
 import type paper from "paper";
 import { createVectorMark, strokeOutline, strokeRegion, vectorParts, type VectorModifiers, type VectorPoint, type VectorStyle, type VectorTool } from "./vectorGeometry";
-import { copyVector, exportVector, newVectorElement, setVectorTransform, UnsafeVectorEdit, vectorTransform, type VectorDocument, type VectorFile } from "./vectorSvg";
-import { applyVectorSelectionStyle, keepVectorInk, writeVectorInk, writeVectorStrokeWidth } from "./vectorInk";
-import { inkVisible } from "./paintInk";
+import { copyVector, exportVector, newVectorElement, setVectorTransform, UnsafeVectorEdit, vectorTransform, type VectorDocument, type VectorFile, type VectorPlacement } from "./vectorSvg";
+import { applyVectorSelectionStyle, keepVectorInk, readVectorInk, writeVectorInk, writeVectorStrokeWidth } from "./vectorInk";
+import { inkVisible, splitInk } from "./paintInk";
 
 const geometryAttribute = /^(?:d|points|x|y|cx|cy|r|rx|ry|x1|x2|y1|y2|width|height|pathLength)$/;
 const styleValue = (node: SVGElement, name: string) => node.style.getPropertyValue(name) || node.getAttribute(name) || "";
@@ -111,6 +111,7 @@ export function vectorObjects(document: VectorDocument, scope: paper.PaperScope,
       return;
     }
     if (paint.visibility === "hidden" || paint.visibility === "collapse") return;
+    if (!options?.selectionGeometry && (node.localName === "image" || node.localName === "text")) return;
     const geometry = options?.selectionGeometry?.(node) ?? shapePath(scope, node, options?.readPath);
     // Paper's path-data constructor inserts by default; keep the project empty.
     geometry.remove();
@@ -131,10 +132,17 @@ export function hitVector(objects: readonly VectorObject[], scope: paper.PaperSc
     if (width > 0 && geometry.bounds.expand(width * Math.max(2, miter)).contains(at)) {
       if (!forSelection && paint["stroke-dasharray"] !== "none") throw unsupported();
       const stroke = strokeOutline(scope, geometry, width, paint["stroke-linecap"], paint["stroke-linejoin"], miter);
-      if (stroke.contains(at)) return { object, channel: "stroke" } as const;
+      if (stroke.contains(at)) return { object, channel: "stroke", at, hole: undefined } as const;
     }
     const closed = geometry instanceof scope.Path ? geometry.closed : (geometry.children as paper.Path[]).some((child) => child.closed);
-    if ((solid(paint.fill) || closed) && geometry.contains(at)) return { object, channel: "fill" } as const;
+    if ((solid(paint.fill) || closed) && geometry.contains(at)) return { object, channel: "fill", at, hole: undefined } as const;
+    if (!forSelection && solid(paint.fill) && geometry instanceof scope.CompoundPath) {
+      let hole: paper.Path | undefined;
+      for (const child of geometry.children as paper.Path[]) {
+        if (child.closed && child.contains(at) && (!hole || Math.abs(child.area) < Math.abs(hole.area))) hole = child;
+      }
+      if (hole) return { object, channel: "fill", at, hole } as const;
+    }
   }
   return null;
 }
@@ -145,10 +153,12 @@ function subtract(geometry: paper.PathItem, eraser: paper.PathItem): paper.PathI
   return Math.abs(area(geometry) - area(cut)) > 1e-5 ? cut : null;
 }
 
-function eraseVector(draft: VectorDocument, scope: paper.PaperScope, points: readonly VectorPoint[], size: number) {
+function eraseVector(draft: VectorDocument, scope: paper.PaperScope, points: readonly VectorPoint[], size: number, selected: readonly number[]) {
   const eraser = strokeRegion(scope, points, size);
+  const objects = vectorObjects(draft, scope);
+  function erase(candidates: readonly VectorObject[]) {
   let changed = false;
-  for (const { element, geometry, toSource, paint } of vectorObjects(draft, scope)) {
+  for (const { element, geometry, toSource, paint } of candidates) {
     const filled = solid(paint.fill), stroked = solid(paint.stroke) && svgLength(paint["stroke-width"]) > 0;
     if (!filled && !stroked) continue;
     const inverse = toSource.inverse();
@@ -205,27 +215,128 @@ function eraseVector(draft: VectorDocument, scope: paper.PaperScope, points: rea
     changed = true;
   }
   return changed;
+  }
+  if (selected.length) {
+    const roots = selected.map((index) => draft.root.children[index]);
+    if (erase(objects.filter(({ element }) => roots.some((root) => root?.contains(element))))) return true;
+  }
+  return erase(objects);
+}
+
+const plainMarkAttributes = /^(?:d|x1|y1|x2|y2|transform|fill|fill-opacity|stroke|stroke-opacity|stroke-width|stroke-linecap|stroke-linejoin|data-dartsnut-mark)$/;
+
+function mergeBrush(draft: VectorDocument, scope: paper.PaperScope, mark: paper.PathItem, colour: string) {
+  const { colour: rgb, alpha } = splitInk(colour);
+  for (const node of Array.from(draft.root.children).reverse()) {
+    if (["defs", "metadata", "title", "desc"].includes(node.localName)) continue;
+    if (!(node instanceof SVGPathElement) || node.getAttribute("data-dartsnut-mark") !== "brush"
+      || node.getAttribute("fill") !== rgb || node.children.length
+      || Array.from(node.attributes).some(({ name }) => !plainMarkAttributes.test(name))
+      || node.getAttribute("stroke") !== "none" || Number(node.getAttribute("fill-opacity")) !== alpha) break;
+    const transform = vectorTransform(node.getAttribute("transform") ?? "");
+    if (!transform) break;
+    const shape = shapePath(scope, node);
+    shape.remove();
+    const { a, b, c, d, e, f } = draft.toSource.multiply(transform);
+    shape.transform(new scope.Matrix(a, b, c, d, e, f));
+    if (!mark.bounds.intersects(shape.bounds) || !(mark.intersects(shape) || mark.contains(shape.bounds.center) || shape.contains(mark.bounds.center))) break;
+    mark = mark.unite(shape, { insert: false });
+    node.remove();
+  }
+  return mark;
+}
+
+function joinLine(draft: VectorDocument, scope: paper.PaperScope, line: paper.Path, width: number, stroke: VectorStyle["strokeInk"]) {
+  const style = JSON.stringify(stroke);
+  const targets: { node: Element; path: paper.Path }[] = [];
+  for (const node of Array.from(draft.root.children).reverse()) {
+    if (!(node instanceof SVGPathElement || node instanceof SVGLineElement) || node.children.length
+      || Array.from(node.attributes).some(({ name }) => !plainMarkAttributes.test(name))
+      || (node.localName === "path" && node.getAttribute("fill") !== "none")
+      || JSON.stringify(readVectorInk(draft, node.getAttribute("stroke") ?? "none", node.getAttribute("stroke-opacity") ?? "1")) !== style
+      || Number(node.getAttribute("stroke-width") ?? 1) !== width) continue;
+    const transform = vectorTransform(node.getAttribute("transform") ?? "");
+    if (!transform) continue;
+    const path = shapePath(scope, node);
+    path.remove();
+    if (!(path instanceof scope.Path) || path.closed || path.segments.length < 2) continue;
+    const { a, b, c, d, e, f } = draft.toSource.multiply(transform);
+    path.transform(new scope.Matrix(a, b, c, d, e, f));
+    targets.push({ node, path });
+  }
+  const nearest = (point: paper.Point) => {
+    let choice: { node: Element; path: paper.Path; first: boolean } | undefined;
+    let distance = Math.max(3, width / 2);
+    for (const target of targets) for (const first of [true, false]) {
+      const endpoint = first ? target.path.firstSegment.point : target.path.lastSegment.point;
+      const delta = endpoint.getDistance(point);
+      if (delta <= distance && (!choice || delta < distance)) {
+        choice = { ...target, first };
+        distance = delta;
+      }
+    }
+    return choice;
+  };
+  const start = nearest(line.firstSegment.point), end = nearest(line.lastSegment.point);
+  if (!start && !end) return line;
+  if (start && start.first) start.path.reverse();
+  if (start && end && start.node === end.node) {
+    if (start.first !== end.first) {
+      start.path.closed = true;
+      start.node.remove();
+      return start.path;
+    }
+    return line;
+  }
+  if (end && !end.first) end.path.reverse();
+  const joined = new scope.Path({ insert: false });
+  if (start) { joined.addSegments(start.path.segments.map((segment) => segment.clone())); start.node.remove(); }
+  else joined.add(line.firstSegment.point);
+  if (end) { joined.addSegments(end.path.segments.map((segment) => segment.clone())); end.node.remove(); }
+  else joined.add(line.lastSegment.point);
+  return joined;
 }
 
 /** Produce one immutable SVG revision, or null when the gesture made no change. */
-export function applyVectorGesture(document: VectorDocument, scope: paper.PaperScope, gesture: Gesture, pivot: VectorPoint, resolution: number): VectorFile | null {
+export function applyVectorGesture(document: VectorDocument, scope: paper.PaperScope, gesture: Gesture, placement: VectorPlacement, selected: readonly number[] = []): VectorFile | null {
   if (document.hasActiveContent || document.root.hasAttribute("transform")) throw unsupported();
   scope.activate();
   const { tool, points, style, modifiers } = gesture;
   if (!points.length) return null;
   if (tool === "fill") {
     const hit = hitVector(vectorObjects(document, scope), scope, points[0]);
-    return hit ? applyVectorSelectionStyle(document, [hit.object], { [hit.channel]: style.fillInk ?? style.fill }, pivot, resolution) : null;
+    if (!hit) return null;
+    const ink = style.fillInk ?? style.fill;
+    if (!hit.hole) return applyVectorSelectionStyle(document, [hit.object], { [hit.channel]: ink }, placement, hit.at);
+    if (!inkVisible(ink)) return null;
+    const draft = copyVector(document);
+    const ordinal = Array.from(document.root.querySelectorAll("*")).indexOf(hit.object.element);
+    const ring = draft.root.querySelectorAll("*")[ordinal];
+    const fill = newVectorElement(draft, "path");
+    fill.setAttribute("d", hit.hole.pathData);
+    fill.setAttribute("stroke", "none");
+    const transform = ring.getAttribute("transform");
+    if (transform) fill.setAttribute("transform", transform);
+    const opacity = styleValue(ring as SVGElement, "opacity");
+    if (opacity) fill.setAttribute("opacity", opacity);
+    ring.before(fill);
+    writeVectorInk(draft, fill, "fill", ink, hit.hole.bounds, undefined, hit.at);
+    return exportVector(draft, placement);
   }
   if (tool === "eraser") {
     const draft = copyVector(document);
-    return eraseVector(draft, scope, points, style.eraserSize) ? exportVector(draft, pivot, resolution) : null;
+    return eraseVector(draft, scope, points, style.eraserSize, selected) ? exportVector(draft, placement) : null;
   }
   const mark = createVectorMark(scope, tool, points, style, modifiers);
   if (!mark) return null;
   const draft = copyVector(document);
+  if (tool === "brush" && typeof mark.fill === "string") mark.geometry = mergeBrush(draft, scope, mark.geometry, mark.fill);
+  if (tool === "line" && mark.geometry instanceof scope.Path) {
+    mark.geometry = joinLine(draft, scope, mark.geometry, mark.strokeWidth, mark.stroke);
+  }
   const node = newVectorElement(draft, "path");
   node.setAttribute("d", mark.geometry.pathData);
+  if (tool === "brush" || tool === "line") node.setAttribute("data-dartsnut-mark", tool);
   writeVectorInk(draft, node, "fill", mark.fill, mark.geometry.bounds);
   writeVectorInk(draft, node, "stroke", mark.stroke, mark.geometry.bounds);
   writeVectorStrokeWidth(node, mark.strokeWidth);
@@ -234,5 +345,5 @@ export function applyVectorGesture(document: VectorDocument, scope: paper.PaperS
   setVectorTransform(node, draft.toSource.inverse());
   draft.root.append(node);
   const extent = mark.geometry.bounds.expand(inkVisible(mark.stroke) ? mark.strokeWidth : 0);
-  return exportVector(draft, pivot, resolution, extent);
+  return exportVector(draft, placement, extent);
 }

@@ -41,6 +41,7 @@ type Drag = {
   mask?: BitmapFrame;
   pigment?: BitmapFrame;
   area?: BitmapBounds;
+  filledPixels?: Uint8Array;
   start: BitmapPoint;
   last: BitmapPoint;
   surface: ArtworkSurface;
@@ -49,7 +50,7 @@ type Modifiers = { shiftKey: boolean; altKey: boolean };
 
 export function BitmapSurface({ surface, artwork, disabled = false }: { surface: ArtworkSurface; artwork: ScratchArtwork; disabled?: boolean }) {
   const [settings, setSettings] = useState(() => lastSettings.get(artwork) ?? defaults);
-  const text = usePaintText<BitmapPoint>(surface.source, settings.tool === "text");
+  const text = usePaintText<BitmapPoint>(surface.appearance, settings.tool === "text");
   const [decoded, setDecoded] = useState<{ url: string; frame: BitmapFrame }>();
   const [preview, setPreview] = useState<BitmapFrame>();
   const [busy, setBusy] = useState(false);
@@ -65,14 +66,12 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
   const work = view?.workBounds ?? { x: 0, y: 0, width, height };
   const [handleUnit, setHandleUnit] = useState(1);
   const base = decoded?.url === surface.imageUrl ? decoded.frame : undefined;
-  const frozen = disabled || busy || !base;
+  const frozen = disabled || busy || surface.reading === true || !base;
   const selecting = settings.tool === "select";
   const report = (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure));
-  const selection = useBitmapSelection(artwork, base, surface.appearance.memberName,
+  const selection = useBitmapSelection(artwork, base, surface.appearance.memberName, surface.appearance.bitmapResolution,
     (frame, onReplaced) => void commit(frame, surface, onReplaced), report);
-  const selectionCommand = useRef(selection.command);
-  selectionCommand.current = selection.command;
-  const floating = selecting ? selection.floating : undefined;
+  const floating = selection.floating;
   const active = floating?.underlay ?? preview ?? base;
   const shape = settings.tool === "rectangle" || settings.tool === "ellipse";
   const eraser = settings.tool === "eraser";
@@ -86,6 +85,9 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
     const next = { ...settings, ...patch };
     lastSettings.set(artwork, next);
     setSettings(next);
+    if (!patch.tool && selection.shape && !frozen && (patch.ink !== undefined || patch.size !== undefined || patch.filled !== undefined)) {
+      selection.restyle({ ...selection.shape, ink: next.ink ?? next.colour, outline: next.filled ? 0 : next.size });
+    }
   }
 
   useEffect(() => {
@@ -117,25 +119,26 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
 
   // A costume/backdrop chooser keeps focus in the rail; paste still belongs to the displayed bitmap.
   useEffect(() => {
-    if (!selecting || frozen || !selection.canPaste) return;
+    if (frozen || !selection.canPaste) return;
     const pane = anchor.current?.closest<HTMLElement>(".sb-art");
     if (!pane) return;
     function pasteFromRail(event: globalThis.KeyboardEvent) {
       if (event.defaultPrevented || event.isComposing || event.shiftKey || event.altKey || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "v") return;
       if (!(event.target instanceof HTMLElement) || !event.target.matches("button[role='option'][aria-selected='true']")) return;
-      if (selectionCommand.current("paste")) {
+      if (selection.command("paste")) {
         event.preventDefault();
+        update({ tool: "select" });
         hit.current?.focus({ preventScroll: true });
       }
     }
     pane.addEventListener("keydown", pasteFromRail);
     return () => pane.removeEventListener("keydown", pasteFromRail);
-  }, [selecting, frozen, selection.canPaste]);
+  });
 
-  async function commit(frame: BitmapFrame, target: ArtworkSurface, onReplaced?: (memberName: string) => void) {
+  async function commit(frame: BitmapFrame | (() => Promise<BitmapFrame | null>), target: ArtworkSurface, onReplaced?: (memberName: string) => void) {
     setBusy(true);
     setError(undefined);
-    setPreview(frame);
+    if (typeof frame !== "function") setPreview(frame);
     try {
       if (await replaceBitmap(artwork, target, frame, onReplaced)) return true;
     } catch (failure) { report(failure); }
@@ -144,13 +147,12 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
     return false;
   }
 
-  const acceptText: PaintTextAccept<BitmapPoint> = (draft, _style, outline) => {
+  const acceptText: PaintTextAccept<BitmapPoint> = (draft, _style, layout) => {
     if (!base || frozen || surface.reading) return false;
-    if (!outline) return true;
-    try {
-      const frame = rasterBitmapText(base, draft.at, outline, settings.colour);
-      return frame ? commit(frame, surface) : true;
-    } catch (failure) { report(failure); return false; }
+    return commit(async () => {
+      const outline = await layout();
+      return outline ? rasterBitmapText(base, draft.at, outline, settings.colour) : null;
+    }, surface);
   };
 
   function project(event: PointerEvent): BitmapPoint | null {
@@ -160,7 +162,7 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
       y: (event.clientY - box.top) * height / box.height,
     } : null);
     if (!point || work.width <= 0 || work.height <= 0) return null;
-    if (selecting) return {
+    if (selecting || selection.drag.current) return {
       x: Math.max(work.x, Math.min(work.x + work.width, point.x)),
       y: Math.max(work.y, Math.min(work.y + work.height, point.y)),
     };
@@ -194,8 +196,12 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
     hit.current?.focus({ preventScroll: true });
     hit.current?.setPointerCapture(event.pointerId);
     setError(undefined);
-    if (selecting) selection.start(event.pointerId, point, event, handle);
+    const box = selection.box;
+    const insideShape = selection.shape && box && point.x >= box.x && point.x < box.x + box.width
+      && point.y >= box.y && point.y < box.y + box.height;
+    if (selecting || handle || insideShape) selection.start(event.pointerId, point, event, handle);
     else {
+      if (selection.hasSelection) selection.command("clear");
       const gesture = { id: event.pointerId, tool: settings, base, start: point, last: point, surface };
       drag.current = gesture;
       draw(gesture, point, event);
@@ -238,8 +244,9 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
         drawStroke(gesture.frame, last, point, diameter, colour, tool === "eraser");
       }
     } else if (tool === "fill") {
-      gesture.frame = copyBitmap(base, base.bounds, frame);
-      gesture.area = fillBitmap(gesture.frame, start, ink, replace || modifiers.shiftKey) ? base.bounds : undefined;
+      gesture.frame ??= copyBitmap(base, base.bounds);
+      gesture.filledPixels ??= new Uint8Array(base.bounds.width * base.bounds.height);
+      if (fillBitmap(gesture.frame, point, ink, replace || modifiers.shiftKey, gesture.filledPixels)) gesture.area = base.bounds;
     } else if (tool === "line") {
       const end = lineEnd(start, point, modifiers.shiftKey);
       gesture.area = brushBounds(start, end, size);
@@ -290,13 +297,13 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
           const input = event.currentTarget;
           if (input.validity.valid && input.value) update(eraser ? { eraserSize: input.valueAsNumber } : { size: input.valueAsNumber });
         }} onBlur={(event) => { event.currentTarget.valueAsNumber = size; }} /> px</label>}
-      {shape && <label>Shape style <select value={settings.filled ? "filled" : "outline"} disabled={disabled || busy}
+      {shape && <label>Shape style <select aria-label="Shape style" value={settings.filled ? "filled" : "outline"} disabled={disabled || busy}
         onChange={(event) => update({ filled: event.currentTarget.value === "filled" })}>
         <option value="filled">Filled</option><option value="outline">Outline</option>
       </select></label>}
       {settings.tool === "fill" && <label><input type="checkbox" checked={settings.replace} disabled={disabled || busy}
         onChange={(event) => update({ replace: event.currentTarget.checked })} /> Replace matching colours</label>}
-      {settings.tool === "text" && <PaintTextControls text={text} disabled={frozen || text.applying || surface.reading === true}
+      {settings.tool === "text" && <PaintTextControls text={text} disabled={frozen || text.applying}
         focusCanvas={() => hit.current?.focus({ preventScroll: true })} accept={acceptText} />}
       <ArtworkConversion key={surface.appearance.memberName} surface={surface} artwork={artwork} disabled={frozen || !!text.draft} />
       {error && <span className="sb-targets__error" role="alert">{error}</span>}
@@ -316,7 +323,7 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
         onPointerMove={(event) => {
           const gesture = drag.current;
           const selectingDrag = selection.drag.current?.id === event.pointerId;
-          if (!selectingDrag && (gesture?.id !== event.pointerId || gesture.tool.tool === "fill")) return;
+          if (!selectingDrag && gesture?.id !== event.pointerId) return;
           const point = project(event);
           if (!point) return;
           if (selectingDrag) updateSelection(event.pointerId, point, event);
@@ -327,10 +334,14 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
           if (selection.drag.current?.id === event.pointerId) selection.end(event.pointerId, project(event), event);
           if (!gesture || gesture.id !== event.pointerId) return;
           const point = project(event);
-          if (point && gesture.tool.tool !== "fill" && (point.x !== gesture.last.x || point.y !== gesture.last.y)) draw(gesture, point, event);
+          if (point && (point.x !== gesture.last.x || point.y !== gesture.last.y)) draw(gesture, point, event);
           drag.current = undefined;
           const { base, frame, area } = gesture;
-          if (frame && area && (gesture.tool.tool === "fill" || bitmapChanged(base, frame, area))) void commit(frame, gesture.surface);
+          if (frame && area && (gesture.tool.tool === "rectangle" || gesture.tool.tool === "ellipse")) {
+            const { tool, ink, colour, filled, size } = gesture.tool;
+            selection.insertShape(area, { tool, ink: ink ?? colour, outline: filled ? 0 : size });
+            setPreview(undefined);
+          } else if (frame && area && bitmapChanged(base, frame, area)) void commit(frame, gesture.surface);
           else setPreview(undefined);
         }}
         onPointerCancel={(event) => { if (drag.current?.id === event.pointerId || selection.drag.current?.id === event.pointerId) cancel(); }}
@@ -340,7 +351,15 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
           const gesture = drag.current;
           const selectingDrag = selection.drag.current;
           if (!gesture && !selectingDrag) {
-            if (selecting && !frozen) selection.key(event);
+            const key = event.key.toLowerCase();
+            if (!event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && (key === "a" || key === "v")) {
+              event.preventDefault();
+              event.stopPropagation();
+              if (!frozen) {
+                if (!selecting) update({ tool: "select" });
+                selection.command(key === "a" ? "all" : "paste");
+              }
+            } else if ((selecting || selection.shape) && !frozen) selection.key(event);
             else if (settings.tool === "text" && !frozen && !surface.reading && !text.draft && event.key === "Enter") {
               event.preventDefault();
               event.stopPropagation();
@@ -369,7 +388,7 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
             <rect {...(text.outline?.bounds ?? { x: 0, y: 0, width: 1, height: text.style.size })} />
           </g>
         </svg>}
-        {selecting && selection.box && <BitmapSelectionOverlay box={selection.box} position={hitBounds}
+        {(selecting || selection.shape) && selection.box && <BitmapSelectionOverlay box={selection.box} position={hitBounds}
           showHandles={selection.hasSelection && !selection.drag.current} disabled={frozen} down={pointerDown} keyDown={selection.key} />}
       </div>
     </div>

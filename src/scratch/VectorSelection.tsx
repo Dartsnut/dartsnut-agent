@@ -4,12 +4,12 @@ import type paper from "paper";
 import type { ArtworkSurface } from "./ArtworkViewport";
 import type { ScratchArtwork } from "./artwork";
 import type { VectorPoint } from "./vectorGeometry";
-import { arrangeSelection, copySelection, pasteSelection, prepareSelectionTransform, transformSelection, type SelectionTransform, type VectorClipboard, type VectorSelectionRevision } from "./vectorArrangement";
+import { arrangeSelection, copySelection, pasteSelection, prepareSelectionTransform, transformSelection, type SelectionTransform, type VectorSelectionRevision } from "./vectorArrangement";
+import { bitmapClipboard, paintClipboard } from "./paintClipboard";
 import { about, hitSelection, marqueeSelection, selectionBounds, selectionCenter, selectionMatrix, vectorBox, vectorSelectionScene, type VectorBox, type VectorHandle, type VectorSelectionItem } from "./vectorSelectionGeometry";
 import type { VectorDocument, VectorFile } from "./vectorSvg";
 import "./vectorSelection.css";
 
-const clipboard = new WeakMap<ScratchArtwork, { clip: VectorClipboard; count: number }>();
 const storageKey = "scratch-vector-selection";
 let remembered: Map<string, number[]> | undefined;
 
@@ -25,8 +25,8 @@ function selectionMemory() {
   return remembered;
 }
 
-export function storedVectorSelection(artwork: ScratchArtwork, target: string | undefined, surface: ArtworkSurface) {
-  return selectionMemory().get(revisionKey(artwork, target, surface))?.length;
+export function vectorSelectionIndices(artwork: ScratchArtwork, target: string | undefined, surface: ArtworkSurface) {
+  return selectionMemory().get(revisionKey(artwork, target, surface));
 }
 
 function remember(key: string, indices: number[]) {
@@ -83,9 +83,9 @@ export function useVectorSelection({ surface, artwork, targetName, document, ena
   const work = surface.view?.workBounds ?? { x: 0, y: 0, ...surface.sourceSize };
   const scene = useMemo(() => {
     if (!document || document.hasActiveContent || !enabled) return;
-    try { return { value: vectorSelectionScene(document, scope()) }; }
+    try { return { value: vectorSelectionScene(document, scope(), surface.presentation) }; }
     catch (error) { return { error }; }
-  }, [document, enabled]);
+  }, [document, enabled, surface.presentation]);
   const indices = selectionMemory().get(key);
   const items = useMemo(() => {
     if (!Array.isArray(indices) || !scene?.value) return [];
@@ -135,23 +135,24 @@ export function useVectorSelection({ surface, artwork, targetName, document, ena
     if (!document || frozen || drag.current) return false;
     try {
       if (action === "all") {
-        const all = scene?.value?.items ?? vectorSelectionScene(document, scope()).items;
+        const all = scene?.value?.items ?? vectorSelectionScene(document, scope(), surface.presentation).items;
         select(all.map(({ index }) => index));
       } else if (action === "clear") select([]);
       else if (action === "paste") {
-        const copied = clipboard.get(artwork);
+        const copied = paintClipboard.get(artwork);
         if (!copied) return false;
-        const { clip, count } = copied;
+        const clip = copied.kind === "vector" ? copied.clip : bitmapClipboard(document, copied.frame, copied.resolution);
+        const count = copied.kind === "vector" ? copied.count : 0;
         const offset = (count + 1) * 10 * placement.resolution;
         const scale = placement.resolution / clip.placement.resolution;
         const matrix = new DOMMatrix().translate(placement.pivot.x + offset, placement.pivot.y + offset).scale(scale).translate(-clip.placement.pivot.x, -clip.placement.pivot.y);
-        save(pasteSelection(document, clip, matrix, placement), surface, () => { copied.count++; });
+        save(pasteSelection(document, clip, matrix, placement), surface, () => { if (copied.kind === "vector") copied.count++; });
       } else {
         if (!box) return false;
         if (action === "copy" || action === "cut") {
           const clip = copySelection(document, items, placement);
           if (!clip) return false;
-          const copy = () => { clipboard.set(artwork, { clip, count: 0 }); refresh((count) => count + 1); };
+          const copy = () => { paintClipboard.set(artwork, { kind: "vector", clip, count: 0 }); refresh((count) => count + 1); };
           if (action === "copy") copy();
           else save(arrangeSelection(document, items, "delete", placement), surface, copy);
         } else if (action === "flipX" || action === "flipY" || action === "left" || action === "right" || action === "duplicate") {
@@ -299,9 +300,9 @@ export function useVectorSelection({ surface, artwork, targetName, document, ena
     }
   }
 
-  const controls = <div className="sb-vector-tools sb-vector-selection-actions" role="group" aria-label="Object selection actions">
+  const controls = <div className="sb-vector-tools sb-vector-selection-actions" role="group" aria-label="Object selection actions" tabIndex={0}>
     {commands.map(([id, label, Icon, shortcut]) => <button key={id} type="button" className="sb-art__button" aria-label={label}
-      title={shortcut ? `${label} (${shortcut})` : label} disabled={frozen || (id === "paste" ? !clipboard.has(artwork) : id === "all" ? !scene?.value?.items.length
+      title={shortcut ? `${label} (${shortcut})` : label} disabled={frozen || (id === "paste" ? !paintClipboard.has(artwork) : id === "all" ? !scene?.value?.items.length
         : id === "group" ? items.length < 2 : id === "ungroup" ? !items.some(({ element }) => element.localName === "g") : !items.length)}
       onClick={() => { if (run(id)) hit.current?.focus({ preventScroll: true }); }}><Icon size={16} aria-hidden /></button>)}
   </div>;

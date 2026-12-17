@@ -8,6 +8,9 @@
     "build": "tsc -p tsconfig.json",
     "test": "vitest run"
   },
+  "dependencies": {
+    "@dartsnut/desktop-contracts": "workspace:*"
+  },
   "devDependencies": {
     "vitest": "^3.1.3"
   }

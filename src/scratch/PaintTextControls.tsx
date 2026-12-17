@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { outlinePaintText, paintFamilies, type PaintFamily, type TextOutline, type TextStyle } from "./paintFonts";
+import { appearanceIdentity, type ScratchAppearance } from "./appearance";
 import "./paintText.css";
 
 type PaintTextDraft<T> = { at: T; text: string };
-export type PaintTextAccept<T> = (draft: PaintTextDraft<T>, style: TextStyle, outline: TextOutline | null) => boolean | Promise<boolean>;
+export type PaintTextAccept<T> = (draft: PaintTextDraft<T>, style: TextStyle, layout: () => Promise<TextOutline | null>) => boolean | Promise<boolean>;
 type PaintTextState<T> = {
   draft?: PaintTextDraft<T>;
   style: TextStyle;
@@ -20,25 +21,26 @@ type PaintTextState<T> = {
   apply: (accept: PaintTextAccept<T>) => Promise<boolean>;
 };
 const initialTextStyle: TextStyle = { family: "Sans Serif", size: 18 };
+const drafts = new WeakMap<object, { member: string | null; draft: PaintTextDraft<unknown>; style: TextStyle }>();
 
-export function usePaintText<T>(revision: object, enabled: boolean): PaintTextState<T> {
-  const [style, setStyle] = useState(initialTextStyle);
+export function usePaintText<T>(appearance: ScratchAppearance, enabled: boolean): PaintTextState<T> {
+  const key = appearanceIdentity(appearance);
+  const member = appearance.memberName;
+  const [style, setCurrentStyle] = useState(initialTextStyle);
   const [draft, setDraft] = useState<PaintTextDraft<T>>();
   const [composing, setComposing] = useState(false);
   const [result, setResult] = useState<{ draft: PaintTextDraft<T>; style: TextStyle; outline?: TextOutline | null; error?: string }>();
   const [attempt, setAttempt] = useState(0);
   const [applying, setApplying] = useState(false);
   const active = enabled ? draft : undefined;
-  const currentDraft = useRef(active);
+  const accepted = useRef(false);
   const task = useRef<{ draft: PaintTextDraft<T>; style: TextStyle; outline: Promise<TextOutline | null> }>();
   useLayoutEffect(() => {
-    currentDraft.current = active;
-    return () => { currentDraft.current = undefined; };
-  }, [active]);
-  useLayoutEffect(() => {
-    setDraft(undefined);
+    const saved = drafts.get(key);
+    setDraft(saved?.member === member ? saved.draft as PaintTextDraft<T> : undefined);
+    if (saved?.member === member) setCurrentStyle(saved.style);
     setComposing(false);
-  }, [revision, enabled]);
+  }, [key, member]);
   function layoutFor(next: PaintTextDraft<T>) {
     if (task.current?.draft !== next || task.current.style !== style) {
       task.current = { draft: next, style, outline: outlinePaintText(next.text, style) };
@@ -55,27 +57,43 @@ export function usePaintText<T>(revision: object, enabled: boolean): PaintTextSt
     return () => { current = false; };
   }, [active, style, composing, attempt]);
   const layout = result?.draft === active && result?.style === style ? result : undefined;
+  function stash(next: PaintTextDraft<T>, nextStyle: TextStyle) {
+    drafts.set(key, { member, draft: next, style: nextStyle });
+    setDraft(next);
+  }
   return {
-    style, setStyle, composing, setComposing, applying, draft: active,
+    style, composing, setComposing, applying, draft: active,
+    setStyle(next) {
+      setCurrentStyle(next);
+      if (active) drafts.set(key, { member, draft: active, style: next });
+    },
     outline: layout?.outline, error: layout?.error,
     open(at: T, text = "", settings?: TextStyle) {
-      if (settings) setStyle(settings);
+      if (settings) setCurrentStyle(settings);
       setComposing(false);
-      setDraft({ at, text });
+      stash({ at, text }, settings ?? style);
     },
-    close() { setComposing(false); setDraft(undefined); },
-    change(text: string) { setDraft((current) => current && { ...current, text }); },
+    close() { drafts.delete(key); setComposing(false); setDraft(undefined); },
+    change(text: string) { if (active) stash({ ...active, text }, style); },
     retry() { task.current = undefined; setResult(undefined); setAttempt((n) => n + 1); },
     async apply(accept) {
-      if (!active || composing || applying || layout?.error) return false;
+      if (!active || composing || accepted.current) return false;
+      accepted.current = true;
       setApplying(true);
       try {
-        // The layout effect reports font errors and leaves the draft available for retry.
-        const outline = await layoutFor(active).catch(() => undefined);
-        if (outline === undefined || currentDraft.current !== active || !await accept(active, style, outline)) return false;
+        // The accepted operation reserves history before font layout, even if this pane unmounts.
+        if (!await accept(active, style, async () => {
+          try { return await layoutFor(active); }
+          catch (cause) {
+            if (task.current?.draft === active) task.current = undefined;
+            throw cause;
+          }
+        })) return false;
+        if (drafts.get(key)?.draft === active) drafts.delete(key);
         setDraft((current) => current === active ? undefined : current);
         return true;
       } finally {
+        accepted.current = false;
         setApplying(false);
       }
     },

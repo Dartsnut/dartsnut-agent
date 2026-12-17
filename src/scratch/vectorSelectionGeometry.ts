@@ -1,7 +1,8 @@
 import type paper from "paper";
 import { hitVector, vectorObjects, type VectorObject } from "./vectorEdit";
-import { strokeOutline, type VectorPoint } from "./vectorGeometry";
+import { projectOctant, strokeOutline, type VectorPoint } from "./vectorGeometry";
 import type { VectorDocument } from "./vectorSvg";
+import type { SvgPresentation } from "./svgPresentation";
 
 export type VectorBox = VectorPoint & { width: number; height: number };
 export type VectorHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w" | "rotate";
@@ -63,8 +64,8 @@ export function transformedBounds(scope: paper.PaperScope, items: readonly Vecto
   return extent;
 }
 
-function passiveHitGeometry(scope: paper.PaperScope) {
-  let metric: CanvasRenderingContext2D | null | undefined;
+function passiveHitGeometry(scope: paper.PaperScope, document: VectorDocument, presentation?: SvgPresentation) {
+  const text = Array.from(document.root.getElementsByTagNameNS(document.root.namespaceURI, "text"));
   return (node: SVGElement): paper.PathItem | null => {
     const value = (name: string, fallback = 0) => {
       const raw = node.getAttribute(name)?.trim();
@@ -76,30 +77,14 @@ function passiveHitGeometry(scope: paper.PaperScope) {
       const width = value("width"), height = value("height");
       return width > 0 && height > 0 ? new scope.Path.Rectangle({ rectangle: [x, y, width, height], insert: false }) : null;
     }
-    if (node.localName !== "text" || node.children.length || !node.textContent?.trim()) return null;
-    metric ??= window.document.createElement("canvas").getContext("2d");
-    if (!metric) return null;
-    const inherited = (name: string, fallback: string) => {
-      for (let element: Element | null = node; element; element = element.parentElement) {
-        const value = (element as SVGElement).style?.getPropertyValue(name) || element.getAttribute(name);
-        if (value && value !== "inherit") return value;
-      }
-      return fallback;
-    };
-    const size = inherited("font-size", "16");
-    const family = inherited("font-family", "sans-serif");
-    if (!/^[\d.]+(?:px)?$/.test(size)) return null;
-    metric.font = `${inherited("font-style", "normal")} ${inherited("font-weight", "normal")} ${parseFloat(size)}px ${family}`;
-    const text = metric.measureText(node.textContent.trim().replace(/\s+/g, " "));
-    const anchor = inherited("text-anchor", "start");
-    const shift = anchor === "middle" ? text.width / 2 : anchor === "end" ? text.width : 0;
-    return new scope.Path.Rectangle({ rectangle: [x - shift - text.actualBoundingBoxLeft, y - text.actualBoundingBoxAscent,
-      text.actualBoundingBoxLeft + text.actualBoundingBoxRight, text.actualBoundingBoxAscent + text.actualBoundingBoxDescent], insert: false });
+    if (node.localName !== "text") return null;
+    const layout = presentation?.text.get(text.indexOf(node));
+    return layout ? new scope.Path.Rectangle({ rectangle: [layout.bounds.x, layout.bounds.y, layout.bounds.width, layout.bounds.height], insert: false }) : null;
   };
 }
 
-export function vectorSelectionScene(document: VectorDocument, scope: paper.PaperScope): VectorSelectionScene {
-  const objects = vectorObjects(document, scope, { selectionGeometry: passiveHitGeometry(scope) });
+export function vectorSelectionScene(document: VectorDocument, scope: paper.PaperScope, presentation?: SvgPresentation): VectorSelectionScene {
+  const objects = vectorObjects(document, scope, { selectionGeometry: passiveHitGeometry(scope, document, presentation) });
   const indices = new Map(Array.from(document.root.children, (node, index) => [node, index]));
   const roots = new Map<SVGElement, VectorSelectionItem>();
   const leaves = new Map<SVGElement, VectorSelectionItem>();
@@ -155,10 +140,9 @@ export function selectionMatrix(mode: VectorHandle | "move", box: VectorBox, sta
   const center = selectionCenter(box);
   if (mode === "move") {
     if (shiftKey) {
-      const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * Math.PI / 4;
-      const x = Math.cos(angle), y = Math.sin(angle), distance = x * dx + y * dy;
-      dx = x * distance;
-      dy = y * distance;
+      const projected = projectOctant(dx, dy);
+      dx = projected.x;
+      dy = projected.y;
     } else if (pivot && Math.hypot(center.x + dx - pivot.x, center.y + dy - pivot.y) <= snapDistance) {
       dx = pivot.x - center.x;
       dy = pivot.y - center.y;

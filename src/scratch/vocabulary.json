@@ -1520,7 +1520,8 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "buttons"
   },
   "event_whenstageclicked": {
    "category": "event",
@@ -1528,7 +1529,8 @@
    "shape": "hat",
    "args": [],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "dart"
   },
   "event_whenthisspriteclicked": {
    "category": "event",
@@ -1536,7 +1538,8 @@
    "shape": "hat",
    "args": [],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "dart"
   },
   "event_whentouchingobject": {
    "category": "event",
@@ -1550,7 +1553,11 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "pointerInput": [
+    "TOUCHINGOBJECTMENU",
+    "sensing_touchingobjectmenu"
+   ]
   },
   "extension_microbit_display": {
    "category": "extension",
@@ -2751,7 +2758,11 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "pointerInput": [
+    "TO",
+    "motion_glideto_menu"
+   ]
   },
   "motion_glideto_menu": {
    "category": "motion",
@@ -2775,7 +2786,8 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "pointerMenu": true
   },
   "motion_goto": {
    "category": "motion",
@@ -2789,7 +2801,11 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "pointerInput": [
+    "TO",
+    "motion_goto_menu"
+   ]
   },
   "motion_goto_menu": {
    "category": "motion",
@@ -2813,7 +2829,8 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "pointerMenu": true
   },
   "motion_gotoxy": {
    "category": "motion",
@@ -2882,7 +2899,11 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "pointerInput": [
+    "TOWARDS",
+    "motion_pointtowards_menu"
+   ]
   },
   "motion_pointtowards_menu": {
    "category": "motion",
@@ -2906,7 +2927,8 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "pointerMenu": true
   },
   "motion_scroll_right": {
    "category": "motion",
@@ -3849,7 +3871,8 @@
    "shape": "reporter",
    "args": [],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "text"
   },
   "sensing_askandwait": {
    "category": "sensing",
@@ -3863,7 +3886,8 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "text"
   },
   "sensing_coloristouchingcolor": {
    "category": "sensing",
@@ -3948,7 +3972,11 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "pointerInput": [
+    "DISTANCETOMENU",
+    "sensing_distancetomenu"
+   ]
   },
   "sensing_distancetomenu": {
    "category": "sensing",
@@ -3968,7 +3996,8 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "pointerMenu": true
   },
   "sensing_keyoptions": {
    "category": "sensing",
@@ -4166,7 +4195,8 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "buttons"
   },
   "sensing_loud": {
    "category": "sensing",
@@ -4174,7 +4204,8 @@
    "shape": "boolean",
    "args": [],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "microphone"
   },
   "sensing_loudness": {
    "category": "sensing",
@@ -4182,7 +4213,8 @@
    "shape": "reporter",
    "args": [],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "microphone"
   },
   "sensing_mousedown": {
    "category": "sensing",
@@ -4190,7 +4222,8 @@
    "shape": "boolean",
    "args": [],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "dart"
   },
   "sensing_mousex": {
    "category": "sensing",
@@ -4198,7 +4231,8 @@
    "shape": "reporter",
    "args": [],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "dart"
   },
   "sensing_mousey": {
    "category": "sensing",
@@ -4206,7 +4240,8 @@
    "shape": "reporter",
    "args": [],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "dart"
   },
   "sensing_of": {
    "category": "sensing",
@@ -4355,7 +4390,11 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "pointerInput": [
+    "TOUCHINGOBJECTMENU",
+    "sensing_touchingobjectmenu"
+   ]
   },
   "sensing_touchingobjectmenu": {
    "category": "sensing",
@@ -4379,7 +4418,8 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "pointerMenu": true
   },
   "sensing_userid": {
    "category": "sensing",
@@ -4403,7 +4443,8 @@
    "shape": "menu",
    "args": [],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "audio"
   },
   "sound_changeeffectby": {
    "category": "sound",
@@ -4432,7 +4473,8 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "audio"
   },
   "sound_changevolumeby": {
    "category": "sound",
@@ -4446,7 +4488,8 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "audio"
   },
   "sound_cleareffects": {
    "category": "sound",
@@ -4454,7 +4497,8 @@
    "shape": "stack",
    "args": [],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "audio"
   },
   "sound_effects_menu": {
    "category": "sound",
@@ -4462,7 +4506,8 @@
    "shape": "menu",
    "args": [],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "audio"
   },
   "sound_play": {
    "category": "sound",
@@ -4476,7 +4521,8 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "audio"
   },
   "sound_playuntildone": {
    "category": "sound",
@@ -4490,7 +4536,8 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "audio-wait"
   },
   "sound_seteffectto": {
    "category": "sound",
@@ -4519,7 +4566,8 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "audio"
   },
   "sound_setvolumeto": {
    "category": "sound",
@@ -4533,7 +4581,8 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "audio"
   },
   "sound_sounds_menu": {
    "category": "sound",
@@ -4593,7 +4642,8 @@
     }
    ],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "audio"
   },
   "sound_stopallsounds": {
    "category": "sound",
@@ -4601,7 +4651,8 @@
    "shape": "stack",
    "args": [],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "audio"
   },
   "sound_volume": {
    "category": "sound",
@@ -4609,7 +4660,8 @@
    "shape": "reporter",
    "args": [],
    "supported": true,
-   "implemented": true
+   "implemented": true,
+   "widgetInput": "audio"
   },
   "text": {
    "category": "text",

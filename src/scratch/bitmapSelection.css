@@ -36,6 +36,10 @@
 .sb-bitmap-selection__handle--ne { left: 100%; bottom: 100%; cursor: nesw-resize; }
 .sb-bitmap-selection__handle--sw { right: 100%; top: 100%; cursor: nesw-resize; }
 .sb-bitmap-selection__handle--se { left: 100%; top: 100%; cursor: nwse-resize; }
+.sb-bitmap-selection__handle--n { left: 50%; bottom: 100%; transform: translateX(-50%); cursor: ns-resize; }
+.sb-bitmap-selection__handle--s { left: 50%; top: 100%; transform: translateX(-50%); cursor: ns-resize; }
+.sb-bitmap-selection__handle--w { right: 100%; top: 50%; transform: translateY(-50%); cursor: ew-resize; }
+.sb-bitmap-selection__handle--e { left: 100%; top: 50%; transform: translateY(-50%); cursor: ew-resize; }
 .sb-bitmap-selection__handle--rotate {
   left: 50%;
   bottom: calc(100% + 12 * var(--bitmap-ui-px));

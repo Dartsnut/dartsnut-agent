@@ -1,4 +1,4 @@
-import type { ProjectType, WidgetConfigSnapshot } from "@dartsnut/desktop-contracts";
+import type { ProjectType, ScratchRunTarget, WidgetConfigSnapshot } from "@dartsnut/desktop-contracts";
 import type { WorkspaceFaultReason } from "./workspaceFaultCopy";
 
 export function shouldShowWidgetParams(
@@ -71,6 +71,10 @@ export function resolveEmulatorProjectType(
     return knownProcessType;
   }
   return null;
+}
+
+export function emulatorFrameFeed(deviceActive: boolean, localTarget?: ScratchRunTarget, deviceForTarget?: ScratchRunTarget) {
+  return deviceActive && (!localTarget || deviceForTarget === localTarget) ? "device" : "local";
 }
 
 export function canStartOrReloadEmulator(

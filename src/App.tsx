@@ -2516,7 +2516,6 @@ export function App() {
     bootstrap?.workspaceRoot ?? "",
     deployEligibility?.ok ? deployEligibility.appId : "",
     deployEligibility?.ok ? deployEligibility.projectType : (deployEligibility?.reason ?? ""),
-    communityTargetRevision,
   ].join("|");
   const communityAuthSkipped = communityAuthSkippedVersion >= 0 && isCommunityAuthSkippedForSession();
   const gamesTabDisabled = !communitySession.loggedIn && communityAuthSkipped;
@@ -4095,6 +4094,7 @@ export function App() {
                 communitySession={communitySession}
                 communitySessionVersion={communitySessionVersion + communityAuthSkippedVersion}
                 communityWorkspaceRefreshKey={communityWorkspaceRefreshKey}
+                communityTargetRevision={communityTargetRevision}
                 onCommunitySessionChange={refreshCommunitySession}
                 onAuthRequired={requestMyGamesCommunityAuth}
                 onSubmitProgress={handleCommunitySubmitProgress}

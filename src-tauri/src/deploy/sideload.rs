@@ -656,10 +656,11 @@ pub(crate) fn send_launch(
             json!({})
         }
         SideloadPayload::Python(params) => {
-            let files = list_workspace_files(workspace)?;
+            let guard = crate::workspace::WorkspaceRoot::open(workspace).map_err(|error| error.to_string())?;
+            let files = list_workspace_files(&guard)?;
             announce_upload(files.len());
-            for relative in files {
-                upload(&relative, &workspace.join(&relative))?;
+            for (relative, path) in files {
+                upload(&relative, &path)?;
             }
             params
         }
@@ -673,7 +674,7 @@ pub(crate) fn send_launch(
     }))
 }
 
-fn list_workspace_files(root: &Path) -> Result<Vec<String>, String> {
+fn list_workspace_files(root: &crate::workspace::WorkspaceRoot) -> Result<Vec<(String, std::path::PathBuf)>, String> {
     const EXCLUDED: &[&str] = &[
         ".git",
         ".dartsnut",
@@ -690,9 +691,9 @@ fn list_workspace_files(root: &Path) -> Result<Vec<String>, String> {
     ];
     let mut files = Vec::new();
     fn visit(
-        root: &Path,
+        root: &crate::workspace::WorkspaceRoot,
         dir: &Path,
-        files: &mut Vec<String>,
+        files: &mut Vec<(String, std::path::PathBuf)>,
         excluded: &[&str],
     ) -> Result<(), String> {
         let mut entries = std::fs::read_dir(dir)
@@ -708,26 +709,25 @@ fn list_workspace_files(root: &Path) -> Result<Vec<String>, String> {
             }
             let path = entry.path();
             let kind = entry.file_type().map_err(|error| error.to_string())?;
-            if kind.is_symlink() {
-                return Err(format!(
-                    "Symbolic links are not allowed in sideload uploads: {}",
-                    path.display()
-                ));
-            }
-            if kind.is_dir() {
-                visit(root, &path, files, excluded)?;
-            } else if kind.is_file() {
-                files.push(
-                    path.strip_prefix(root)
-                        .map_err(|e| e.to_string())?
-                        .to_string_lossy()
-                        .replace('\\', "/"),
-                );
+            let relative = path.strip_prefix(root.path()).map_err(|error| error.to_string())?;
+            let checked = root.resolve(relative).map_err(|error| error.to_string())?;
+            if kind.is_dir() && checked == path {
+                visit(root, &checked, files, excluded)?;
+            } else if kind.is_file() || kind.is_symlink() {
+                if !checked.is_file() {
+                    return Err(format!("Sideload requires a regular file: {}", relative.display()));
+                }
+                if checked.strip_prefix(root.path()).is_ok_and(|path| path.components().any(|component|
+                    component.as_os_str().to_str().is_some_and(|name| excluded.contains(&name))
+                )) {
+                    continue;
+                }
+                files.push((relative.to_string_lossy().replace('\\', "/"), checked));
             }
         }
         Ok(())
     }
-    visit(root, root, &mut files, EXCLUDED)?;
+    visit(root, root.path(), &mut files, EXCLUDED)?;
     files.sort();
     Ok(files)
 }

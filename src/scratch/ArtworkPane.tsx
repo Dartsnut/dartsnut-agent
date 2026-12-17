@@ -15,7 +15,7 @@ export function ArtworkPane({ targetName, isStage, entries, active, artwork, onC
   entries: readonly ScratchAppearance[];
   active?: ScratchAppearance;
   artwork: ScratchArtwork | null;
-  onChange: (entry: ScratchAppearance, change: AppearanceChange) => string | false;
+  onChange: (entry: ScratchAppearance, change: AppearanceChange) => Promise<string | false>;
   otherSprites: readonly string[];
   importSprite?: (file: File) => Promise<void>;
   saveArtwork?: ExportScratchArtwork;
@@ -23,7 +23,7 @@ export function ArtworkPane({ targetName, isStage, entries, active, artwork, onC
   artboard?: ArtworkSize;
   renderArtwork?: (surface: ArtworkSurface) => ReactNode;
 }) {
-  const [selection, setSelection] = useState<{ index: number; name: string }>();
+  const [selection, setSelection] = useState<{ index: number; name: string; authoredId?: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
@@ -35,7 +35,8 @@ export function ArtworkPane({ targetName, isStage, entries, active, artwork, onC
   const nameInputId = useId();
   const kind = isStage ? "backdrop" : "costume";
   const label = isStage ? "Backdrops" : "Costumes";
-  const index = selection ? entries.findIndex(({ index, name }) => index === selection.index && name === selection.name) : -1;
+  const index = selection ? entries.findIndex(({ index, name, authoredId }) =>
+    selection.authoredId ? authoredId === selection.authoredId : index === selection.index && name === selection.name) : -1;
   const selected = entries[index] ?? (selection && entries.find(({ name }) => name === selection.name)) ?? active;
   const position = selected ? entries.indexOf(selected) : -1;
   const exportFormat = selected?.memberName?.toLowerCase().endsWith(".svg") ? "SVG" : "PNG";
@@ -59,17 +60,18 @@ export function ArtworkPane({ targetName, isStage, entries, active, artwork, onC
     }
   }
 
-  function change(action: AppearanceChange) {
+  async function change(action: AppearanceChange) {
     if (!selected || disabled) return;
     setError(undefined);
     setNotice(undefined);
-    const result = onChange(selected, action);
+    const result = await onChange(selected, action);
     if (result === false) return;
     if (action.type === "copy") {
       setNotice(`Copied ${result} to ${action.targetName}.`);
     } else {
       focusSelection.current = action.type === "rename" || action.type === "delete";
-      setSelection({ index: selected.index, name: result });
+      setSelection({ index: selected.index, name: result,
+        authoredId: action.type === "rename" || action.type === "move" || action.type === "activate" ? selected.authoredId : undefined });
     }
   }
 

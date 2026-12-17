@@ -1,16 +1,17 @@
 import { ClipboardPaste, Copy, CopyPlus, FlipHorizontal2, FlipVertical2, RotateCcw, RotateCw, Scan, Scissors, Trash2, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import type { ScratchArtwork } from "./artwork";
-import { bitmapChanged, copyBitmap, unionBounds, type BitmapBounds, type BitmapFrame, type BitmapPoint } from "./bitmapPaint";
-import { marqueeBounds, offsetBitmap, resizeBitmap, rotateBitmap, scaleBitmap, type BitmapCorner } from "./bitmapSelectionPixels";
+import { bitmapChanged, copyBitmap, createBitmapFrame, drawShape, unionBounds, type BitmapBounds, type BitmapFrame, type BitmapPoint } from "./bitmapPaint";
+import { bitmapResize, marqueeBounds, offsetBitmap, resizeBitmap, rotateBitmap, scaleBitmap, type BitmapHandle } from "./bitmapSelectionPixels";
+import { paintClipboard, rasterizeClipboard } from "./paintClipboard";
+import type { PaintInk } from "./paintInk";
 import "./bitmapSelection.css";
 
-// Own the clipboard per workspace, not per asset or per PNG revision. Never intercept text clipboard events.
-const clipboard = new WeakMap<ScratchArtwork, BitmapFrame>();
-
-type Selection = { patch: BitmapFrame; underlay?: BitmapFrame };
-type Preview = { box?: BitmapBounds; floating?: Required<Selection> };
-type Handle = BitmapCorner | "rotate";
+type Shape = { tool: "rectangle" | "ellipse"; ink: PaintInk; outline: number };
+type Selection = { patch: BitmapFrame; underlay?: BitmapFrame; shape?: Shape };
+type Floating = Selection & { underlay: BitmapFrame };
+type Preview = { box?: BitmapBounds; floating?: Floating };
+type Handle = BitmapHandle | "rotate";
 type Modifiers = { shiftKey: boolean; altKey: boolean };
 type Transform = "move" | Handle;
 type Position = (bounds: BitmapBounds) => CSSProperties;
@@ -53,12 +54,12 @@ function clearPatch(base: BitmapFrame, selected: Selection): BitmapFrame {
   return frame;
 }
 
-export function useBitmapSelection(artwork: ScratchArtwork, base: BitmapFrame | undefined, revision: string | null, commit: (
-  frame: BitmapFrame, onReplaced: (memberName: string) => void
+export function useBitmapSelection(artwork: ScratchArtwork, base: BitmapFrame | undefined, revision: string | null, resolution: number, commit: (
+  frame: BitmapFrame | (() => Promise<BitmapFrame | null>), onReplaced: (memberName: string) => void
 ) => void, report: (error: unknown) => void) {
   const [selected, setSelected] = useState<Selection>();
   const [preview, setPreview] = useState<Preview>();
-  const [canPaste, setCanPaste] = useState(() => clipboard.has(artwork));
+  const [, refreshClipboard] = useState(0);
   const drag = useRef<Gesture>();
   const echo = useRef<{ memberName: string; selected?: Selection }>();
 
@@ -81,25 +82,61 @@ export function useBitmapSelection(artwork: ScratchArtwork, base: BitmapFrame | 
     if (base) setSelected({ patch: copyBitmap(base, bounds) });
   }
 
-  function apply(underlay: BitmapFrame, patch: BitmapFrame | undefined, from?: BitmapBounds) {
+  function apply(underlay: BitmapFrame, patch: BitmapFrame | undefined, from?: BitmapBounds, shape?: Shape) {
     if (!base) return;
     const bounds = patch ? unionBounds(base.bounds, patch.bounds) : base.bounds;
     const result = !patch && underlay.bounds === bounds ? underlay : copyBitmap(underlay, bounds);
     if (patch) result.context.drawImage(patch.canvas, patch.bounds.x - bounds.x, patch.bounds.y - bounds.y);
     if (!(from && bitmapChanged(base, result, from)) && !(patch && bitmapChanged(base, result, patch.bounds))) {
-      setSelected(patch ? { underlay, patch } : undefined);
+      setSelected(patch ? { underlay, patch, shape } : undefined);
       return;
     }
     commit(result, (memberName) => {
       echo.current = { memberName, selected: patch ? {
         underlay: offsetBitmap(underlay, -bounds.x, -bounds.y),
         patch: offsetBitmap(patch, -bounds.x, -bounds.y),
+        shape,
       } : undefined };
     });
   }
 
-  function transform(patch: BitmapFrame) {
-    if (base && selected && patch !== selected.patch) apply(clearPatch(base, selected), patch, selected.patch.bounds);
+  function transform(patch: BitmapFrame, shape?: Shape) {
+    if (base && selected && patch !== selected.patch) apply(clearPatch(base, selected), patch, selected.patch.bounds, shape);
+  }
+
+  function drawShapePatch(shape: Shape, bounds: BitmapBounds) {
+    const patch = createBitmapFrame(bounds);
+    drawShape(patch, shape.tool, bounds, shape.ink, shape.outline);
+    return patch;
+  }
+
+  function insertShape(bounds: BitmapBounds, shape: Shape) {
+    if (base) apply(base, drawShapePatch(shape, bounds), undefined, shape);
+  }
+
+  function restyle(shape: Shape) {
+    if (selected?.shape) transform(drawShapePatch(shape, selected.patch.bounds), shape);
+  }
+
+  function paste(source: BitmapFrame | (() => Promise<BitmapFrame>), underlay: BitmapFrame) {
+    function centre(copied: BitmapFrame) {
+      const { x, y, width, height } = underlay.bounds;
+      return offsetBitmap(copied, x + Math.floor((width - copied.bounds.width) / 2) - copied.bounds.x,
+        y + Math.floor((height - copied.bounds.height) / 2) - copied.bounds.y);
+    }
+    if (typeof source !== "function") {
+      apply(underlay, centre(source));
+      return;
+    }
+    let next: Selection | undefined;
+    commit(async () => {
+      const patch = centre(await source());
+      const bounds = unionBounds(underlay.bounds, patch.bounds);
+      const result = copyBitmap(underlay, bounds);
+      result.context.drawImage(patch.canvas, patch.bounds.x - bounds.x, patch.bounds.y - bounds.y);
+      next = { underlay: offsetBitmap(underlay, -bounds.x, -bounds.y), patch: offsetBitmap(patch, -bounds.x, -bounds.y) };
+      return result;
+    }, (memberName) => { echo.current = { memberName, selected: next }; });
   }
 
   function command(id: Command): boolean {
@@ -107,18 +144,16 @@ export function useBitmapSelection(artwork: ScratchArtwork, base: BitmapFrame | 
     try {
       if (id === "all") select(base.bounds);
       else if (id === "paste") {
-        const copied = clipboard.get(artwork);
+        const copied = paintClipboard.get(artwork);
         if (!copied) return false;
-        // Paste unscaled into the destination image, independent of either costume's density.
-        const x = base.bounds.x + Math.floor((base.bounds.width - copied.bounds.width) / 2);
-        const y = base.bounds.y + Math.floor((base.bounds.height - copied.bounds.height) / 2);
-        apply(base, offsetBitmap(copied, x - copied.bounds.x, y - copied.bounds.y));
+        // Preserve source pixels for bitmap-to-bitmap paste, rasterize vectors at destination density.
+        paste(copied.kind === "bitmap" ? copied.frame : () => rasterizeClipboard(copied.clip, resolution, artwork.read), base);
       } else {
         if (!selected) return false;
         const { patch } = selected;
         if (id === "clear") setSelected(undefined);
         else if (id === "delete" || id === "cut" || id === "copy") {
-          if (id !== "delete") { clipboard.set(artwork, patch); setCanPaste(true); }
+          if (id !== "delete") { paintClipboard.set(artwork, { kind: "bitmap", frame: patch, resolution }); refreshClipboard((n) => n + 1); }
           if (id !== "copy") apply(clearPatch(base, selected), undefined, patch.bounds);
         } else if (id === "duplicate") apply(base, offsetBitmap(patch, 1, 1));
         else if (id === "flipX" || id === "flipY") transform(scaleBitmap(patch, patch.bounds, id === "flipX", id === "flipY"));
@@ -158,10 +193,12 @@ export function useBitmapSelection(artwork: ScratchArtwork, base: BitmapFrame | 
           let angle = Math.atan2(point.y - cy, point.x - cx) - Math.atan2(start.y - cy, start.x - cx);
           if (shiftKey) angle = Math.round(angle / (Math.PI / 4)) * Math.PI / 4;
           moved = rotateBitmap(patch, angle);
-        } else moved = resizeBitmap(patch, transform, { x: dx, y: dy }, shiftKey, altKey);
+        } else moved = original.shape
+          ? drawShapePatch(original.shape, bitmapResize(patch.bounds, transform, { x: dx, y: dy }, shiftKey, altKey).bounds)
+          : resizeBitmap(patch, transform, { x: dx, y: dy }, shiftKey, altKey);
         if (moved !== patch) {
           gesture.underlay ??= gesture.duplicate ? base : clearPatch(base, original);
-          next = { floating: { patch: moved, underlay: gesture.underlay } };
+          next = { floating: { patch: moved, underlay: gesture.underlay, shape: transform === "rotate" ? undefined : original.shape } };
         }
       }
     }
@@ -176,7 +213,7 @@ export function useBitmapSelection(artwork: ScratchArtwork, base: BitmapFrame | 
     try {
       const final = point ? update(id, point, event) : gesture.preview;
       cancel();
-      if (final?.floating) apply(final.floating.underlay, final.floating.patch, gesture.duplicate ? undefined : gesture.original?.patch.bounds);
+      if (final?.floating) apply(final.floating.underlay, final.floating.patch, gesture.duplicate ? undefined : gesture.original?.patch.bounds, final.floating.shape);
       else if (!gesture.transform) {
         if (final?.box) select(final.box);
         else setSelected(undefined);
@@ -199,16 +236,19 @@ export function useBitmapSelection(artwork: ScratchArtwork, base: BitmapFrame | 
       const { patch } = selected;
       const step = event.shiftKey ? 10 : 1;
       try {
-        transform(handle === "rotate" ? rotateBitmap(patch, (arrow.x || arrow.y) * Math.PI / (event.shiftKey ? 4 : 12))
-          : handle ? resizeBitmap(patch, handle, { x: arrow.x * step, y: arrow.y * step }, false, event.altKey)
-          : offsetBitmap(patch, arrow.x * step, arrow.y * step));
+        const delta = { x: arrow.x * step, y: arrow.y * step };
+        if (handle === "rotate") transform(rotateBitmap(patch, (arrow.x || arrow.y) * Math.PI / (event.shiftKey ? 4 : 12)));
+        else if (handle && selected.shape) transform(drawShapePatch(selected.shape, bitmapResize(patch.bounds, handle, delta, event.shiftKey, event.altKey).bounds), selected.shape);
+        else if (handle) transform(resizeBitmap(patch, handle, delta, event.shiftKey, event.altKey));
+        else transform(offsetBitmap(patch, delta.x, delta.y), selected.shape);
       } catch (error) { report(error); }
     }
   }
 
   return {
     drag, start, update, end, cancel, command, key,
-    hasSelection: Boolean(selected), canPaste,
+    hasSelection: Boolean(selected), canPaste: paintClipboard.has(artwork), insertShape, restyle,
+    shape: selected?.shape,
     box: preview ? preview.floating?.patch.bounds ?? preview.box : selected?.patch.bounds,
     floating: preview?.floating,
   };
@@ -217,7 +257,7 @@ export function useBitmapSelection(artwork: ScratchArtwork, base: BitmapFrame | 
 export function BitmapSelectionControls({ disabled, selected, canPaste, run }: {
   disabled: boolean; selected: boolean; canPaste: boolean; run: (command: Command) => void;
 }) {
-  return <div className="sb-bitmap-selection__commands" role="group" aria-label="Pixel selection actions">
+  return <div className="sb-bitmap-selection__commands" role="group" aria-label="Pixel selection actions" tabIndex={0}>
     {commands.map(({ id, label, icon: Icon, ...rest }) => (
       <button key={id} type="button" className="sb-art__button" aria-label={label} title={"shortcut" in rest ? `${label} (${rest.shortcut})` : label}
         disabled={disabled || (id === "paste" ? !canPaste : id !== "all" && !selected)} onClick={() => run(id)}>
@@ -228,8 +268,9 @@ export function BitmapSelectionControls({ disabled, selected, canPaste, run }: {
 }
 
 const handles = [
-  ["nw", "Resize selection from top left"], ["ne", "Resize selection from top right"],
-  ["sw", "Resize selection from bottom left"], ["se", "Resize selection from bottom right"], ["rotate", "Rotate selection"],
+  ["nw", "Resize selection from top left"], ["n", "Resize selection from top"], ["ne", "Resize selection from top right"],
+  ["w", "Resize selection from left"], ["e", "Resize selection from right"],
+  ["sw", "Resize selection from bottom left"], ["s", "Resize selection from bottom"], ["se", "Resize selection from bottom right"], ["rotate", "Rotate selection"],
 ] as const;
 
 export function BitmapSelectionOverlay({ box, position, showHandles, disabled, down, keyDown }: {

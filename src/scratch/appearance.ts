@@ -1,4 +1,4 @@
-import { uniqueAssetName, type PreparedScratchAsset } from "./assetImport";
+import { appearanceLookupKey, uniqueAssetName, type PreparedScratchAsset } from "./assetImport";
 import type { ScratchManifest } from "./edit";
 
 const recordOf = (value: unknown): Record<string, unknown> | null =>
@@ -17,7 +17,12 @@ export type ScratchAppearance = Readonly<ScratchArtworkPlacement & {
   index: number;
   name: string;
   memberName: string | null;
+  authoredId?: string;
 }>;
+
+export function appearanceIdentity(appearance: ScratchAppearance): object {
+  return appearance[ownedEntry].entry;
+}
 
 export type AppearanceChange =
   | { type: "activate" | "duplicate" | "delete" }
@@ -53,6 +58,7 @@ function entriesOf(owner: Record<string, unknown>): ScratchAppearance[] {
       index,
       name: entry.name,
       memberName: memberOf(entry),
+      authoredId: typeof entry.dartsnutCostumeId === "string" ? entry.dartsnutCostumeId : undefined,
       bitmapResolution: resolution !== null && resolution > 0 ? resolution : 1,
       rotationCenterX: finite(entry.rotationCenterX),
       rotationCenterY: finite(entry.rotationCenterY),
@@ -70,19 +76,21 @@ function renameReferences(target: Record<string, unknown>, isBackdrop: boolean, 
   const blocks = recordOf(target.blocks);
   if (!blocks) return;
   const field = isBackdrop ? "BACKDROP" : "COSTUME";
+  const key = appearanceLookupKey(previous);
+  const refersToPrevious = (value: unknown) => typeof value === "string" && appearanceLookupKey(value) === key;
   for (const rawBlock of Object.values(blocks)) {
     const block = recordOf(rawBlock);
     if (!block) continue;
     const opcode = block.opcode;
     if (isBackdrop ? opcode === "looks_backdrops" || opcode === "event_whenbackdropswitchesto" : opcode === "looks_costume") {
       const value = recordOf(block.fields)?.[field];
-      if (Array.isArray(value) && value[0] === previous) value[0] = name;
+      if (Array.isArray(value) && refersToPrevious(value[0])) value[0] = name;
     }
     if (isBackdrop ? opcode === "looks_switchbackdropto" || opcode === "looks_switchbackdroptoandwait" : opcode === "looks_switchcostumeto") {
       const input = recordOf(block.inputs)?.[field];
       if (!Array.isArray(input)) continue;
       for (const literal of [input[1], input[2]]) {
-        if (Array.isArray(literal) && literal[0] === 10 && literal[1] === previous) literal[1] = name;
+        if (Array.isArray(literal) && literal[0] === 10 && refersToPrevious(literal[1])) literal[1] = name;
       }
     }
   }
@@ -109,7 +117,7 @@ export function changeAppearance(manifest: ScratchManifest, appearance: ScratchA
       const costumes = destination.costumes ?? [];
       if (!Array.isArray(costumes)) return false;
       const copyName = uniqueAssetName(costumes, name);
-      costumes.push({ ...structuredClone(entry), name: copyName });
+      costumes.push({ ...structuredClone(entry), name: copyName, dartsnutCostumeId: crypto.randomUUID() });
       destination.costumes = costumes;
       return copyName;
     }
@@ -118,7 +126,8 @@ export function changeAppearance(manifest: ScratchManifest, appearance: ScratchA
       if (!requested || requested === name) return false;
       const nextName = uniqueAssetName(owner.costumes, requested, entry);
       if (nextName === name) return false;
-      const oldNameWasUnique = entries.filter((candidate) => candidate.name === name).length === 1;
+      const oldKey = appearanceLookupKey(name);
+      const oldNameWasUnique = entries.filter((candidate) => appearanceLookupKey(candidate.name) === oldKey).length === 1;
       entry.name = nextName;
       if (!oldNameWasUnique) return nextName;
       if (owner.isStage === true) {

@@ -4,15 +4,15 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type 
 import { artworkImageUrl, type ScratchArtwork, type ScratchArtworkSource } from "./artwork";
 import { decodeArtworkImage, intrinsicArtworkSize } from "./artworkImage";
 import type { ScratchAppearance } from "./appearance";
+import { presentedSvgUrl, svgPresentation, type SvgPresentation } from "./svgPresentation";
+import { MAX_ZOOM, zoomAt, type Camera } from "./artworkCamera";
 
 export type ArtworkSize = Readonly<{ width: number; height: number }>;
 
 type Point = { x: number; y: number };
 type Bounds = Point & ArtworkSize;
-type Camera = Point & { zoom: number };
 
 const HOME: Camera = { x: 0, y: 0, zoom: 1 };
-const MAX_ZOOM = 32;
 
 export type ArtworkSurfaceView = Readonly<{
   toolbarHost: HTMLElement | null;
@@ -25,6 +25,7 @@ export type ArtworkSurface = Readonly<{
   appearance: ScratchAppearance;
   source: ScratchArtworkSource;
   imageUrl: string;
+  presentation?: SvgPresentation;
   sourceSize: ArtworkSize;
   rotationCenter: Point;
   view?: ArtworkSurfaceView;
@@ -35,15 +36,25 @@ export type ArtworkSurface = Readonly<{
 type SourceState =
   | { status: "loading" }
   | { status: "failed"; message: string }
-  | { status: "ready"; source: ScratchArtworkSource; imageUrl: string };
+  | { status: "ready"; source: ScratchArtworkSource; imageUrl: string; presentation?: SvgPresentation };
+
+const presentations = new WeakMap<ScratchArtworkSource, Promise<SvgPresentation | undefined>>();
 
 function useArtworkSource(artwork: ScratchArtwork | null, memberName: string | null, visible = true): SourceState {
   const [loaded, setLoaded] = useState<{ memberName: string; artwork: ScratchArtwork; state: SourceState }>();
   useEffect(() => {
     if (!memberName || !artwork || !visible) return;
     let current = true;
-    void artwork.read(memberName).then(
-      (source) => { if (current) setLoaded({ memberName, artwork, state: { status: "ready", source, imageUrl: artworkImageUrl(source) } }); },
+    void artwork.read(memberName).then(async (source) => {
+      let pending = presentations.get(source);
+      if (!pending) {
+        pending = svgPresentation(source, artwork.read).catch((error: unknown) => { presentations.delete(source); throw error; });
+        presentations.set(source, pending);
+      }
+      const presentation = await pending;
+      return { status: "ready" as const, source, presentation, imageUrl: presentation ? presentedSvgUrl(presentation.root) : artworkImageUrl(source) };
+    }).then(
+      (state) => { if (current) setLoaded({ memberName, artwork, state }); },
       (error: unknown) => { if (current) setLoaded({ memberName, artwork, state: { status: "failed", message: error instanceof Error ? error.message : String(error) } }); },
     );
     return () => { current = false; };
@@ -100,6 +111,7 @@ export function ArtworkViewport({ artwork, appearance, artboard, renderArtwork }
     appearance,
     source: state.source,
     imageUrl: state.imageUrl,
+    presentation: state.presentation,
     sourceSize,
     rotationCenter: {
       x: appearance.rotationCenterX ?? sourceSize.width / 2,
@@ -115,13 +127,6 @@ export function ArtworkViewport({ artwork, appearance, artboard, renderArtwork }
   return <ArtworkPlane surface={surface} artboard={artboard} renderArtwork={renderArtwork} status={
     !appearance ? "Create an appearance to view its artwork." : state.status === "failed" ? state.message : sourceSize === null ? "This artwork could not be displayed." : "Loading artwork…"
   } />;
-}
-
-function zoomAt(camera: Camera, amount: number, anchor: Point, min: number): Camera {
-  const zoom = Math.max(min, Math.min(MAX_ZOOM, camera.zoom * amount));
-  if (zoom === camera.zoom) return camera;
-  const ratio = zoom / camera.zoom;
-  return { zoom, x: anchor.x + (camera.x - anchor.x) * ratio, y: anchor.y + (camera.y - anchor.y) * ratio };
 }
 
 function ArtworkPlane({ surface, artboard, renderArtwork, status }: {

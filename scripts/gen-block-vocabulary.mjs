@@ -325,6 +325,23 @@ function unpackPinned({ name, version, sha256 }, local, root, members = []) {
   execFileSync("tar", ["xzf", tarball, "-C", root, ...members]);
 }
 
+const WIDGET_INPUT = {
+  event_whenkeypressed: "buttons", sensing_keypressed: "buttons",
+  event_whenstageclicked: "dart", event_whenthisspriteclicked: "dart",
+  sensing_mousedown: "dart", sensing_mousex: "dart", sensing_mousey: "dart",
+  sensing_loud: "microphone", sensing_loudness: "microphone",
+  sensing_askandwait: "text", sensing_answer: "text",
+};
+
+const POINTER_INPUT = {
+  motion_goto: ["TO", "motion_goto_menu"],
+  motion_glideto: ["TO", "motion_glideto_menu"],
+  motion_pointtowards: ["TOWARDS", "motion_pointtowards_menu"],
+  sensing_touchingobject: ["TOUCHINGOBJECTMENU", "sensing_touchingobjectmenu"],
+  event_whentouchingobject: ["TOUCHINGOBJECTMENU", "sensing_touchingobjectmenu"],
+  sensing_distanceto: ["DISTANCETOMENU", "sensing_distancetomenu"],
+};
+
 function main() {
   const { values } = parseArgs({
     options: {
@@ -374,6 +391,9 @@ function main() {
     const blocks = {};
     for (const type of Object.keys(definitions).sort()) {
       const definition = definitions[type];
+      const widgetInput = definition.category === "sound"
+        ? type === "sound_playuntildone" ? "audio-wait" : "audio"
+        : WIDGET_INPUT[type];
       blocks[type] = {
         category: definition.category,
         label: definition.label || messages[definition.type] || "",
@@ -381,6 +401,9 @@ function main() {
         args: definition.args,
         supported: supported.has(type),
         implemented: implemented.has(type),
+        ...(widgetInput ? { widgetInput } : {}),
+        ...(POINTER_INPUT[type] ? { pointerInput: POINTER_INPUT[type] } : {}),
+        ...(Object.values(POINTER_INPUT).some(([, menu]) => type === menu) ? { pointerMenu: true } : {}),
         ...(definition.error ? { error: definition.error } : {}),
       };
     }

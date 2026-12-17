@@ -40,7 +40,7 @@ export function addSprite(manifest: ScratchManifest): string | null {
   while (names.has(`Sprite${index}`)) index += 1;
   const name = `Sprite${index}`;
   manifest.targets.push({
-    name, isStage: false, blocks: {}, comments: {}, broadcasts: {}, variables: {}, lists: {},
+    name, dartsnutTargetId: crypto.randomUUID(), isStage: false, blocks: {}, comments: {}, broadcasts: {}, variables: {}, lists: {},
     costumes: [], sounds: [], currentCostume: 0, volume: 100, layerOrder,
     visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: "all around",
   });
@@ -68,7 +68,10 @@ export function insertImportedSprite(manifest: ScratchManifest, target: RecordVa
   let name = base;
   for (let suffix = 2; names.has(name); suffix += 1) name = `${base} ${suffix}`;
   if (name !== oldName) renameSpriteMenuReferences(target, oldName, name);
-  Object.assign(target, { name, layerOrder });
+  Object.assign(target, { name, layerOrder, dartsnutTargetId: crypto.randomUUID() });
+  if (Array.isArray(target.costumes)) for (const costume of target.costumes) {
+    if (asObject(costume)) costume.dartsnutCostumeId = crypto.randomUUID();
+  }
   stageOrder?.push(name);
   manifest.targets.push(target);
   return name;

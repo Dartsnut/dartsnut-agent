@@ -1,5 +1,6 @@
-import { alphaInk, gradientGeometry, pixelInk, splitInk, type PaintBounds, type PaintInk, type PaintStop } from "./paintInk";
-import { copyVector, exportVector, newVectorElement, UnsafeVectorEdit, type VectorDocument } from "./vectorSvg";
+import paper from "paper";
+import { alphaInk, gradientGeometry, inkVisible, pixelInk, splitInk, type PaintBounds, type PaintInk, type PaintStop } from "./paintInk";
+import { copyVector, exportVector, newVectorElement, UnsafeVectorEdit, type VectorDocument, type VectorPlacement } from "./vectorSvg";
 import type { VectorObject } from "./vectorEdit";
 import type { VectorPoint } from "./vectorGeometry";
 
@@ -114,7 +115,7 @@ export function writeVectorStrokeWidth(node: SVGElement, width: number, inherite
 }
 
 /** Write a paint server in the detached SVG; never inject any of its XML into the page. */
-export function writeVectorInk(document: VectorDocument, node: SVGElement, channel: Channel, ink: PaintInk, bounds: PaintBounds, previous?: string) {
+export function writeVectorInk(document: VectorDocument, node: SVGElement, channel: Channel, ink: PaintInk, bounds: PaintBounds, previous?: string, at?: VectorPoint) {
   const old = gradient(document, previous || getStyle(node, channel));
   const opacity = channel === "stroke" && node.hasAttribute(hiddenStrokeOpacity) ? hiddenStrokeOpacity : `${channel}-opacity`;
   if (typeof ink === "string") {
@@ -124,7 +125,14 @@ export function writeVectorInk(document: VectorDocument, node: SVGElement, chann
   } else {
     const paint = newVectorElement(document, ink.kind === "radial" ? "radialGradient" : "linearGradient");
     const chain = old && gradientChain(document, old);
-    if (chain && gradientKind(chain) === ink.kind) {
+    if (ink.kind === "radial" && at) {
+      paint.setAttribute("gradientUnits", "userSpaceOnUse");
+      const dx = Math.max(Math.abs(at.x - bounds.x), Math.abs(at.x - bounds.x - bounds.width));
+      const dy = Math.max(Math.abs(at.y - bounds.y), Math.abs(at.y - bounds.y - bounds.height));
+      for (const [name, value] of Object.entries({ cx: at.x, cy: at.y, r: Math.max(0.01, Math.hypot(dx, dy)) })) {
+        paint.setAttribute(name, String(value));
+      }
+    } else if (chain && gradientKind(chain) === ink.kind) {
       for (const name of coordinates) {
         const value = gradientAttribute(chain, name);
         if (value) paint.setAttribute(name, value);
@@ -185,10 +193,11 @@ export function readVectorSelectionStyle(document: VectorDocument, objects: read
   };
 }
 
-export function applyVectorSelectionStyle(document: VectorDocument, objects: readonly VectorObject[], patch: VectorStylePatch, pivot: VectorPoint, resolution: number) {
+export function applyVectorSelectionStyle(document: VectorDocument, objects: readonly VectorObject[], patch: VectorStylePatch, placement: VectorPlacement, at?: VectorPoint) {
   if (!objects.length) return null;
   const draft = copyVector(document);
   let changed = false;
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
   const elements = objects.map(({ element }) => {
     let source: Element = element;
     const route: number[] = [];
@@ -211,11 +220,28 @@ export function applyVectorSelectionStyle(document: VectorDocument, objects: rea
     }
     for (const channel of ["fill", "stroke"] as const) {
       const ink = patch[channel];
-      if (ink === undefined || equalInk(readInk(document, object, channel), ink)) continue;
-      writeVectorInk(draft, element, channel, ink, object.geometry.bounds, object.paint[channel]);
+      if (ink === undefined || (!(at && typeof ink !== "string" && ink.kind === "radial") && equalInk(readInk(document, object, channel), ink))) continue;
+      writeVectorInk(draft, element, channel, ink, object.geometry.bounds, object.paint[channel], at);
       if (channel === "stroke" && (patch.strokeWidth ?? width) === 0) writeVectorStrokeWidth(element, 0, object.paint[strokeOpacity]);
       changed = true;
     }
+    const newWidth = patch.strokeWidth ?? width;
+    const visible = patch.stroke !== undefined ? inkVisible(patch.stroke)
+      : object.paint.stroke !== "none" && object.paint.stroke !== "transparent";
+    if (newWidth > 0 && visible && (patch.stroke !== undefined || newWidth > width)) {
+      const outline = object.geometry.clone({ insert: false });
+      outline.strokeColor = new paper.Color("black");
+      outline.strokeWidth = newWidth;
+      outline.strokeJoin = object.paint["stroke-linejoin"] as typeof outline.strokeJoin;
+      outline.strokeCap = object.paint["stroke-linecap"] as typeof outline.strokeCap;
+      outline.miterLimit = Number(object.paint["stroke-miterlimit"]);
+      const bounds = outline.strokeBounds;
+      for (const point of [bounds.topLeft, bounds.topRight, bounds.bottomLeft, bounds.bottomRight]) {
+        const { x, y } = object.toSource.transformPoint(point);
+        left = Math.min(left, x); top = Math.min(top, y); right = Math.max(right, x); bottom = Math.max(bottom, y);
+      }
+    }
   }
-  return changed ? exportVector(draft, pivot, resolution) : null;
+  const extent = left === Infinity ? undefined : { x: left, y: top, width: right - left, height: bottom - top };
+  return changed ? exportVector(draft, placement, extent) : null;
 }

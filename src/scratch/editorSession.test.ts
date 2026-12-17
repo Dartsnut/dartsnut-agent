@@ -10,6 +10,59 @@ const deferred = <T,>() => {
 };
 
 describe("createEditorSession", () => {
+  it("keeps a completed paint edit ahead of a later rename when preparation needs retry", async () => {
+    const initial = '{"targets":[{"name":"Cat","costumes":[{"name":"Before","md5ext":"old.svg"}]}]}';
+    const paint = initial.replace("old.svg", "new.svg");
+    const renamed = paint.replace("Before", "After");
+    const session = createEditorSession(initial, () => {});
+    const encoding = deferred<void>();
+    let usable = false;
+    let visibleArchive = initial;
+    const write = async (draft: ScratchDraft) => { visibleArchive = draft.projectJson; };
+    const accepted = session.runPaint(async () => {
+      await encoding.promise;
+      if (!usable) throw new Error("temporary prep failure");
+      return session.record(paint, [{ name: "new.svg", bytesBase64: "PHN2Zy8+" }]);
+    });
+    const rename = session.afterPaint(() => session.record(session.current.replace("Before", "After")));
+    const leave = session.flush(write);
+    encoding.resolve();
+    expect(await leave).toBe(false);
+    expect(session.paintError).toBe("temporary prep failure");
+    expect(visibleArchive).toBe(initial);
+
+    usable = true;
+    session.retryPaint();
+    expect(await accepted).toBe(true);
+    await rename;
+    expect(await session.flush(write)).toBe(true);
+    expect(visibleArchive).toBe(renamed);
+    expect(session.undo()).toBe(paint);
+    expect(session.undo()).toBe(initial);
+  });
+
+  it("restores exact bytes from private history after a published archive drops an import", async () => {
+    const initial = '{"targets":[{"sounds":[]}]}';
+    const imported = '{"targets":[{"sounds":[{"md5ext":"hit.wav"}]}]}';
+    const asset = { name: "hit.wav", bytesBase64: "UklGRjAwMDBXQVZF" };
+    const session = createEditorSession(initial, () => {});
+    const members = new Map<string, typeof asset>();
+    const save = async (draft: ScratchDraft) => {
+      const retired = [...members.values()].filter((item) => !draft.projectJson.includes(item.name));
+      for (const item of retired) members.delete(item.name);
+      for (const item of draft.additions) members.set(item.name, item);
+      return retired;
+    };
+    session.record(imported, [asset]);
+    expect(await session.flush(save)).toBe(true);
+    session.undo();
+    expect(await session.flush(save)).toBe(true);
+    expect(members.has(asset.name)).toBe(false);
+    session.redo();
+    expect(await session.flush(save)).toBe(true);
+    expect(members.get(asset.name)).toEqual(asset);
+  });
+
   it("flushes an import and newer scripts after an autosave, then saves undo and redo", async () => {
     const draft = (x: number, hasCostume = false) => JSON.stringify({
       targets: [{ x, costumes: hasCostume ? [{ md5ext: "hero.svg" }] : [] }],

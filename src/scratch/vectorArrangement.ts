@@ -1,11 +1,9 @@
 import type paper from "paper";
-import type { VectorPoint } from "./vectorGeometry";
-import { copyVector, exportVector, newVectorElement, setVectorTransform, UnsafeVectorEdit, vectorTransform, type VectorDocument, type VectorFile } from "./vectorSvg";
+import { copyVector, exportVector, newVectorElement, setVectorTransform, UnsafeVectorEdit, vectorTransform, type VectorDocument, type VectorFile, type VectorPlacement } from "./vectorSvg";
 import { selectionBounds, transformedBounds, type VectorBox, type VectorSelectionItem } from "./vectorSelectionGeometry";
 
 export type Arrangement = "group" | "ungroup" | "forward" | "backward" | "front" | "back" | "delete";
 export type VectorSelectionRevision = { file: VectorFile; indices: number[]; bounds?: VectorBox };
-export type VectorPlacement = { pivot: VectorPoint; resolution: number };
 export type VectorClipboard = { nodes: SVGElement[]; dependencies: SVGElement[]; bounds: VectorBox; placement: VectorPlacement };
 export type SelectionTransform = (matrix: DOMMatrixReadOnly) => VectorSelectionRevision | null;
 
@@ -28,7 +26,7 @@ function transformOf(node: SVGElement): DOMMatrix {
 function finish(draft: VectorDocument, selected: readonly SVGElement[], placement: VectorPlacement): VectorSelectionRevision {
   const set = new Set<Element>(selected);
   return {
-    file: exportVector(draft, placement.pivot, placement.resolution),
+    file: exportVector(draft, placement),
     indices: Array.from(draft.root.children).flatMap((node, index) => set.has(node) ? [index] : []),
   };
 }
@@ -39,7 +37,7 @@ function reusableDraft(draft: VectorDocument, selected: readonly SVGElement[], p
   const set = new Set<Element>(selected);
   const indices = Array.from(root.children).flatMap((node, index) => set.has(node) ? [index] : []);
   return (bounds: VectorBox | undefined): VectorSelectionRevision => {
-    const file = exportVector(draft, placement.pivot, placement.resolution, bounds);
+    const file = exportVector(draft, placement, bounds);
     if (file.placement) for (const [name, value] of viewport) {
       if (value === null) root.removeAttribute(name);
       else root.setAttribute(name, value);
@@ -80,6 +78,20 @@ function protectReferences(root: SVGSVGElement, removed: readonly SVGElement[], 
     && [...references(node)].some((id) => ids.has(id)))) {
     throw new UnsafeVectorEdit("Other SVG artwork refers to this selection. This change would also change that artwork.");
   }
+}
+
+export function reorderLayers<T>(layers: readonly T[], chosen: ReadonlySet<T>, action: "front" | "back" | "forward" | "backward"): T[] {
+  const ordered = layers.slice();
+  if (action === "front" || action === "back") {
+    const rest = ordered.filter((layer) => !chosen.has(layer));
+    const selected = ordered.filter((layer) => chosen.has(layer));
+    return action === "front" ? [...rest, ...selected] : [...selected, ...rest];
+  }
+  const step = action === "forward" ? 1 : -1;
+  for (let i = step === 1 ? ordered.length - 2 : 1; i >= 0 && i < ordered.length; i -= step) {
+    if (chosen.has(ordered[i]) && !chosen.has(ordered[i + step])) [ordered[i], ordered[i + step]] = [ordered[i + step], ordered[i]];
+  }
+  return ordered;
 }
 
 export function arrangeSelection(document: VectorDocument, items: readonly VectorSelectionItem[], action: Arrangement, placement: VectorPlacement): VectorSelectionRevision | null {
@@ -126,17 +138,7 @@ export function arrangeSelection(document: VectorDocument, items: readonly Vecto
   }
 
   const layers = Array.from(root.children).filter((node) => node.namespaceURI === root.namespaceURI && !structural.test(node.localName));
-  const chosen = new Set<Element>(selected);
-  let ordered = layers.slice();
-  if (action === "front" || action === "back") {
-    const rest = ordered.filter((node) => !chosen.has(node));
-    ordered = action === "front" ? [...rest, ...selected] : [...selected, ...rest];
-  } else {
-    const step = action === "forward" ? 1 : -1;
-    for (let i = step === 1 ? ordered.length - 2 : 1; i >= 0 && i < ordered.length; i -= step) {
-      if (chosen.has(ordered[i]) && !chosen.has(ordered[i + step])) [ordered[i], ordered[i + step]] = [ordered[i + step], ordered[i]];
-    }
-  }
+  const ordered = reorderLayers(layers, new Set<Element>(selected), action);
   if (ordered.every((node, i) => node === layers[i])) return null;
   const slots = layers.map((node) => {
     const marker = root.ownerDocument.createComment("");

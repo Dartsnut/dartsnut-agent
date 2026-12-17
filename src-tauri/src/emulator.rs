@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc as std_mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
@@ -1437,58 +1437,24 @@ impl EmulatorCore {
             .ok_or_else(|| "No frame available yet for screenshot capture".to_owned())?;
         let timestamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
         let mut dir = self.capture_dir()?;
-        let (surface, width, height) = resize_rgb(
-            frame,
-            self.frame_width,
-            [0, 0, self.frame_width, self.frame_height],
-            zoom,
+        let mockup = build_capture_canvas(frame, self.frame_width, self.frame_height, &self.workspace_root);
+        let write = |dir: &Path| save_screenshot_images(
+            dir, &self.capture_base_name, &timestamp, (self.frame_width, self.frame_height), zoom, frame, &mockup,
         );
-        let path = dir.join(format!(
-            "{}_surface_{timestamp}.png",
-            self.capture_base_name
-        ));
-        let hardware = dir.join(format!("{}_{}.png", self.capture_base_name, timestamp));
-        let mockup = build_capture_canvas(
-            frame,
-            self.frame_width,
-            self.frame_height,
-            &self.workspace_root,
-        );
-        if let Err(first_error) = save_rgb_png(&path, &surface, width, height)
-            .and_then(|_| save_rgb_png(&hardware, &mockup, CAPTURE_WIDTH, CAPTURE_HEIGHT))
-        {
-            let fallback = self.workspace_root.join("capture");
-            let _ = fs::remove_file(&path);
-            let _ = fs::remove_file(&hardware);
-            if dir != fallback {
+        let names = match write(&dir) {
+            Ok(names) => names,
+            Err(first_error) => {
+                let fallback = self.workspace_root.join("capture");
+                if dir == fallback {
+                    return Err(first_error);
+                }
                 fs::create_dir_all(&fallback).map_err(|_| first_error.clone())?;
                 dir = fallback;
-                let fallback_surface = dir.join(format!(
-                    "{}_surface_{timestamp}.png",
-                    self.capture_base_name
-                ));
-                let fallback_hardware =
-                    dir.join(format!("{}_{}.png", self.capture_base_name, timestamp));
-                save_rgb_png(&fallback_surface, &surface, width, height)
-                    .and_then(|_| {
-                        save_rgb_png(&fallback_hardware, &mockup, CAPTURE_WIDTH, CAPTURE_HEIGHT)
-                    })
-                    .map_err(|_| first_error)?;
-            } else {
-                return Err(first_error);
+                write(&dir).map_err(|_| first_error)?
             }
-        }
-        let path = dir.join(format!(
-            "{}_surface_{timestamp}.png",
-            self.capture_base_name
-        ));
-        let hardware = dir.join(format!("{}_{}.png", self.capture_base_name, timestamp));
+        };
         self.state.last_capture_path = Some(dir.to_string_lossy().into_owned());
-        self.state.status = format!(
-            "Screenshot captured: {}, {}",
-            hardware.file_name().unwrap_or_default().to_string_lossy(),
-            path.file_name().unwrap_or_default().to_string_lossy()
-        );
+        self.state.status = format!("Screenshot captured: {}", names.join(", "));
         Ok(())
     }
 
@@ -1724,8 +1690,56 @@ fn resize_rgb(
     (Cow::Owned(output), output_width, output_height)
 }
 
+fn save_screenshot_images(
+    dir: &Path,
+    name: &str,
+    timestamp: &str,
+    size: (usize, usize),
+    zoom: u32,
+    frame: &[u8],
+    hardware: &[u8],
+) -> Result<Vec<String>, String> {
+    let (width, height) = size;
+    let mut names = vec![format!("{name}_{timestamp}.png"), format!("{name}_surface_{timestamp}.png")];
+    let write = (|| {
+        save_rgb_png(&dir.join(&names[0]), hardware, CAPTURE_WIDTH, CAPTURE_HEIGHT)?;
+        save_rgb_png(&dir.join(&names[1]), frame, width, height)?;
+        if zoom > 1 {
+            names.push(format!("{name}_presentation_{zoom}x_{timestamp}.png"));
+            let (scaled, width, height) = resize_rgb(frame, width, [0, 0, width, height], zoom);
+            save_rgb_png(&dir.join(&names[2]), &scaled, width, height)?;
+        }
+        Ok(())
+    })();
+    if write.is_err() {
+        for name in &names {
+            let _ = fs::remove_file(dir.join(name));
+        }
+    }
+    write.map(|()| names)
+}
+
 const CAPTURE_WIDTH: usize = 588;
 const CAPTURE_HEIGHT: usize = 800;
+
+#[derive(Deserialize)]
+struct PixelRect {
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+}
+
+#[derive(Deserialize)]
+struct PanelCalibration {
+    main: PixelRect,
+    bottom: PixelRect,
+}
+
+static PANEL_CALIBRATION: LazyLock<PanelCalibration> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../packages/emulator-protocol/src/panelCalibration.json"))
+        .expect("valid built-in panel calibration")
+});
 
 struct CapturePanel {
     source: [usize; 4],
@@ -1734,18 +1748,18 @@ struct CapturePanel {
 
 fn capture_panels(width: usize, height: usize) -> impl Iterator<Item = CapturePanel> {
     let game = (width, height) == (128, 160);
+    let calibration = &PANEL_CALIBRATION;
+    let PixelRect { x, y, width: hardware_width, height: hardware_height } = calibration.main;
     let main = CapturePanel {
         source: [0, 0, width, if game { 128 } else { height }],
         hardware: [
-            38,
-            38,
-            512,
-            if (width, height) == (128, 64) { 256 } else { 512 },
+            x, y, hardware_width,
+            if (width, height) == (128, 64) { hardware_height / 2 } else { hardware_height },
         ],
     };
-    let bottom = |y| CapturePanel {
-        source: [0, y, 64, 32],
-        hardware: [123, 601, 342, 176],
+    let bottom = |source_y| {
+        let PixelRect { x, y, width, height } = calibration.bottom;
+        CapturePanel { source: [0, source_y, 64, 32], hardware: [x, y, width, height] }
     };
     let (first, second) = match (width, height) {
         (128, 160) => (main, Some(bottom(128))),
@@ -2221,9 +2235,11 @@ mod tests {
 
     #[test]
     fn capture_hardware_places_native_panels() {
+        let dir = std::env::temp_dir().join(format!("dartsnut-overlay-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
         for (width, height) in [(128, 64), (128, 128), (64, 32), (128, 160)] {
             let frame = marked_frame(width, height);
-            let capture = build_capture_canvas(&frame, width, height, Path::new("missing-overlay"));
+            let capture = build_capture_canvas(&frame, width, height, &dir);
             let at = |x, y| pixel(&capture, 588, x, y);
             assert_eq!(at(44, 56), if width == 128 { RED } else { BLACK });
             assert_eq!(at(44, 48), BLACK, "do not double the marker's y coordinate");
@@ -2236,21 +2252,27 @@ mod tests {
             assert_eq!(at(448, 771), if height == 160 { BLUE } else { BLACK });
             assert!(!capture.chunks_exact(3).any(|p| p[0] != 0 && p[2] != 0));
         }
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]
     fn capture_raw_surface_keeps_hidden_footer() {
+        let dir = std::env::temp_dir().join(format!("dartsnut-png-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
         for (width, height) in [(128, 64), (128, 128), (64, 32), (128, 160)] {
             let frame = marked_frame(width, height);
-            let (raw, w, h) = resize_rgb(&frame, width, [0, 0, width, height], 2);
-            assert_eq!((w, h), (2 * width, 2 * height));
-            assert_eq!(pixel(&raw, w, 3, 9), RED);
-            if height == 160 {
-                assert_eq!(pixel(&raw, w, 2, 258), GREEN);
-                assert_eq!(pixel(&raw, w, 120, 316), BLUE);
-                assert_eq!(pixel(&raw, w, 254, 316), MAGENTA);
-            }
+            let hardware = build_capture_canvas(&frame, width, height, &dir);
+            save_screenshot_images(&dir, "game", "now", (width, height), 2, &frame, &hardware).unwrap();
+            let png = |name| png::Decoder::new(io::BufReader::new(fs::File::open(dir.join(name)).unwrap())).read_info().unwrap();
+            let mut raw = png("game_surface_now.png");
+            assert_eq!((raw.info().width, raw.info().height), (width as u32, height as u32));
+            let mut pixels = vec![0; frame.len()];
+            raw.next_frame(&mut pixels).unwrap();
+            assert_eq!(pixels, frame, "the native file retains every source pixel");
+            let presentation = png("game_presentation_2x_now.png");
+            assert_eq!((presentation.info().width, presentation.info().height), (2 * width as u32, 2 * height as u32));
         }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -25,6 +25,7 @@ import {
   type CommunityApiFailure
 } from "./CommunityErrorSnackbar";
 import { cn } from "./cn";
+import { defaultForm, emptyWorkspace, refreshCommunityDraft, type PublishForm } from "./communityDraft";
 import { mergeCommunityVersionHistory, isSameCommunityVersion } from "./communityVersionHistory";
 import { tauriClient } from "./lib/tauriClient";
 
@@ -33,6 +34,7 @@ export type MyGamesPanelProps = {
   communitySession: CommunitySessionInfo;
   communitySessionVersion: number;
   communityWorkspaceRefreshKey: string;
+  communityTargetRevision: number;
   onCommunitySessionChange: () => Promise<void>;
   onAuthRequired: () => void;
   onSubmitProgress: (progress: CommunitySubmitProgress | null) => void;
@@ -48,49 +50,11 @@ type StagedImage = {
   existingUrl?: string;
 };
 
-type PublishForm = {
-  appName: string;
-  appId: string;
-  categoryId: string;
-  minPersonal: string;
-  maxPersonal: string;
-  controlValues: string[];
-  widgetSize: string;
-  version: string;
-  description: string;
-  fields: string;
-};
-
 type ApiErrorSnackbarState = { message: string; detail?: string };
 type VersionConflictState = { currentVersion: string; nextVersion: string };
 
-const emptyWorkspace: CommunityWorkspaceDefaults = {
-  eligible: false,
-  appId: "",
-  projectType: null,
-  appName: "",
-  version: "",
-  description: "",
-  widgetSize: ""
-};
-
 const inputClass = "ui-input h-10 min-h-10 w-full px-3 py-0 leading-none";
 const textAreaClass = "ui-input min-h-24 w-full resize-none px-3 py-2 leading-relaxed";
-
-function defaultForm(workspace: CommunityWorkspaceDefaults = emptyWorkspace): PublishForm {
-  return {
-    appName: workspace.appName || workspace.appId || "",
-    appId: workspace.appId || "",
-    categoryId: "",
-    minPersonal: "",
-    maxPersonal: "",
-    controlValues: [],
-    widgetSize: workspace.widgetSize || "",
-    version: workspace.version || "1.0.0",
-    description: workspace.description || "",
-    fields: ""
-  };
-}
 
 function projectKey(project: Pick<CommunityAppSummary, "projectType" | "id">): string {
   return `${project.projectType}:${String(project.id)}`;
@@ -144,6 +108,7 @@ export const MyGamesPanel = memo(function MyGamesPanel({
   communitySession,
   communitySessionVersion,
   communityWorkspaceRefreshKey,
+  communityTargetRevision,
   onCommunitySessionChange,
   onAuthRequired,
   onSubmitProgress,
@@ -207,8 +172,8 @@ export const MyGamesPanel = memo(function MyGamesPanel({
   }, [apps, currentWorkspaceProject]);
 
   const submissionProject = screen === "submit" ? selectedProject : null;
-  const submissionType = submissionProject?.projectType || workspace.projectType;
-  const isNewProject = !submissionProject;
+  const submissionType = workspace.projectType ?? submissionProject?.projectType ?? null;
+  const isNewProject = selectedProjectKey === null;
   const isWidget = submissionType === "widget";
   const isScratch = Boolean(workspace.scratchRunTarget);
   const usesSelectedWidgetSize = isScratch && isWidget;
@@ -272,7 +237,11 @@ export const MyGamesPanel = memo(function MyGamesPanel({
 
   const loadPublishOptions = useCallback(async () => {
     const request = ++publishOptionsRequestRef.current;
-    if (!active || !api.communityGetPublishOptions || (!communitySession.loggedIn && isCommunityAuthSkippedForSession())) {
+    if (!active) {
+      setLoading(false);
+      return;
+    }
+    if (!api.communityGetPublishOptions || (!communitySession.loggedIn && isCommunityAuthSkippedForSession())) {
       setLoading(false);
       setApps([]);
       setWorkspace(emptyWorkspace);
@@ -292,7 +261,6 @@ export const MyGamesPanel = memo(function MyGamesPanel({
         return;
       }
       const nextApps = [...res.games, ...res.widgets];
-      const currentProject = nextApps.find((project) => communityProjectMatchesWorkspace(project, res.workspace)) || null;
       setApps(nextApps);
       setWorkspace(res.workspace);
       setGameCategories(res.gameCategories);
@@ -300,29 +268,11 @@ export const MyGamesPanel = memo(function MyGamesPanel({
       setGameControls(res.gameControls);
       setWidgetControls(res.widgetControls);
       setWidgetSizes(res.widgetSizes);
-      setSelectedProjectKey((current) => {
-        if (current && nextApps.some((project) => projectKey(project) === current)) return current;
-        return currentProject ? projectKey(currentProject) : null;
-      });
-      setForm((current) => {
-        const base = defaultForm(res.workspace);
-        const projectType = res.workspace.projectType;
-        const nextCategories = projectType === "widget" ? res.widgetCategories : res.gameCategories;
-        const nextControls = projectType === "widget" ? res.widgetControls : res.gameControls;
-        const sameWorkspace = current.appId === base.appId;
-        const matchingControls = sameWorkspace
-          ? current.controlValues.filter((value) => nextControls.some((control) => control.value === value))
-          : [];
-        return {
-          ...(sameWorkspace ? current : base),
-          categoryId: sameWorkspace && nextCategories.some((category) => String(category.id) === current.categoryId)
-            ? current.categoryId : String(nextCategories[0]?.id || ""),
-          controlValues: matchingControls.length ? matchingControls : nextControls[0]?.value ? [nextControls[0].value] : [],
-          widgetSize: res.workspace.scratchRunTarget
-            ? base.widgetSize
-            : (sameWorkspace && current.widgetSize) || base.widgetSize || String(res.widgetSizes[0]?.value || "")
-        };
-      });
+      const widget = res.workspace.projectType === "widget";
+      setForm((current) => refreshCommunityDraft(
+        current, res.workspace, widget ? res.widgetCategories : res.gameCategories,
+        widget ? res.widgetControls : res.gameControls, res.widgetSizes,
+      ));
     } catch (cause) {
       if (request !== publishOptionsRequestRef.current) return;
       setApps([]);
@@ -335,7 +285,7 @@ export const MyGamesPanel = memo(function MyGamesPanel({
 
   useEffect(() => {
     void loadPublishOptions();
-  }, [loadPublishOptions, communitySessionVersion, communityWorkspaceRefreshKey]);
+  }, [loadPublishOptions, communitySessionVersion, communityWorkspaceRefreshKey, communityTargetRevision]);
 
   useEffect(() => {
     if (lastWorkspaceRefreshKeyRef.current === communityWorkspaceRefreshKey) return;
@@ -347,6 +297,7 @@ export const MyGamesPanel = memo(function MyGamesPanel({
     setWorkspace(emptyWorkspace);
     setForm(defaultForm());
     setScreen("portfolio");
+    setSelectedProjectKey(null);
     setError(null);
     setNotice(null);
     setApiErrorSnackbar(null);

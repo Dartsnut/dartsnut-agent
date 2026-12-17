@@ -1,3 +1,6 @@
+import type { ScratchRunTarget } from "@dartsnut/desktop-contracts";
+import calibration from "./panelCalibration.json";
+
 export type EmulatorCommand =
   | { type: "set_path"; path: string }
   | { type: "set_params"; params: Record<string, unknown> }
@@ -78,7 +81,7 @@ export type EmulatorStateSnapshot = {
   audioMuted: boolean;
   lastError?: string;
   scratchSetupError?: string;
-  scratchRunTarget?: string;
+  scratchRunTarget?: ScratchRunTarget;
   lastCapturePath?: string | null;
   gifRecording?: boolean;
   gifSaving?: boolean;
@@ -432,7 +435,7 @@ function summarizeRect(frameBytes: Uint8Array, frameWidth: number, rect: Emulato
   };
 }
 
-export const EMULATOR_MAIN_PANEL_RECT = { x: 38, y: 38, width: 512, height: 512 } as const;
+export const EMULATOR_MAIN_PANEL_RECT = calibration.main;
 
 const MAIN_PANEL = {
   id: "main",
@@ -445,7 +448,7 @@ const BOTTOM_PANEL = {
   id: "secondary",
   label: "Secondary 64x32 panel",
   sourceRect: { x: 0, y: 0, width: 64, height: 32 },
-  hardwareRect: { x: 123, y: 601, width: 342, height: 176 },
+  hardwareRect: calibration.bottom,
 } as const;
 
 // Crop in the original frame's coordinates; hardware rectangles are calibrated to PixelDarts.png.
@@ -459,7 +462,7 @@ const EMULATOR_PANEL_PLACEMENTS = {
     ...MAIN_PANEL,
     label: "Main 128x64 surface on 128x128 panel",
     sourceRect: { ...MAIN_PANEL.sourceRect, height: 64 },
-    hardwareRect: { ...EMULATOR_MAIN_PANEL_RECT, height: 256 },
+    hardwareRect: { ...EMULATOR_MAIN_PANEL_RECT, height: EMULATOR_MAIN_PANEL_RECT.height / 2 },
   }],
   "64x32": [BOTTOM_PANEL],
   surface: [],

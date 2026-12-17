@@ -6,10 +6,11 @@ const svgNamespace = "http://www.w3.org/2000/svg";
 const numberPattern = /[-+]?(?:\d*\.\d+|\d+\.?\d*)(?:[eE][-+]?\d+)?/g;
 const staticLinks = /^(?:#[\w:.-]+|data:image\/(?:png|jpeg|gif|bmp|webp);base64,[A-Za-z0-9+/=\s]+)$/i;
 const activeNode = /^(?:script|foreignObject|style|animate.*|set|discard|audio|video|iframe|object|embed)$/i;
-const activeAttribute = (attribute: Attr) => {
+const activeAttribute = (attribute: Attr, localImages?: ReadonlyMap<string, string>) => {
   const { localName, name, value } = attribute;
   if (/^on/i.test(name) || /^(xml:base|src|srcset)$/i.test(name)) return true;
-  if (localName === "href") return !staticLinks.test(value.trim());
+  if (localName === "href") return !staticLinks.test(value.trim())
+    && !(attribute.ownerElement?.localName === "image" && localImages?.has(value.trim()));
   if (localName === "style" && /[\\@]|\/\*/.test(value)) return true;
   return /url\s*\(/i.test(value.replace(/url\(\s*(['"]?)#[\w:.-]+\1\s*\)/gi, ""));
 };
@@ -26,6 +27,7 @@ export type VectorDocument = Readonly<{
 
 type SourceBox = { x: number; y: number; width: number; height: number };
 export type VectorFile = { xml: string; placement?: ScratchArtworkPlacement };
+export type VectorPlacement = { pivot: VectorPoint; resolution: number };
 
 function svgNumbers(value: string) {
   return value.match(numberPattern)?.map(Number) ?? [];
@@ -44,8 +46,7 @@ function viewBoxMapping(root: SVGSVGElement, { width, height }: ArtworkSize): DO
 }
 
 /** Parse as XML only. Neither this tree nor any of its children may be mounted in the app. */
-export function readVector(bytesBase64: string, sourceSize: ArtworkSize): VectorDocument {
-  const xml = new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(bytesBase64), (char) => char.charCodeAt(0)));
+export function readVectorXml(xml: string, sourceSize: ArtworkSize, localImages?: ReadonlyMap<string, string>): VectorDocument {
   // Refuse DTDs without asking the parser to resolve any entity declarations.
   const cleaned = xml.replace(/<!DOCTYPE(?:[^>'"\[]|"[^"]*"|'[^']*'|\[[\s\S]*?\])*>/gi, "");
   const document = new DOMParser().parseFromString(cleaned, "image/svg+xml");
@@ -55,8 +56,13 @@ export function readVector(bytesBase64: string, sourceSize: ArtworkSize): Vector
   }
   const elements = [root, ...root.querySelectorAll("*")];
   const hasActiveContent = cleaned !== xml || Boolean(document.createTreeWalker(document, NodeFilter.SHOW_PROCESSING_INSTRUCTION).nextNode())
-    || elements.some((element) => activeNode.test(element.localName) || Array.from(element.attributes).some(activeAttribute));
+    || elements.some((element) => activeNode.test(element.localName) || Array.from(element.attributes).some((attr) => activeAttribute(attr, localImages)));
   return { root: root as unknown as SVGSVGElement, sourceSize, toSource: viewBoxMapping(root as unknown as SVGSVGElement, sourceSize), hasActiveContent };
+}
+
+export function readVector(bytesBase64: string, sourceSize: ArtworkSize, localImages?: ReadonlyMap<string, string>): VectorDocument {
+  const xml = new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(bytesBase64), (char) => char.charCodeAt(0)));
+  return readVectorXml(xml, sourceSize, localImages);
 }
 
 export function newVectorElement<K extends keyof SVGElementTagNameMap>(document: VectorDocument, name: K): SVGElementTagNameMap[K] {
@@ -104,7 +110,7 @@ export function svgText(root: SVGSVGElement) {
 }
 
 /** Set a changed entry only; do not shift authored stage placement when adding margin. */
-export function exportVector(document: VectorDocument, pivot: VectorPoint, resolution: number, extent?: SourceBox): VectorFile {
+export function exportVector(document: VectorDocument, { pivot, resolution }: VectorPlacement, extent?: SourceBox): VectorFile {
   if (document.hasActiveContent) throw new UnsafeVectorEdit("Create an editable copy before changing this SVG.");
   const { width, height } = document.sourceSize;
   const left = extent ? Math.min(0, Math.floor(extent.x)) : 0;

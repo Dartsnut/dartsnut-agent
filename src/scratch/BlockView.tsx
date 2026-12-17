@@ -6,7 +6,7 @@ import { fieldText, inputValue, proccodeOf, stackFrom, substack, uncoveredShadow
 import type { BlockArgument, CategoryColour } from "./vocabulary";
 import { blockDefinition, categoryColour, isNoop, menuLabel, valueConnectionKind } from "./vocabulary";
 import { paletteBlockSpec } from "./paletteDefaults";
-import { widgetBlockNotice, widgetMenuChoices, widgetOpcodeNotice, type BlockNotice } from "./blockRestrictions";
+import { NOOP_NOTICE, scriptBlockNotice, widgetMenuChoices, type BlockNotice } from "./blockRestrictions";
 import type { NewBlock } from "./edit";
 import greenFlag from "./media/green-flag.svg";
 import repeatArrow from "./media/repeat.svg";
@@ -68,15 +68,6 @@ export interface BlockEditor {
 export const EditorContext = createContext<BlockEditor | null>(null);
 
 export const WidgetSpritesContext = createContext<readonly string[] | null>(null);
-const NOOP_NOTICE = { label: "noop", reason: "The device skips blocks marked noop. They stay in the project." };
-
-export function scriptBlockNotice(target: ScratchTarget, block: ScratchBlock, widget: boolean): BlockNotice | undefined {
-  // A shadow is part of the block that owns it, not executed on its own.
-  if (block.shadow) return;
-  if (isNoop(block.opcode)) return NOOP_NOTICE;
-  if (widget) return widgetOpcodeNotice(block.opcode, blockDefinition(block.opcode)?.category) ?? widgetBlockNotice(target, block);
-}
-
 function colourStyle(colour: CategoryColour): React.CSSProperties {
   return {
     "--sb-fill": colour.primary,

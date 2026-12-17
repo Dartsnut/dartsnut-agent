@@ -2283,7 +2283,8 @@ fn community_submission_archive(root: &Path, request: &Value) -> Result<(String,
             }
             // Only release metadata goes to the uploader. The firmware owns launch files.
             let conf = serde_json::to_vec(&conf).map_err(|error| error.to_string())?;
-            let archive = create_scratch_community_archive(&path, &conf)
+            let name = path.file_name().ok_or("Unsupported Scratch archive name for submission")?;
+            let archive = create_scratch_community_archive(root, name, &conf)
                 .map_err(|error| error.to_string())?;
             Ok((app_id, archive))
         }
@@ -2961,10 +2962,18 @@ mod tests {
     fn python_sideload_keeps_the_configured_size_and_params() {
         use crate::deploy::sideload::{send_launch, SideloadPayload};
 
+        #[cfg(unix)]
+        use base64::Engine as _;
+
         let root =
             std::env::temp_dir().join(format!("dartsnut-deploy-python-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("main.py"), b"print('ok')\n").unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::write(root.join("art.png"), b"a local asset").unwrap();
+            std::os::unix::fs::symlink("art.png", root.join("alias.png")).unwrap();
+        }
         for (conf, app_id, size, params) in [
             (json!({"appId":"clock","size":[64,32]}), "clock", [64, 32], json!({"colour":"red"})),
             (json!({"appId":"pong","type":"game"}), "pong", [128, 160], json!({})),
@@ -2987,6 +2996,14 @@ mod tests {
             .unwrap();
             assert!(messages.iter().any(|message| message["relative_path"] == "main.py"));
             assert!(messages.iter().any(|message| message["relative_path"] == "conf.json"));
+            #[cfg(unix)]
+            {
+                let alias = messages.iter().find(|message| message["relative_path"] == "alias.png").unwrap();
+                assert_eq!(
+                    base64::engine::general_purpose::STANDARD.decode(alias["file_data"].as_str().unwrap()).unwrap(),
+                    b"a local asset",
+                );
+            }
             assert_eq!(messages.last(), Some(&json!({
                 "action":"sideload_start", "session_id":"preview", "app_id":app_id,
                 "size":size, "params":params

@@ -98,6 +98,10 @@ importers:
         version: 3.2.4(@types/debug@4.1.13)(@types/node@22.19.17)(jiti@2.7.0)(lightningcss@1.32.0)(supports-color@8.1.1)
 
   packages/emulator-protocol:
+    dependencies:
+      '@dartsnut/desktop-contracts':
+        specifier: workspace:*
+        version: link:../desktop-contracts
     devDependencies:
       vitest:
         specifier: ^3.1.3

@@ -32,7 +32,7 @@ fn local_svg_style(style: &str) -> bool {
 }
 
 /// Imported SVG remains editable XML, but must also be safe when opened as a standalone export.
-pub(crate) fn validate_svg(bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn validate_svg(bytes: &[u8], archive_images: bool) -> Result<(), String> {
     let mut reader = Reader::from_reader(bytes);
     let mut depth = 0;
     let mut root = false;
@@ -62,8 +62,13 @@ pub(crate) fn validate_svg(bytes: &[u8]) -> Result<(), String> {
                     let attribute = attribute.map_err(|error| error.to_string())?;
                     let key = attribute.key.local_name().as_ref().to_ascii_lowercase();
                     let value = attribute.unescape_value().map_err(|error| error.to_string())?;
+                    let image_member = archive_images && name == b"image" && key == b"href"
+                        && !value.contains(['%', '?', '#'])
+                        && member_name(value.trim()).is_some_and(|member| member == value.trim())
+                        && value.trim().rsplit('.').next().is_some_and(|ext|
+                            ["png", "jpg", "jpeg", "gif", "bmp"].iter().any(|kind| ext.eq_ignore_ascii_case(kind)));
                     if key.starts_with(b"on") || attribute.key.as_ref() == b"xml:base"
-                        || (matches!(key.as_slice(), b"href" | b"src") && !local_svg_reference(&value))
+                        || (matches!(key.as_slice(), b"href" | b"src") && !image_member && !local_svg_reference(&value))
                         || ((key.as_slice() == b"xmlns" || attribute.key.as_ref().starts_with(b"xmlns:")) && value == "http://www.w3.org/1999/xhtml")
                         || !local_svg_style(&value)
                     {
@@ -189,7 +194,7 @@ fn remap_assets<'a>(
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 if format == "svg" {
-                    validate_svg(bytes)?;
+                    validate_svg(bytes, false)?;
                 }
                 let hash = format!("{:x}", Sha256::digest(bytes));
                 let member = format!("{hash}.{format}");
@@ -207,7 +212,9 @@ fn remap_assets<'a>(
 fn valid_sprite_blocks(value: &Value) -> bool {
     value.as_object().is_some_and(|blocks| blocks.values().all(|block| {
         if let Some(compact) = block.as_array() {
-            return compact.first().and_then(Value::as_u64).is_some_and(|kind| (4..=13).contains(&kind));
+            return matches!(compact.first().and_then(Value::as_u64), Some(12 | 13))
+                && compact.get(1).is_some_and(Value::is_string)
+                && compact.get(2).is_some_and(Value::is_string);
         }
         block["opcode"].is_string()
             && ["fields", "inputs"].iter().all(|field| block.get(field).is_none_or(Value::is_object))
@@ -266,7 +273,7 @@ pub async fn prepare_scratch_sprite(payload: Value) -> Result<Value, String> {
 fn export_bytes(format: &str, encoded: &str) -> Result<Vec<u8>, String> {
     let bytes = decode_asset_bytes(encoded)?;
     match format {
-        "svg" => validate_svg(&bytes)?,
+        "svg" => validate_svg(&bytes, false)?,
         "png" => { asset_format("artwork.png", "costume", &bytes)?; }
         _ => return Err("Export requires an SVG or PNG image.".to_owned()),
     }

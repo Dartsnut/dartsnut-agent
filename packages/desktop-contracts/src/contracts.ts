@@ -1,6 +1,8 @@
 import type { ChatMediaAttachment } from "./chatMediaAttachments";
 import type { AgentProfileId } from "./agentProfiles";
 
+export type ScratchRunTarget = "128x160" | "128x128" | "128x64" | "64x32";
+
 export type RendererErrorPayload = {
   message: string;
   stack?: string;
@@ -531,7 +533,7 @@ export type CommunityWorkspaceDefaults = {
   version: string;
   description: string;
   widgetSize: string;
-  scratchRunTarget?: string;
+  scratchRunTarget?: ScratchRunTarget;
 };
 
 export type CommunityGetPublishOptionsResponse =
@@ -584,7 +586,7 @@ export type CommunityUploadNativeImageResponse =
 export type CommunitySubmitAppVersionRequest = {
   projectType: ProjectType;
   appSystemId: number | string;
-  scratchRunTarget?: string;
+  scratchRunTarget?: ScratchRunTarget;
   version: string;
   description: string;
   fields?: string;

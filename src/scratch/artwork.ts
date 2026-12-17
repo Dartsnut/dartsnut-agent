@@ -37,7 +37,7 @@ export type ScratchArtwork = {
   readonly identity: ScratchProjectIdentity;
   read: (memberName: string) => Promise<ScratchArtworkSource>;
   append: (targetName: string, file: ArtworkFile) => Promise<string | false>;
-  replace: (entry: ScratchAppearance, file: ArtworkFile, onReplaced?: (memberName: string) => void) => Promise<boolean>;
+  replace: (entry: ScratchAppearance, file: ArtworkFile | (() => Promise<ArtworkFile | null>), onReplaced?: (memberName: string) => void) => Promise<boolean>;
 };
 
 /** Only use as an image source. Never insert an archive SVG into the document. */
@@ -72,9 +72,13 @@ export function createScratchArtwork({ identity, session, getManifest, edit, isL
       }
       const existing = inFlight.get(memberName);
       if (existing) return existing;
-      const loading = read({ ...identity, memberName }).then((result) => {
-        if (!result.ok) throw new Error(result.message || result.reason);
-        return result;
+      const loading = read({ ...identity, memberName }).then(async (result) => {
+        if (result.ok) return result;
+        // An undo/redo may have raced the archive replacement reclaiming this member.
+        const retired = await session.assetAfterSave(memberName);
+        const format = memberName.split(".").pop() ?? "";
+        if (retired && isArtworkFormat(format)) return { bytesBase64: retired.bytesBase64, dataFormat: format };
+        throw new Error(result.message || result.reason);
       }).finally(() => inFlight.delete(memberName));
       inFlight.set(memberName, loading);
       return loading;
@@ -92,17 +96,20 @@ export function createScratchArtwork({ identity, session, getManifest, edit, isL
           const { width, height } = intrinsicArtworkSize(source, await decodeArtworkImage(artworkImageUrl(source)));
           placement = { bitmapResolution: 1, rotationCenterX: width / 2, rotationCenterY: height / 2 };
         }
-        return edit((draft) => {
+        return session.afterPaint(() => edit((draft) => {
           if (!Array.isArray(draft.targets) || !draft.targets.includes(owner) || typeof owner.name !== "string") return false;
           return appendImportedAsset(draft, owner.name, "costume", { ...asset, ...placement });
-        }, additions);
+        }, additions));
       });
     },
     async replace(entry, file, onReplaced) {
       if (isLocked()) return false;
-      return session.runPending(async () => {
-        const { asset, additions } = await stage(file);
-        const replaced = edit((draft) => replaceAppearance(draft, entry, asset, file.placement), additions);
+      let prepared = typeof file === "function" ? undefined : file;
+      return session.runPaint(async () => {
+        prepared ??= typeof file === "function" ? await file() ?? undefined : file;
+        if (!prepared) return true;
+        const { asset, additions } = await stage(prepared);
+        const replaced = edit((draft) => replaceAppearance(draft, entry, asset, prepared?.placement), additions);
         if (replaced) onReplaced?.(asset.md5ext);
         return replaced;
       });

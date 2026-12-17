@@ -18,17 +18,17 @@ const menu = (opcode: string, field: string, name: string) => ({ opcode, fields:
 describe("authored appearances", () => {
   it("renames only the owning sprite’s costume references and updates backdrop references across the project", () => {
     const manifest = project();
-    const costumeMenu = menu("looks_costume", "COSTUME", "Day");
+    const costumeMenu = menu("looks_costume", "COSTUME", "DAY");
     const costumeOther = menu("looks_costume", "COSTUME", "Day");
     const unrelated = menu("event_whenbroadcastreceived", "BROADCAST_OPTION", "Day");
     const backdropMenu = menu("looks_backdrops", "BACKDROP", "Day");
-    const backdropHat = menu("event_whenbackdropswitchesto", "BACKDROP", "Day");
-    const backdropLiteral = { opcode: "looks_switchbackdroptoandwait", inputs: { BACKDROP: [3, "reporter", [10, "Day"]] } };
+    const backdropHat = menu("event_whenbackdropswitchesto", "BACKDROP", " day ");
+    const backdropLiteral = { opcode: "looks_switchbackdroptoandwait", inputs: { BACKDROP: [3, "reporter", [10, "dAy"]] } };
     Object.assign(manifest.targets[1].blocks, { costumeMenu, unrelated, backdropHat });
     Object.assign(manifest.targets[2].blocks, { costumeOther, backdropMenu, backdropLiteral });
-    expect(changeAppearance(manifest, readAppearances(manifest, "Bird").entries[0], { type: "rename", name: "Fly" })).toBe("Fly 2");
+    expect(changeAppearance(manifest, readAppearances(manifest, "Bird").entries[0], { type: "rename", name: "fly" })).toBe("fly 2");
     expect(changeAppearance(manifest, readAppearances(manifest, "Stage").entries[0], { type: "rename", name: "Morning" })).toBe("Morning");
-    expect(costumeMenu.fields.COSTUME).toEqual(["Fly 2", null]);
+    expect(costumeMenu.fields.COSTUME).toEqual(["fly 2", null]);
     expect(costumeOther.fields.COSTUME).toEqual(["Day", null]);
     expect(unrelated.fields.BROADCAST_OPTION).toEqual(["Day", null]);
     expect(backdropMenu.fields.BACKDROP).toEqual(["Morning", null]);

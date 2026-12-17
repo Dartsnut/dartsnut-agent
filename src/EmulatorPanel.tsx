@@ -28,6 +28,7 @@ import {
 } from "./emulatorCapture";
 import {
   canStartOrReloadEmulator,
+  emulatorFrameFeed,
   isRunningProcessWorkspaceMismatch,
   isWidgetConfigForWorkspace,
   resolveEmulatorProjectType,
@@ -169,6 +170,8 @@ export function EmulatorPanel({
   const [captureFolder, setCaptureFolder] = useState<string | null>(null);
   const [venvPrepDisplay, setVenvPrepDisplay] = useState<VenvPrepDisplay>(() => createHiddenVenvPrepDisplay());
   const [frameRenderError, setFrameRenderError] = useState(false);
+  const [deviceActive, setDeviceActive] = useState(false);
+  const [deviceTarget, setDeviceTarget] = useState<ScratchRunTarget>();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const zoomCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const logsBodyRef = useRef<HTMLDivElement | null>(null);
@@ -193,7 +196,8 @@ export function EmulatorPanel({
   const venvPrepDisplayRef = useRef<VenvPrepDisplay>(createHiddenVenvPrepDisplay());
   const venvPrepHideTimerRef = useRef<number | null>(null);
   const stateRef = useRef<EmulatorStateSnapshot>(defaultState);
-  const remoteSideloadActiveRef = useRef(false);
+  const frameFeedRef = useRef<"local" | "device">("local");
+  const latestFrames = useRef<Partial<Record<"local" | "device", EmulatorFrame>>>({});
   const restartFrameWorkerRef = useRef<(() => void) | null>(null);
   const normalizedWidgetType = state.widgetType?.toLowerCase() ?? null;
   const activeProjectType = resolveEmulatorProjectType(
@@ -219,9 +223,9 @@ export function EmulatorPanel({
   // Before the preview starts (or while it restarts), use the workspace's selection.
   // An emulator still running another workspace instead follows that process.
   const selectedTarget = runningProcessWorkspaceMismatch ? undefined : scratchRunTarget;
-  const scratchWidgetPreview = activeProjectType === "scratch" && (selectedTarget
-    ? SCRATCH_RUN_TARGETS[selectedTarget].role === "widget"
-    : (state.scratchRunTarget ?? DEFAULT_SCRATCH_RUN_TARGET) !== DEFAULT_SCRATCH_RUN_TARGET);
+  const scratchWidgetPreview = activeProjectType === "scratch"
+    && SCRATCH_RUN_TARGETS[selectedTarget ?? state.scratchRunTarget ?? DEFAULT_SCRATCH_RUN_TARGET]?.role === "widget";
+  const frameFeed = emulatorFrameFeed(deviceActive, scratchRunTarget, deviceTarget);
   const showDartLegend = activeProjectType === "game" || (activeProjectType === "scratch" && !scratchWidgetPreview);
   const projectKindLabel =
     activeProjectType === "widget"
@@ -416,6 +420,26 @@ export function EmulatorPanel({
     worker.postMessage({ ...job, sequence });
   }
 
+  function enqueueFrame(frame: EmulatorFrame) {
+    const now = performance.now();
+    captureTimesRef.current.push(now);
+    updateNormalizedFps(now);
+    if (!frameWorkerRef.current) return;
+    const job = { ...frame, generation: frameRenderGenerationRef.current };
+    if (workerBusyRef.current) pendingFrameRef.current = job;
+    else postFrameJob(job);
+  }
+
+  useEffect(() => {
+    if (frameFeedRef.current === frameFeed) return;
+    frameFeedRef.current = frameFeed;
+    wipePreviewCanvas();
+    const latest = latestFrames.current[frameFeed];
+    if (latest) enqueueFrame(latest);
+  }, [frameFeed]);
+
+  useEffect(() => { setDeviceTarget(undefined); }, [scratchRunTarget]);
+
   function postPendingFrameJob() {
     const pending = pendingFrameRef.current;
     if (!pending || !frameWorkerRef.current) return;
@@ -572,8 +596,9 @@ export function EmulatorPanel({
           venvPrepHideTimerRef.current = null;
         }, hideDelayMs);
       }
-      if (!remoteSideloadActiveRef.current && !nextState.running && nextState.widgetPath == null) {
-        wipePreviewCanvas();
+      if (!nextState.running && nextState.widgetPath == null) {
+        delete latestFrames.current.local;
+        if (frameFeedRef.current === "local") wipePreviewCanvas();
       }
       const isCaptureComplete =
         typeof nextState.status === "string" &&
@@ -594,43 +619,20 @@ export function EmulatorPanel({
     });
 
     const stopFrame = tauriClient.onEmulatorFrame((frame: EmulatorFrame) => {
-      if (remoteSideloadActiveRef.current || stateRef.current.widgetPath == null) {
-        return;
-      }
-      const now = performance.now();
-      captureTimesRef.current.push(now);
-      updateNormalizedFps(now);
-      if (!frameWorkerRef.current) return;
-      const job: PendingFrameJob = {
-        ...frame,
-        generation: frameRenderGenerationRef.current,
-      };
-      if (workerBusyRef.current) {
-        pendingFrameRef.current = job;
-        return;
-      }
-      postFrameJob(job);
+      if (stateRef.current.widgetPath == null) return;
+      latestFrames.current.local = frame;
+      if (frameFeedRef.current === "local") enqueueFrame(frame);
     });
 
     const stopDeployFrame = tauriClient.onDeployFrame?.((event: DeployFrameEvent) => {
-      remoteSideloadActiveRef.current = event.active;
+      setDeviceActive(event.active);
       if (!event.active) {
-        if (!stateRef.current.running) wipePreviewCanvas();
+        delete latestFrames.current.device;
+        setDeviceTarget(undefined);
         return;
       }
-      const now = performance.now();
-      captureTimesRef.current.push(now);
-      updateNormalizedFps(now);
-      if (!frameWorkerRef.current) return;
-      const job: PendingFrameJob = {
-        ...event.frame,
-        generation: frameRenderGenerationRef.current,
-      };
-      if (workerBusyRef.current) {
-        pendingFrameRef.current = job;
-        return;
-      }
-      postFrameJob(job);
+      latestFrames.current.device = event.frame;
+      if (frameFeedRef.current === "device") enqueueFrame(event.frame);
     });
 
     const stopLog = tauriClient.onEmulatorLog((entry: EmulatorLogEntry) => {
@@ -845,6 +847,12 @@ export function EmulatorPanel({
 
   return (
     <section className="flex h-full min-h-0 flex-col bg-[var(--color-emulator-bg)] text-[var(--color-emulator-text)]">
+      {deviceActive && scratchRunTarget && (
+        <div className="flex shrink-0 items-center gap-1 px-2 py-1" role="group" aria-label="Emulator frame source">
+          <button type="button" className={emuToolbarBtn} aria-pressed={frameFeed === "local"} onClick={() => setDeviceTarget(undefined)}>Local preview</button>
+          <button type="button" className={emuToolbarBtn} aria-pressed={frameFeed === "device"} onClick={() => setDeviceTarget(scratchRunTarget)}>Device feed</button>
+        </div>
+      )}
       {showWorkspaceFault && workspaceFaultReason ? (
         <WorkspaceFaultLabel
           reason={workspaceFaultReason}

@@ -1,6 +1,6 @@
 import { createBitmapFrame, type BitmapBounds, type BitmapFrame, type BitmapPoint } from "./bitmapPaint";
 
-export type BitmapCorner = "nw" | "ne" | "sw" | "se";
+export type BitmapHandle = "nw" | "n" | "ne" | "e" | "sw" | "s" | "se" | "w";
 
 export function marqueeBounds(a: BitmapPoint, b: BitmapPoint, image: BitmapBounds): BitmapBounds | undefined {
   const x = Math.max(image.x, Math.floor(Math.min(a.x, b.x)));
@@ -28,14 +28,14 @@ export function scaleBitmap(patch: BitmapFrame, bounds: BitmapBounds, flipX = fa
   return frame;
 }
 
-export function resizeBitmap(patch: BitmapFrame, corner: BitmapCorner, delta: BitmapPoint, constrain: boolean, centre: boolean) {
-  const { x, y, width, height } = patch.bounds;
-  const sx = corner.endsWith("e") ? 1 : -1;
-  const sy = corner.startsWith("s") ? 1 : -1;
+export function bitmapResize(bounds: BitmapBounds, handle: BitmapHandle, delta: BitmapPoint, free: boolean, centre: boolean) {
+  const { x, y, width, height } = bounds;
+  const sx = handle.includes("e") ? 1 : handle.includes("w") ? -1 : 0;
+  const sy = handle.includes("s") ? 1 : handle.includes("n") ? -1 : 0;
   const factor = centre ? 2 : 1;
   let w = width + sx * delta.x * factor;
   let h = height + sy * delta.y * factor;
-  if (constrain) {
+  if (sx && sy && !free) {
     const scaleX = Math.abs(w / width), scaleY = Math.abs(h / height);
     const scale = Math.abs(scaleX - 1) >= Math.abs(scaleY - 1) ? scaleX : scaleY;
     w = (Math.sign(w) || 1) * width * scale;
@@ -45,12 +45,20 @@ export function resizeBitmap(patch: BitmapFrame, corner: BitmapCorner, delta: Bi
   const nextHeight = Math.max(1, Math.round(Math.abs(h)));
   const fixedX = x + (sx < 0 ? width : 0);
   const fixedY = y + (sy < 0 ? height : 0);
-  return scaleBitmap(patch, {
-    x: centre ? x + Math.round((width - nextWidth) / 2) : fixedX - (sx * (Math.sign(w) || 1) < 0 ? nextWidth : 0),
-    y: centre ? y + Math.round((height - nextHeight) / 2) : fixedY - (sy * (Math.sign(h) || 1) < 0 ? nextHeight : 0),
-    width: nextWidth,
-    height: nextHeight,
-  }, w < 0, h < 0);
+  return {
+    bounds: {
+      x: centre ? x + Math.round((width - nextWidth) / 2) : fixedX - (sx * (Math.sign(w) || 1) < 0 ? nextWidth : 0),
+      y: centre ? y + Math.round((height - nextHeight) / 2) : fixedY - (sy * (Math.sign(h) || 1) < 0 ? nextHeight : 0),
+      width: nextWidth,
+      height: nextHeight,
+    },
+    flipX: w < 0, flipY: h < 0,
+  };
+}
+
+export function resizeBitmap(patch: BitmapFrame, handle: BitmapHandle, delta: BitmapPoint, free: boolean, centre: boolean) {
+  const { bounds, flipX, flipY } = bitmapResize(patch.bounds, handle, delta, free, centre);
+  return scaleBitmap(patch, bounds, flipX, flipY);
 }
 
 export function rotateBitmap(patch: BitmapFrame, angle: number): BitmapFrame {

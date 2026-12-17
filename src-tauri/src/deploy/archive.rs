@@ -20,8 +20,27 @@ pub fn create_community_workspace_archive(root: &Path) -> io::Result<Vec<u8>> {
     create_archive(root, COMMUNITY_PREFIX)
 }
 
-pub fn create_scratch_community_archive(path: &Path, release_conf: &[u8]) -> io::Result<Vec<u8>> {
-    let metadata = fs::symlink_metadata(path)?;
+pub fn create_scratch_community_archive(root: &Path, name: &std::ffi::OsStr, release_conf: &[u8]) -> io::Result<Vec<u8>> {
+    let guard = crate::workspace::WorkspaceRoot::open(root).map_err(io::Error::other)?;
+    let relative = Path::new(name);
+    let path = guard.resolve(relative).map_err(io::Error::other)?;
+    if path != guard.path().join(relative) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "The Scratch project must not be a symbolic link."));
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let project = options.open(path)?;
+    let metadata = project.metadata()?;
     if !metadata.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -33,7 +52,7 @@ pub fn create_scratch_community_archive(path: &Path, release_conf: &[u8]) -> io:
         &mut builder,
         format!("{COMMUNITY_PREFIX}project.sb3"),
         metadata.len(),
-        fs::File::open(path)?,
+        project,
     )?;
     append_file(
         &mut builder,

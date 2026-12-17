@@ -9,7 +9,7 @@ import { applyVectorGesture } from "./vectorEdit";
 import { geometryScope, lineEnds, markBounds, type VectorModifiers, type VectorPoint, type VectorStyle, type VectorTool } from "./vectorGeometry";
 import { readVector, simplifiedVector, UnsafeVectorEdit, type VectorFile } from "./vectorSvg";
 import { VectorPathReshape } from "./VectorPathReshape";
-import { storedVectorSelection, useVectorSelection } from "./VectorSelection";
+import { useVectorSelection, vectorSelectionIndices } from "./VectorSelection";
 import { VectorTools, type VectorMode } from "./VectorTools";
 import { usePaintEyedropper } from "./paintEyedropper";
 import { cssInk, gradientGeometry, solidInk, type PaintBounds, type PaintInk } from "./paintInk";
@@ -19,6 +19,7 @@ import "./vectorPaint.css";
 
 const initialStyle: VectorStyle = { fill: "#9966ff", stroke: "#000000", strokeWidth: 2, brushSize: 5, eraserSize: 20 };
 const lastMode = new WeakMap<ScratchArtwork, VectorMode>();
+const lastStyle = new WeakMap<ScratchArtwork, VectorStyle>();
 const gestureModifiers = (event: { shiftKey: boolean; altKey: boolean }): VectorModifiers => ({ shift: event.shiftKey, alt: event.altKey });
 type Drawing = { tool: VectorTool; style: VectorStyle; points: VectorPoint[]; modifiers: VectorModifiers };
 type Drag = Drawing & { pointer: number; element: HTMLDivElement; origin: ArtworkSurface };
@@ -26,9 +27,9 @@ type Message = { text: string; offerCopy?: boolean };
 
 export function VectorPaint({ surface, artwork, targetName, disabled }: { surface: ArtworkSurface; artwork: ScratchArtwork; targetName?: string; disabled?: boolean }) {
   const { appearance, source, sourceSize, view } = surface;
-  const [tool, setTool] = useState<VectorMode>(() => lastMode.get(artwork) ?? (storedVectorSelection(artwork, targetName, surface) ? "select" : "brush"));
-  const text = usePaintText<VectorTextAnchor>(source, tool === "text");
-  const [style, setStyle] = useState(initialStyle);
+  const [tool, setTool] = useState<VectorMode>(() => lastMode.get(artwork) ?? (vectorSelectionIndices(artwork, targetName, surface)?.length ? "select" : "brush"));
+  const text = usePaintText<VectorTextAnchor>(appearance, tool === "text");
+  const [style, setStyle] = useState(() => lastStyle.get(artwork) ?? initialStyle);
   const [busy, setBusy] = useState(false);
   const [awaiting, setAwaiting] = useState<ArtworkSurface["source"]>();
   const [message, setMessage] = useState<Message>();
@@ -44,11 +45,11 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
   const textInkId = useId();
   const parsed = useMemo(() => {
     try {
-      return { document: readVector(source.bytesBase64, sourceSize) };
+      return { document: readVector(source.bytesBase64, sourceSize, surface.presentation?.images) };
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) };
     }
-  }, [source.bytesBase64, sourceSize]);
+  }, [source.bytesBase64, sourceSize, surface.presentation]);
   const document = parsed.document;
   const blocked = Boolean(disabled || surface.reading || busy || source === awaiting || !document || document.hasActiveContent);
   function report(error: unknown) {
@@ -73,7 +74,10 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
   useLayoutEffect(() => {
     if (blocked) { cancel(); eyedropper.cancel(); }
   }, [blocked]);
-  useLayoutEffect(() => { lastMode.set(artwork, tool); }, [artwork, tool]);
+  useLayoutEffect(() => {
+    lastMode.set(artwork, tool);
+    lastStyle.set(artwork, style);
+  }, [artwork, tool, style]);
   useLayoutEffect(() => {
     const cancelInBackground = () => cancel();
     window.addEventListener("blur", cancelInBackground);
@@ -130,7 +134,7 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
   function openText(point: VectorPoint) {
     if (!document || text.draft) return;
     try {
-      const anchor = vectorTextAt(document, scopeRef.current ??= geometryScope(), point, textFill);
+      const anchor = vectorTextAt(document, scopeRef.current ??= geometryScope(), point, textFill, surface.presentation);
       setStyle((current) => ({ ...current, fill: solidInk(anchor.fill), fillInk: anchor.fill }));
       text.open(anchor, anchor.text, anchor.style);
       setMessage(undefined);
@@ -167,22 +171,30 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
     collect(active, event, true);
     cancel();
     try {
-      const revision = applyVectorGesture(document, scopeRef.current ??= geometryScope(), active, active.origin.rotationCenter, active.origin.appearance.bitmapResolution);
+      const revision = applyVectorGesture(document, scopeRef.current ??= geometryScope(), active,
+        { pivot: active.origin.rotationCenter, resolution: active.origin.appearance.bitmapResolution },
+        active.tool === "eraser" ? vectorSelectionIndices(artwork, targetName, active.origin) : undefined);
       if (revision) await commit(revision, active.origin);
     } catch (error) { report(error); }
   }
 
-  async function commit(revision: VectorFile, origin: ArtworkSurface, onMember?: (member: string) => void): Promise<boolean> {
+  async function commit(revision: VectorFile | (() => Promise<VectorFile | null>), origin: ArtworkSurface, onMember?: (member: string) => void): Promise<boolean> {
     if (blocked || origin.source !== source) return false;
     setBusy(true);
     setMessage(undefined);
     try {
-      if (!revision.placement) setStaging({ member: origin.appearance.memberName, xml: revision.xml });
-      const replaced = await artwork.replace(origin.appearance, {
-        fileName: `${origin.appearance.name}.svg`,
-        bytes: () => new TextEncoder().encode(revision.xml),
-        placement: revision.placement,
+      let noChange = false;
+      const replaced = await artwork.replace(origin.appearance, async () => {
+        const file = typeof revision === "function" ? await revision() : revision;
+        if (!file) { noChange = true; return null; }
+        if (!file.placement && !origin.presentation) setStaging({ member: origin.appearance.memberName, xml: file.xml });
+        return {
+          fileName: `${origin.appearance.name}.svg`,
+          bytes: () => new TextEncoder().encode(file.xml),
+          placement: file.placement,
+        };
       }, onMember);
+      if (noChange) return true;
       if (replaced) setAwaiting(origin.source);
       else {
         setStaging(undefined);
@@ -198,12 +210,11 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
     }
   }
 
-  const acceptText: PaintTextAccept<VectorTextAnchor> = (draft, settings, outline) => {
+  const acceptText: PaintTextAccept<VectorTextAnchor> = (draft, settings, layout) => {
     if (!document || blocked) return false;
-    try {
-      const revision = writeVectorText(document, draft.at, draft.text, settings, outline, textFill, surface.rotationCenter, appearance.bitmapResolution);
-      return revision ? commit(revision, surface) : true;
-    } catch (error) { report(error); return false; }
+    return commit(async () => writeVectorText(
+      document, draft.at, draft.text, settings, await layout(), textFill, { pivot: surface.rotationCenter, resolution: appearance.bitmapResolution },
+    ), surface);
   };
 
   async function duplicate() {
@@ -259,7 +270,7 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
   function changeSelectionStyle(patch: VectorStylePatch) {
     if (!document || !styleObjects || blocked) return;
     try {
-      const revision = applyVectorSelectionStyle(document, styleObjects, patch, surface.rotationCenter, appearance.bitmapResolution);
+      const revision = applyVectorSelectionStyle(document, styleObjects, patch, { pivot: surface.rotationCenter, resolution: appearance.bitmapResolution });
       if (revision) selection.commitStyle(revision);
     } catch (error) { report(error); }
   }
@@ -276,7 +287,7 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
     <div className="sb-vector-tools__notice">
       {explanation && <span role="status">{explanation.text}{explanation.offerCopy && document && targetName
         ? " An editable copy keeps supported shapes only and leaves the original unchanged." : ""}</span>}
-      <ArtworkConversion key={`${appearance.index}:${appearance.memberName}`} surface={surface} artwork={artwork} vector={document}
+      <ArtworkConversion key={`${appearance.index}:${appearance.memberName}`} surface={surface} artwork={artwork}
         disabled={Boolean(disabled || busy || surface.reading || source === awaiting || text.draft)} />
       {explanation?.offerCopy && document && targetName
         ? <button type="button" className="sb-art__button" disabled={disabled || busy || surface.reading} onClick={() => void duplicate()}>Create editable copy</button> : null}
@@ -285,7 +296,8 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
 
   const bounds = view?.workBounds ?? { x: 0, y: 0, ...sourceSize };
   const textTarget = text.draft?.at;
-  const textUnderlay = useMemo(() => document && textTarget && textTarget.index >= 0 ? hideVectorText(document, textTarget) : undefined, [document, textTarget]);
+  const textUnderlay = useMemo(() => document && textTarget && textTarget.index >= 0
+    ? hideVectorText(document, textTarget, surface.presentation) : undefined, [document, textTarget, surface.presentation]);
   const image = staging && staging.member === appearance.memberName ? `data:image/svg+xml,${encodeURIComponent(staging.xml)}`
     : (!eyedropper.active && textUnderlay) || surface.imageUrl;
   const erasePreview = preview?.tool === "eraser" && !blocked;
@@ -321,7 +333,9 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
       onBlur={cancel}
     >
       {textTarget && !eyedropper.active && <svg className="sb-paint-text__preview" aria-hidden="true" viewBox={`${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`} preserveAspectRatio="none">
-        <g transform={textTarget.toSource.toString()}>
+        <g transform={(textTarget.imported && text.outline ? textTarget.toSource.translate(
+          -textTarget.imported.align * text.outline.advance, -text.style.size,
+        ) : textTarget.toSource).toString()}>
           {text.outline && <>
             <defs><PreviewGradient id={textInkId} ink={textFill}
               bounds={typeof textTarget.fill !== "string" && typeof textFill !== "string" && textTarget.fill.kind === textFill.kind

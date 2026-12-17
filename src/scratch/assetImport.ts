@@ -12,13 +12,16 @@ export type PrepareScratchAssetResult =
   | { ok: true; asset: PreparedScratchAsset }
   | { ok: false; reason: string; message: string };
 
+export const appearanceLookupKey = (name: string) => name.trim().toLowerCase();
+
 export function uniqueAssetName(entries: readonly unknown[], requested: string, except?: unknown): string {
-  const used = new Set<unknown>();
+  const used = new Set<string>();
   for (const entry of entries) {
-    if (entry !== except) used.add((entry as { name?: unknown } | null)?.name);
+    const name = (entry as { name?: unknown } | null)?.name;
+    if (entry !== except && typeof name === "string") used.add(appearanceLookupKey(name));
   }
   let name = requested;
-  for (let suffix = 2; used.has(name); suffix += 1) name = `${requested} ${suffix}`;
+  for (let suffix = 2; used.has(appearanceLookupKey(name)); suffix += 1) name = `${requested} ${suffix}`;
   return name;
 }
 
@@ -36,7 +39,7 @@ export function appendImportedAsset(
   const list = target[key] ?? [];
   if (!Array.isArray(list)) throw new Error(`The selected sprite has invalid ${key}.`);
   const name = uniqueAssetName(list, asset.name);
-  list.push({ ...asset, name });
+  list.push(kind === "costume" ? { ...asset, name, dartsnutCostumeId: crypto.randomUUID() } : { ...asset, name });
   target[key] = list;
   return name;
 }

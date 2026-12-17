@@ -202,5 +202,5 @@ export function renderReshape(document: VectorDocument, scope: paper.PaperScope,
       extent = extent ? extent.unite(box) : box;
     }
   }
-  return pivot ? exportVector(draft, pivot, resolution, extent) : { xml: svgText(draft.root) };
+  return pivot ? exportVector(draft, { pivot, resolution }, extent) : { xml: svgText(draft.root) };
 }
