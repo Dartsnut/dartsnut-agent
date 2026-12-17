@@ -195,7 +195,7 @@ export function ArtworkPane({ targetName, isStage, entries, active, artwork, onC
         {error ? <p className="sb-targets__error" role="alert">{error}</p> : null}
         {busy || notice ? <p className="sb-art__exchange-status" role="status">{busy ? "Working…" : notice}</p> : null}
       </section>
-      <ArtworkViewport artwork={artwork} appearance={selected} renderArtwork={renderArtwork} />
+      <ArtworkViewport artwork={artwork} appearance={selected} artboard={artboard} renderArtwork={renderArtwork} />
     </div>
   );
 }

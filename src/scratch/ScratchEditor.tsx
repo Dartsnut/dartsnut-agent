@@ -20,7 +20,6 @@ import { appendImportedAsset, bytesToBase64, readLocalScratchFile, type PrepareS
 import { changeAppearance, readAppearances } from "./appearance";
 import { ArtworkPane } from "./ArtworkPane";
 import { PaintSurface } from "./PaintSurface";
-import type { ArtworkSize } from "./ArtworkViewport";
 import { createScratchArtwork, type ReadScratchArtwork } from "./artwork";
 import { prepareLocalSprite, type ExportScratchArtwork, type PrepareScratchSprite } from "./artworkExchange";
 import { type ScratchJsonResult, type ScratchProjectIdentity, type ScratchTarget, orderedTargets, readProject, scriptsOf } from "./project";
@@ -112,7 +111,6 @@ export function ScratchEditor({
   readArtwork,
   prepareSprite,
   saveArtwork,
-  artboard,
   onDraggingChange,
   attachHandle,
   spriteHost,
@@ -124,7 +122,6 @@ export function ScratchEditor({
   readArtwork?: ReadScratchArtwork;
   prepareSprite?: PrepareScratchSprite;
   saveArtwork?: ExportScratchArtwork;
-  artboard?: ArtworkSize;
   /** Told when a palette drag starts and settles, so the run controls can wait. */
   onDraggingChange?: (dragging: boolean) => void;
   attachHandle?: (editor: ScratchEditorHandle | null) => void;
@@ -172,7 +169,6 @@ export function ScratchEditor({
       readArtwork={readArtwork}
       prepareSprite={prepareSprite}
       saveArtwork={saveArtwork}
-      artboard={artboard}
       onDraggingChange={onDraggingChange}
       attachHandle={attachHandle}
       spriteHost={spriteHost}
@@ -198,7 +194,6 @@ export function ScratchEditorView({
   readArtwork,
   prepareSprite,
   saveArtwork,
-  artboard,
   onDraggingChange,
   attachHandle,
   spriteHost,
@@ -212,7 +207,6 @@ export function ScratchEditorView({
   readArtwork?: ReadScratchArtwork;
   prepareSprite?: PrepareScratchSprite;
   saveArtwork?: ExportScratchArtwork;
-  artboard?: ArtworkSize;
   onDraggingChange?: (dragging: boolean) => void;
   attachHandle?: (editor: ScratchEditorHandle | null) => void;
   spriteHost?: HTMLElement | null;
@@ -719,7 +713,7 @@ export function ScratchEditorView({
             otherSprites={targets.filter((target) => !target.isStage && target !== selected).map((target) => target.name)}
             importSprite={importSprite}
             saveArtwork={saveArtwork}
-            artboard={artboard}
+            artboard={SCRATCH_RUN_TARGETS[runTarget]}
             disabled={spriteActionsDisabled}
             onChange={(entry, action) => edit((draft) => changeAppearance(draft, entry, action))}
             renderArtwork={artwork ? (surface) => <PaintSurface surface={surface} artwork={artwork} disabled={spriteActionsDisabled} targetName={selected.name} /> : undefined}
