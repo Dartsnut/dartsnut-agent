@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import type paper from "paper";
+import { ArtworkConversion } from "./ArtworkConversion";
 import type { ArtworkSurface } from "./ArtworkViewport";
 import type { ScratchArtwork } from "./artwork";
 import { applyVectorGesture } from "./vectorEdit";
@@ -38,7 +39,7 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
   }, [source.bytesBase64, sourceSize]);
   const document = parsed.document;
   const blocked = Boolean(disabled || surface.reading || busy || source === awaiting || !document || document.hasActiveContent);
-  const explanation = message ?? (document?.hasActiveContent ? { text: "This SVG contains active or external content. Make an editable copy to draw on it.", offerCopy: true }
+  const explanation = message ?? (document?.hasActiveContent ? { text: "This SVG contains features that cannot be edited safely here.", offerCopy: true }
     : parsed.error ? { text: parsed.error } : undefined);
 
   function cancel() {
@@ -172,13 +173,14 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
 
   const controls = <>
     <VectorTools tool={tool} style={style} onTool={(next) => { cancel(); setTool(next); setMessage(undefined); }} onStyle={(next) => setStyle((current) => ({ ...current, ...next }))} disabled={blocked} />
-    {explanation ? <div className="sb-vector-tools__notice" role="status">
-      <span>{explanation.text}</span>
-      {explanation.offerCopy && document && targetName ? <>
-        <span>The copy omits unsupported features. The original stays unchanged.</span>
-        <button type="button" className="sb-art__button" disabled={disabled || busy || surface.reading} onClick={() => void duplicate()}>Create editable copy</button>
-      </> : null}
-    </div> : null}
+    <div className="sb-vector-tools__notice">
+      {explanation && <span role="status">{explanation.text}{explanation.offerCopy && document && targetName
+        ? " An editable copy keeps supported shapes only and leaves the original unchanged." : ""}</span>}
+      <ArtworkConversion key={`${appearance.index}:${appearance.memberName}`} surface={surface} artwork={artwork} vector={document}
+        disabled={Boolean(disabled || busy || surface.reading || source === awaiting)} />
+      {explanation?.offerCopy && document && targetName
+        ? <button type="button" className="sb-art__button" disabled={disabled || busy || surface.reading} onClick={() => void duplicate()}>Create editable copy</button> : null}
+    </div>
   </>;
 
   const bounds = view?.workBounds ?? { x: 0, y: 0, ...sourceSize };

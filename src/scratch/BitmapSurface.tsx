@@ -2,6 +2,7 @@ import { Brush, Circle, Eraser, PaintBucket, Slash, Square, SquareDashed } from 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import type { ScratchArtwork } from "./artwork";
+import { ArtworkConversion } from "./ArtworkConversion";
 import type { ArtworkSurface } from "./ArtworkViewport";
 import { BitmapSelectionControls, BitmapSelectionOverlay, useBitmapSelection } from "./BitmapSelection";
 import {
@@ -244,6 +245,7 @@ export function BitmapSurface({ surface, artwork, disabled = false }: { surface:
       </select></label>}
       {settings.tool === "fill" && <label><input type="checkbox" checked={settings.replace} disabled={disabled || busy}
         onChange={(event) => update({ replace: event.currentTarget.checked })} /> Replace matching colours</label>}
+      <ArtworkConversion key={surface.appearance.memberName} surface={surface} artwork={artwork} disabled={frozen} />
       {error && <span className="sb-targets__error" role="alert">{error}</span>}
     </div>
   );
