@@ -674,19 +674,23 @@ export function EmulatorPanel({
   }, [zoomOpen]);
 
   useEffect(() => {
+    type PanelButton = (typeof EMULATOR_BUTTON_KEYS)[string];
+    const heldKeys = new Map<string, PanelButton>();
+    const isHeld = (button: PanelButton) => {
+      for (const active of heldKeys.values()) if (active === button) return true;
+      return false;
+    };
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
-      if (event.repeat) return;
+      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false]), [data-scratch-inspector]")) return;
       const key = event.key.toLowerCase();
-      if (EMULATOR_BUTTON_KEYS[key]) {
+      const button = EMULATOR_BUTTON_KEYS[key];
+      if (button) {
         // Space would otherwise scroll the panel.
         event.preventDefault();
-        void tauriClient.sendEmulatorCommand({
-          type: "set_button",
-          button: EMULATOR_BUTTON_KEYS[key],
-          pressed: true,
-        });
+        const alreadyHeld = isHeld(button);
+        heldKeys.set(event.code || key, button);
+        if (!alreadyHeld) void tauriClient.sendEmulatorCommand({ type: "set_button", button, pressed: true });
       }
       const dartIndex = resolveDartShortcut(event.key, stateRef.current.widgetType);
       if (dartIndex !== null) {
@@ -696,15 +700,10 @@ export function EmulatorPanel({
       }
     };
     const onKeyUp = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
-      const key = event.key.toLowerCase();
-      if (EMULATOR_BUTTON_KEYS[key]) {
-        void tauriClient.sendEmulatorCommand({
-          type: "set_button",
-          button: EMULATOR_BUTTON_KEYS[key],
-          pressed: false,
-        });
+      const key = event.code || event.key.toLowerCase();
+      const button = heldKeys.get(key);
+      if (button && heldKeys.delete(key) && !isHeld(button)) {
+        void tauriClient.sendEmulatorCommand({ type: "set_button", button, pressed: false });
       }
     };
     window.addEventListener("keydown", onKeyDown);
