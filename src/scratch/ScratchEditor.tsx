@@ -1,8 +1,9 @@
 import { Cat, Plus, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { BlockStack, CATEGORY_ORDER, type BlockEditor, EditorContext, NOOP_REASON, PaletteBlock, categoryName } from "./BlockView";
+import { BlockStack, CATEGORY_ORDER, type BlockEditor, EditorContext, PaletteBlock, WidgetSpritesContext, categoryName, scriptBlockNotice } from "./BlockView";
+import { widgetCanAuthor } from "./blockRestrictions";
 import { applyDrop } from "./drop";
 import { MOUTH_INDENT } from "./blockShape";
 import { canConnectValue, type Connection, nearestConnection, type Point } from "./snap";
@@ -15,7 +16,7 @@ import { SpriteDialog } from "./SpriteDialog";
 import { SpriteInspector } from "./SpriteInspector";
 import { readSpriteProperties, updateSpriteProperty } from "./spriteProperties";
 import { addSprite, deleteSprite, insertImportedSprite, renameSprite } from "./sprites";
-import { blockDefinition, categoryColour, isNoop } from "./vocabulary";
+import { blockDefinition, categoryColour } from "./vocabulary";
 import { appendImportedAsset, bytesToBase64, readLocalScratchFile, type PrepareScratchAssetResult, type ScratchAssetInput } from "./assetImport";
 import { changeAppearance, readAppearances } from "./appearance";
 import { ArtworkPane } from "./ArtworkPane";
@@ -107,6 +108,7 @@ export function ScratchEditor({
   readProject: load,
   saveProject,
   changeRunTarget,
+  onSelectedRunTarget,
   prepareAsset,
   readArtwork,
   prepareSprite,
@@ -118,6 +120,7 @@ export function ScratchEditor({
   readProject: () => Promise<ScratchJsonResult>;
   saveProject?: SaveProject;
   changeRunTarget?: ChangeRunTarget;
+  onSelectedRunTarget?: (selection: { projectId: string; runTarget: ScratchRunTarget }) => void;
   prepareAsset?: PrepareAsset;
   readArtwork?: ReadScratchArtwork;
   prepareSprite?: PrepareScratchSprite;
@@ -148,6 +151,10 @@ export function ScratchEditor({
       cancelled = true;
     };
   }, [load]);
+
+  useEffect(() => {
+    if (state.status === "ready") onSelectedRunTarget?.({ projectId: state.identity.projectId, runTarget: state.runTarget });
+  }, [state, onSelectedRunTarget]);
 
   if (state.status === "loading") return <div className="sb-editor--message">Loading the project…</div>;
   if (state.status === "failed") return <div className="sb-editor--message">{state.message}</div>;
@@ -269,6 +276,13 @@ export function ScratchEditorView({
     targets.find((target) => !target.isStage)?.name ?? targets[0]?.name ?? null,
   );
   const selected = targets.find((target) => target.name === selectedName) ?? targets[0] ?? null;
+  const isWidget = SCRATCH_RUN_TARGETS[runTarget].role === "widget";
+  const widgetSprites = useMemo(() => {
+    if (!isWidget) return null;
+    const names: string[] = [];
+    for (const target of targets) if (!target.isStage && target.name !== selected?.name) names.push(target.name);
+    return names;
+  }, [isWidget, targets, selected?.name]);
   useLayoutEffect(() => {
     canvasWrapRef.current?.scrollTo(0, 0);
     const id = revealMovedBlock.current;
@@ -722,6 +736,8 @@ export function ScratchEditorView({
       ) : <div className="sb-editor--message">No sprite or stage to paint.</div> : (
       <div className="sb-editor__body">
         <Palette
+          runTarget={runTarget}
+          widgetSprites={widgetSprites}
           paletteRef={paletteRef}
           onDragStart={startDrag}
           dataControls={selected ? (opcodes) => {
@@ -744,16 +760,18 @@ export function ScratchEditorView({
             );
           } : undefined}
         />
-        <EditorContext.Provider value={editor}>
-          <ScriptCanvas
-            target={selected}
-            canvasRef={canvasRef}
-            canvasWrapRef={canvasWrapRef}
-            activeDrop={preview?.drop ?? null}
-            markerOpcode={drag?.opcode ?? null}
-            onPointerDown={startCanvasDrag}
-          />
-        </EditorContext.Provider>
+        <WidgetSpritesContext.Provider value={widgetSprites}>
+          <EditorContext.Provider value={editor}>
+            <ScriptCanvas
+              target={selected}
+              canvasRef={canvasRef}
+              canvasWrapRef={canvasWrapRef}
+              activeDrop={preview?.drop ?? null}
+              markerOpcode={drag?.opcode ?? null}
+              onPointerDown={startCanvasDrag}
+            />
+          </EditorContext.Provider>
+        </WidgetSpritesContext.Provider>
       </div>
       )}
       {dock ? createPortal(spritePanel, dock) : spritePanel}
@@ -772,7 +790,7 @@ export function ScratchEditorView({
       {preview && drag ? (
         <div className="sb-ghost" style={{ left: preview.origin.x, top: preview.origin.y }} aria-hidden="true">
           {drag.kind === "canvas"
-            ? selected && <BlockStack target={selected} headId={drag.blockId} />
+            ? selected && <WidgetSpritesContext.Provider value={widgetSprites}><BlockStack target={selected} headId={drag.blockId} /></WidgetSpritesContext.Provider>
             : <PaletteBlock opcode={drag.opcode} spec={drag.spec} />}
         </div>
       ) : null}
@@ -780,14 +798,17 @@ export function ScratchEditorView({
   );
 }
 
-function Palette({ paletteRef, onDragStart, dataControls }: {
+function Palette({ runTarget, widgetSprites, paletteRef, onDragStart, dataControls }: {
+  runTarget: ScratchRunTarget;
+  widgetSprites: readonly string[] | null;
   paletteRef: React.RefObject<HTMLElement>;
   onDragStart: (spec: NewBlock) => React.PointerEventHandler;
   dataControls?: (opcodes: string[]) => React.ReactNode;
 }) {
   const groups = useMemo(() => {
     const byCategory = new Map<string, string[]>();
-    for (const opcode of flyoutOpcodes()) {
+    for (const opcode of flyoutOpcodes(runTarget)) {
+      if (widgetSprites && !widgetCanAuthor(opcode, widgetSprites)) continue;
       const blockCategory = blockDefinition(opcode)?.category ?? "more";
       const category = blockCategory === "argument" ? "procedures" : blockCategory;
       const group = byCategory.get(category) ?? [];
@@ -797,8 +818,9 @@ function Palette({ paletteRef, onDragStart, dataControls }: {
     return [...byCategory.entries()].sort(
       (left, right) => orderOf(left[0]) - orderOf(right[0]) || left[0].localeCompare(right[0]),
     );
-  }, []);
+  }, [runTarget, widgetSprites]);
   const [activeCategory, setActiveCategory] = useState<string | undefined>(groups[0]?.[0]);
+  const currentCategory = groups.some(([category]) => category === activeCategory) ? activeCategory : groups[0]?.[0];
 
   const scrollToCategory = (index: number) => {
     const palette = paletteRef.current;
@@ -829,7 +851,7 @@ function Palette({ paletteRef, onDragStart, dataControls }: {
             type="button"
             key={category}
             className="sb-category"
-            aria-current={category === activeCategory ? "true" : undefined}
+            aria-current={category === currentCategory ? "true" : undefined}
             onClick={() => scrollToCategory(index)}
           >
             <span className="sb-category__swatch" style={{ backgroundColor: categoryColour(category).primary }} aria-hidden="true" />
@@ -844,7 +866,7 @@ function Palette({ paletteRef, onDragStart, dataControls }: {
             {category === "data" ? dataControls?.(opcodes) : (
               <div className="sb-group__blocks">
                 {opcodes.map((opcode) => {
-                  const spec = paletteBlockSpec(opcode);
+                  const spec = paletteBlockSpec(opcode, undefined, widgetSprites ?? undefined);
                   return (
                     <div className="sb-palette__drag" key={opcode} onPointerDown={onDragStart(spec)}>
                       <PaletteBlock opcode={opcode} spec={spec} />
@@ -880,9 +902,18 @@ function ScriptCanvas({
   markerOpcode: string | null;
   onPointerDown: React.PointerEventHandler<HTMLElement>;
 }) {
+  const widget = useContext(WidgetSpritesContext) !== null;
   const scripts = useMemo(() => (target ? scriptsOf(target) : []), [target]);
-  const showNoopLegend = useMemo(() => target && Object.values(target.blocks)
-    .some((block) => !block.shadow && isNoop(block.opcode)), [target]);
+  const notices = useMemo(() => {
+    const reasons = new Set<string>();
+    if (target) {
+      for (const block of Object.values(target.blocks)) {
+        const notice = scriptBlockNotice(target, block, widget);
+        if (notice) reasons.add(notice.reason);
+      }
+    }
+    return [...reasons].join(" ");
+  }, [target, widget]);
   const legendId = useId();
   const bounds = useMemo(() => {
     const right = scripts.reduce((widest, script) => Math.max(widest, script.x + 460), 800);
@@ -894,12 +925,12 @@ function ScriptCanvas({
 
   return (
     <div className="sb-script-pane">
-      {showNoopLegend ? <p id={legendId} className="sb-noop-legend">{NOOP_REASON}</p> : null}
+      {notices ? <p id={legendId} className="sb-noop-legend" tabIndex={widget ? 0 : undefined}>{notices}</p> : null}
       <main
         ref={canvasWrapRef}
         className="sb-canvas-wrap"
         aria-label={`Scripts for ${target.name}`}
-        aria-describedby={showNoopLegend ? legendId : undefined}
+        aria-describedby={notices ? legendId : undefined}
         onPointerDown={onPointerDown}
       >
         <div className="sb-canvas" ref={canvasRef} style={{ width: bounds.width, height: bounds.height }}>

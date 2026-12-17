@@ -35,7 +35,7 @@ import {
   shouldShowWorkspaceFaultLabel,
 } from "./emulatorProjectUi";
 import { canControlScratchRun } from "./scratchRunControls";
-import { DEFAULT_SCRATCH_RUN_TARGET } from "./scratch/runTarget";
+import { DEFAULT_SCRATCH_RUN_TARGET, SCRATCH_RUN_TARGETS, type ScratchRunTarget } from "./scratch/runTarget";
 import { WorkspaceFaultLabel } from "./WorkspaceFaultLabel";
 import type { WorkspaceFaultReason } from "./workspaceFaultCopy";
 import { applyWidgetParamsAndReload, type WidgetValueStore } from "./widgetParams";
@@ -130,6 +130,7 @@ export type EmulatorPanelProps = {
   onEmulatorConfigChange: (snapshot: WidgetConfigSnapshot) => void;
   /** The block editor is mid-drag: the flag would start a run of a script still being written. */
   scratchDragging?: boolean;
+  scratchRunTarget?: ScratchRunTarget;
   withScratchSave?: <T>(action: () => Promise<T>) => Promise<T | null>;
   scratchSpriteHostRef?: Ref<HTMLDivElement>;
 };
@@ -146,6 +147,7 @@ export function EmulatorPanel({
   onWidgetValuesChange,
   onEmulatorConfigChange,
   scratchDragging = false,
+  scratchRunTarget,
   withScratchSave = (action) => action(),
   scratchSpriteHostRef,
 }: EmulatorPanelProps) {
@@ -209,14 +211,18 @@ export function EmulatorPanel({
     widgetConfig.status === "ready" &&
     configIsRelevant &&
     shouldShowWidgetParams(activeProjectType, widgetConfig.status);
-  const scratchWidgetPreview = (state.scratchRunTarget ?? DEFAULT_SCRATCH_RUN_TARGET) !== DEFAULT_SCRATCH_RUN_TARGET;
-  // Scratch games use darts for the pointer; Scratch widgets are display-only.
-  const showDartLegend = activeProjectType === "game" || (activeProjectType === "scratch" && !scratchWidgetPreview);
   const runningProcessWorkspaceMismatch = isRunningProcessWorkspaceMismatch(
     state.running,
     state.widgetPath,
     workspacePath,
   );
+  // Before the preview starts (or while it restarts), use the workspace's selection.
+  // An emulator still running another workspace instead follows that process.
+  const selectedTarget = runningProcessWorkspaceMismatch ? undefined : scratchRunTarget;
+  const scratchWidgetPreview = activeProjectType === "scratch" && (selectedTarget
+    ? SCRATCH_RUN_TARGETS[selectedTarget].role === "widget"
+    : (state.scratchRunTarget ?? DEFAULT_SCRATCH_RUN_TARGET) !== DEFAULT_SCRATCH_RUN_TARGET);
+  const showDartLegend = activeProjectType === "game" || (activeProjectType === "scratch" && !scratchWidgetPreview);
   const projectKindLabel =
     activeProjectType === "widget"
       ? "Widget"
@@ -680,6 +686,7 @@ export function EmulatorPanel({
   }, [scratchWidgetPreview]);
 
   useEffect(() => {
+    if (scratchWidgetPreview) return;
     type PanelButton = (typeof EMULATOR_BUTTON_KEYS)[string];
     const heldKeys = new Map<string, PanelButton>();
     const isHeld = (button: PanelButton) => {
@@ -688,8 +695,10 @@ export function EmulatorPanel({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.repeat) return;
-      if ((stateRef.current.scratchRunTarget ?? DEFAULT_SCRATCH_RUN_TARGET) !== DEFAULT_SCRATCH_RUN_TARGET) return;
-      if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false]), [data-scratch-inspector]")) return;
+      if (event.target instanceof Element) {
+        if (event.target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false]), [data-scratch-inspector]")) return;
+        if (event.key === " " && event.target.closest("button, a[href]")) return;
+      }
       const key = event.key.toLowerCase();
       const button = EMULATOR_BUTTON_KEYS[key];
       if (button) {
@@ -719,7 +728,7 @@ export function EmulatorPanel({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, []);
+  }, [scratchWidgetPreview]);
 
   /**
    * A control the backend refuses must not look like a dead button: the
@@ -1096,10 +1105,10 @@ export function EmulatorPanel({
               className={emuToolbarIconBtn}
               disabled={scratchWidgetPreview}
               onClick={() => void tauriClient.sendEmulatorCommand({ type: "set_audio_muted", muted: !state.audioMuted })}
-              aria-label={audioToggleLabel}
+              aria-label={scratchWidgetPreview ? "Widgets are silent" : audioToggleLabel}
               data-analytics-id="emulator_audio_toggle"
               data-analytics-area="emulator"
-              title={audioToggleLabel}
+              title={scratchWidgetPreview ? "Widgets are silent" : audioToggleLabel}
             >
               {state.audioMuted ? <VolumeX size={16} aria-hidden /> : <Volume2 size={16} aria-hidden />}
             </button>
@@ -1181,7 +1190,11 @@ export function EmulatorPanel({
             />
           </div>
         ) : null}
-        {showDartLegend ? (
+        {scratchWidgetPreview ? (
+          <p className="mb-3.5 px-3 text-center text-xs text-[var(--color-text-muted)]">
+            Display-only widget · no darts, buttons, or audio
+          </p>
+        ) : showDartLegend ? (
           <div
             className="mb-3.5 box-border grid w-full shrink-0 grid-cols-6 justify-items-center gap-2 px-2 pb-2"
             aria-label="Dart indexes"

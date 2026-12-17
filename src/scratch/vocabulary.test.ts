@@ -59,6 +59,26 @@ describe("the generated block vocabulary", () => {
     expect(paletteOpcodes().length).toBeGreaterThan(0);
   });
 
+  it("offers games input and sound, but keeps widget animation, timing, and sensing", () => {
+    const deviceInput = [
+      "event_whenkeypressed", "event_whenstageclicked", "event_whenthisspriteclicked",
+      "sensing_keypressed", "sensing_mousedown", "sensing_mousex", "sensing_mousey",
+      "sensing_loudness", "sensing_askandwait", "sound_play", "sound_playuntildone",
+    ];
+    const display = [
+      "event_whenflagclicked", "event_whengreaterthan", "event_whentouchingobject",
+      "event_whenbroadcastreceived", "control_wait", "looks_nextcostume",
+      "motion_movesteps", "sensing_touchingobject", "sensing_touchingcolor",
+      "sensing_distanceto", "sensing_timer",
+    ];
+    expect(paletteOpcodes("128x160")).toEqual(expect.arrayContaining(deviceInput));
+    for (const widget of ["128x128", "128x64", "64x32"] as const) {
+      const opcodes = paletteOpcodes(widget);
+      expect(opcodes.filter((opcode) => deviceInput.includes(opcode) || blockDefinition(opcode)?.category === "sound")).toEqual([]);
+      expect(opcodes).toEqual(expect.arrayContaining(display));
+    }
+  });
+
   it("falls back to the custom-block colour for a category it has no colour for", () => {
     expect(categoryColour("nonexistent")).toBe(palette.more);
     expect(categoryColour("motion").primary).toMatch(/^#[0-9A-Fa-f]{6}$/);
