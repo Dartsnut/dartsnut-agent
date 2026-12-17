@@ -113,6 +113,7 @@ import {
 import { DeployPanel } from "./DeployPanel";
 import { EmulatorPanel } from "./EmulatorPanel";
 import { ScratchEditor, type ScratchEditorHandle } from "./scratch/ScratchEditor";
+import { runAfterScratchSave } from "./scratch/editorSession";
 import type { ScratchProjectIdentity } from "./scratch/project";
 import type { ScratchRunTarget } from "./scratch/runTarget";
 import { resolveWorkspaceSurface, shouldShowEmulatorPane } from "./workspaceSurface";
@@ -1279,8 +1280,7 @@ export function App() {
     scratchTransition.current = true;
     try {
       editor?.lock(true);
-      if (editor && !(await editor.flush())) return null;
-      return await action();
+      return await runAfterScratchSave(editor?.flush, action);
     } finally {
       scratchTransition.current = false;
       scratchFlushRef.current?.lock(false);
@@ -4069,6 +4069,7 @@ export function App() {
               <DeployPanel
                 active={deployDrawerOpen && deployPaneTab === "deploy"}
                 workspaceIdentity={bootstrap?.workspaceRoot ?? null}
+                scratchWorkspace={deployEligibility?.ok === true && deployEligibility.projectType === "scratch"}
                 showWidgetParams={deployPanelShowsWidgetParams}
                 widgetConfig={widgetConfigs.workspace}
                 widgetValuesByConfig={widgetValuesByConfig}

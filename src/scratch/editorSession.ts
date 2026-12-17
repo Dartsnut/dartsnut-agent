@@ -21,6 +21,14 @@ export interface EditorSession {
   flush(write: WriteDraft): Promise<boolean>;
 }
 
+export async function runAfterScratchSave<T>(
+  flush: (() => Promise<boolean>) | undefined,
+  action: () => T | Promise<T>,
+): Promise<T | null> {
+  if (flush && !(await flush())) return null;
+  return action();
+}
+
 const messageOf = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause);
 
 function referencedAdditions(projectJson: string, pending: ReadonlyMap<string, ScratchAssetAddition>): ScratchAssetAddition[] {

@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import type {
   CommunityDeployDevice,
   CommunitySessionInfo,
@@ -29,6 +30,7 @@ type ApiErrorSnackbarState = {
 export type DeployPanelProps = {
   active: boolean;
   workspaceIdentity: string | null;
+  scratchWorkspace: boolean;
   showWidgetParams: boolean;
   widgetConfig: WidgetConfigSnapshot;
   widgetValuesByConfig: WidgetValueStore;
@@ -56,6 +58,7 @@ function formatDeviceOptionLabel(device: CommunityDeployDevice): string {
 export const DeployPanel = memo(function DeployPanel({
   active,
   workspaceIdentity,
+  scratchWorkspace,
   showWidgetParams,
   widgetConfig,
   widgetValuesByConfig,
@@ -314,7 +317,10 @@ export const DeployPanel = memo(function DeployPanel({
       const result = action === "run"
         ? await withScratchSave(() => api.deployRun(launch))
         : await api.deployStop();
-      if (!result) return;
+      if (!result) {
+        setLastError("Run skipped. Finish saving your Scratch edits, then try again.");
+        return;
+      }
       if (!result.ok) {
         setLastError(result.error);
       } else if (action === "run") {
@@ -364,14 +370,10 @@ export const DeployPanel = memo(function DeployPanel({
 
   const canConnect = connected || host.trim().length > 0;
   const showLocalNetworkBanner = localNetworkRetryPrompt;
-  const deployButtonLabel =
-    busyAction === "run"
-      ? "Running…"
-      : busyAction === "stop"
-        ? "Stopping…"
-        : deployRunning
-          ? "Stop"
-          : "Run";
+  const canRedeploy = scratchWorkspace && deployRunning && deployMode === "safe_sideload";
+  const deployButtonLabel = deployRunning
+    ? busyAction === "stop" ? "Stopping…" : "Stop"
+    : busyAction === "run" ? "Running…" : "Run";
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-4 p-4">
@@ -531,10 +533,23 @@ export const DeployPanel = memo(function DeployPanel({
         >
           {deployButtonLabel}
         </button>
+        {canRedeploy ? (
+          <button
+            type="button"
+            className="ui-btn-primary"
+            disabled={busyAction !== null || !connected}
+            data-analytics-id="deploy_run"
+            data-analytics-area="deploy"
+            onClick={() => void run("run")}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+            {busyAction === "run" ? "Redeploying…" : "Redeploy"}
+          </button>
+        ) : null}
       </div>
 
       {lastError ? (
-        <div className="shrink-0 rounded-lg border border-[var(--color-error-border)] bg-[var(--color-error-bg)] px-3 py-2 text-[13px] text-[var(--color-error-text)]">
+        <div role="alert" className="shrink-0 rounded-lg border border-[var(--color-error-border)] bg-[var(--color-error-bg)] px-3 py-2 text-[13px] text-[var(--color-error-text)]">
           {lastError}
         </div>
       ) : null}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createEditorSession, type ScratchDraft } from "./editorSession";
+import { createEditorSession, runAfterScratchSave, type ScratchDraft } from "./editorSession";
 
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;
@@ -53,7 +53,7 @@ describe("createEditorSession", () => {
     expect(members.get(asset.name)).toBe("PHN2Zy8+");
   });
 
-  it("keeps the previous archive and latest draft when an asset write fails, then retries", async () => {
+  it("blocks deployment after a failed asset write, then deploys the latest draft on retry", async () => {
     const initial = '{"targets":[{"name":"Stage","sounds":[]}]}';
     const imported = '{"targets":[{"name":"Stage","sounds":[{"md5ext":"hit.wav"}]}]}';
     const edited = '{"targets":[{"name":"Stage","sounds":[{"md5ext":"hit.wav"}],"blocks":{"flag":{}}}]}';
@@ -67,20 +67,20 @@ describe("createEditorSession", () => {
       if (!writable) throw new Error("disk full");
       archive = draft;
     };
+    const deploy = () => runAfterScratchSave(() => session.flush(write), () => archive);
 
     session.record(imported, [asset]);
-    const saving = session.flush(write);
+    const deploying = deploy();
     session.record(edited);
     gate.resolve();
-    expect(await saving).toBe(false);
+    expect(await deploying).toBeNull();
     expect(archive.projectJson).toBe(initial);
     expect(session.current).toBe(edited);
     expect(session.pendingAsset(asset.name)).toEqual(asset);
     expect(session.error).toBe("disk full");
 
     writable = true;
-    expect(await session.flush(write)).toBe(true);
-    expect(archive).toEqual({ projectJson: edited, additions: [asset] });
+    expect(await deploy()).toEqual({ projectJson: edited, additions: [asset] });
     expect(session.dirty).toBe(false);
     expect(session.error).toBeNull();
   });
