@@ -13,10 +13,110 @@
 //! classified: the device would refuse that folder at install, so refusing it
 //! at open is the earlier, cheaper moment to say so.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
-use std::io::Read;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+
+use crate::workspace::WorkspaceRoot;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub enum RunTarget {
+    #[serde(rename = "128x160")]
+    Game,
+    #[serde(rename = "128x128")]
+    Widget128x128,
+    #[serde(rename = "128x64")]
+    Widget128x64,
+    #[serde(rename = "64x32")]
+    Widget64x32,
+}
+
+impl RunTarget {
+    pub fn dimensions(self) -> (usize, usize) {
+        match self {
+            Self::Game => (128, 160),
+            Self::Widget128x128 => (128, 128),
+            Self::Widget128x64 => (128, 64),
+            Self::Widget64x32 => (64, 32),
+        }
+    }
+
+    pub fn is_widget(self) -> bool {
+        self != Self::Game
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScratchMetadata {
+    run_target: RunTarget,
+}
+
+fn metadata_path(root: &Path) -> Result<PathBuf, String> {
+    let workspace = WorkspaceRoot::open(root).map_err(|error| error.to_string())?;
+    let dir = workspace.path().join(".dartsnut");
+    let path = dir.join("scratch.json");
+    for (entry, directory) in [(&dir, true), (&path, false)] {
+        match fs::symlink_metadata(entry) {
+            Ok(meta) if (directory && meta.is_dir()) || (!directory && meta.is_file()) => {}
+            Ok(_) => {
+                let kind = if directory { "directory" } else { "file" };
+                return Err(format!("{} must be a regular workspace {kind}", entry.display()));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    workspace.resolve(".dartsnut/scratch.json")
+        .map_err(|error| error.to_string())
+}
+
+/// The workspace's selected Scratch run target. A bare archive is a game.
+pub fn read_run_target(root: &Path) -> Result<RunTarget, String> {
+    let path = metadata_path(root)?;
+    match fs::File::open(&path) {
+        Ok(file) => {
+            let mut json = String::new();
+            file.take(1025)
+                .read_to_string(&mut json)
+                .map_err(|error| error.to_string())?;
+            if json.len() > 1024 {
+                return Err("Scratch run target metadata is too large".to_owned());
+            }
+            serde_json::from_str::<ScratchMetadata>(&json)
+                .map(|metadata| metadata.run_target)
+                .map_err(|error| format!("Could not read the Scratch run target in .dartsnut/scratch.json: {error}"))
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(RunTarget::Game),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub fn write_run_target(root: &Path, run_target: RunTarget) -> Result<(), String> {
+    let path = metadata_path(root)?;
+    fs::create_dir_all(path.parent().unwrap()).map_err(|error| error.to_string())?;
+    let pending = path.with_file_name(format!(".scratch-{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&pending)
+        .map_err(|error| error.to_string())?;
+    let result = (|| {
+        serde_json::to_writer(&mut file, &ScratchMetadata { run_target })
+            .map_err(|error| error.to_string())?;
+        file.write_all(b"\n")
+            .and_then(|_| file.sync_all())
+            .map_err(|error| error.to_string())?;
+        drop(file);
+        fs::rename(&pending, path).map_err(|error| error.to_string())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(pending);
+    }
+    result
+}
 
 /// Why a folder that offers `.sb3` payloads is not a Scratch workspace.
 ///

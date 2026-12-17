@@ -4,6 +4,7 @@
 //! shared-memory ABI, frame polling, renderer events, and process cleanup.
 
 use base64::Engine;
+use crate::scratch::RunTarget;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -277,6 +278,8 @@ struct EmulatorState {
     #[serde(skip_serializing_if = "Option::is_none")]
     scratch_setup_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    scratch_run_target: Option<RunTarget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     last_capture_path: Option<String>,
     gif_recording: bool,
     gif_saving: bool,
@@ -295,6 +298,7 @@ impl Default for EmulatorState {
             audio_muted: false,
             last_error: None,
             scratch_setup_error: None,
+            scratch_run_target: None,
             last_capture_path: None,
             gif_recording: false,
             gif_saving: false,
@@ -349,6 +353,7 @@ struct Classification {
     /// The `.sb3` a Scratch workspace runs, kept from the scan that decided the
     /// kind so a launch never reads the archive a second time.
     payload: Option<PathBuf>,
+    scratch_run_target: Option<RunTarget>,
 }
 
 fn classify_workspace(path: &Path) -> Result<Classification, String> {
@@ -366,6 +371,7 @@ fn classify_workspace(path: &Path) -> Result<Classification, String> {
             config: Value::Object(Default::default()),
             app_id,
             payload: Some(payload),
+            scratch_run_target: Some(crate::scratch::read_run_target(path)?),
         });
     }
     let body = fs::read_to_string(path.join("pyproject.toml"))
@@ -411,6 +417,7 @@ fn classify_workspace(path: &Path) -> Result<Classification, String> {
             config: Value::Object(Default::default()),
             app_id: app_id.to_owned(),
             payload: None,
+            scratch_run_target: None,
         });
     }
     let conf: Value = serde_json::from_str(
@@ -424,6 +431,7 @@ fn classify_workspace(path: &Path) -> Result<Classification, String> {
             config: Value::Object(Default::default()),
             app_id: app_id.to_owned(),
             payload: None,
+            scratch_run_target: None,
         });
     }
     if !conf.is_object() || conf.get("size").is_none() || conf.get("fields").is_none() {
@@ -434,6 +442,7 @@ fn classify_workspace(path: &Path) -> Result<Classification, String> {
         config: conf,
         app_id: app_id.to_owned(),
         payload: None,
+        scratch_run_target: None,
     })
 }
 
@@ -496,9 +505,10 @@ async fn resolve_scratch_python(
     crate::runtime::ensure_scratch_engine(runtime, resources, app_data).await
 }
 
-/// Arguments for the Scratch game preview and its desktop control file (ADR-0005).
+/// Scratch previews share desktop controls, but only games attach to the game ABI.
 fn scratch_launch(
     payload: Option<&Path>,
+    target: RunTarget,
     shm: &str,
     data_store: Option<&Path>,
     python: PathBuf,
@@ -513,6 +523,10 @@ fn scratch_launch(
         "--shm".to_owned(),
         shm.to_owned(),
     ];
+    if target.is_widget() {
+        let (width, height) = target.dimensions();
+        args.extend(["--desktop-widget-size".to_owned(), width.to_string(), height.to_string()]);
+    }
     if let Some(path) = data_store {
         args.extend([
             "--data-store".to_owned(),
@@ -934,7 +948,7 @@ impl EmulatorCore {
             None
         };
         self.state.scratch_setup_error = None;
-        self.config = Some(classification.config.clone());
+        self.state.scratch_run_target = classification.scratch_run_target;
         self.state.widget_path = Some(path.to_string_lossy().into_owned());
         self.state.widget_id = Some(classification.app_id);
         self.state.widget_type = Some(classification.kind);
@@ -956,6 +970,7 @@ impl EmulatorCore {
                 }
             })
             .unwrap_or_else(|| "capture".to_owned());
+        self.config = Some(classification.config);
         self.state.status.clear();
         Ok(())
     }
@@ -1023,10 +1038,9 @@ impl EmulatorCore {
         launch
     }
 
-    async fn start_widget(&mut self) -> Result<(), String> {
-        let path = self
-            .current_path
-            .clone()
+    async fn start_widget(&mut self, workspace: Option<PathBuf>) -> Result<(), String> {
+        let path = workspace
+            .or_else(|| self.current_path.clone())
             .ok_or_else(|| "No widget path is configured".to_owned())?;
         self.load_config(&path, self.current_params.clone())?;
         // `load_config` has already classified the workspace and resolved its payload.
@@ -1036,7 +1050,7 @@ impl EmulatorCore {
         };
         let params = serde_json::to_string(&self.current_params).map_err(|e| e.to_string())?;
         let seed = std::env::var("DARTSNUT_SCRATCH_SEED").ok();
-        let launch: Result<(PathBuf, Vec<String>), String> = if kind == "scratch" {
+        let launch: Result<(PathBuf, Vec<String>), String> = if let Some(target) = self.state.scratch_run_target {
             let python = match resolve_scratch_python(
                 &self.runtime,
                 &self.scratch_resources,
@@ -1053,6 +1067,7 @@ impl EmulatorCore {
             };
             scratch_launch(
                 self.payload_path.as_deref(),
+                target,
                 &self.pdi.name,
                 self.data_store_path.as_deref(),
                 python,
@@ -1126,6 +1141,17 @@ impl EmulatorCore {
             format!("launch command cwd={} argv={args:?}", path.display()),
             "stdout",
         );
+        // Replace a previous run's stop/sequence before the new engine can poll.
+        if let Some(control) = self.control.as_mut() {
+            control.green_flag()?;
+        }
+        if self.state.scratch_run_target.is_some_and(RunTarget::is_widget) {
+            self.button_state = 0;
+            self.darts = [(-1, -1); 12];
+            self.transient_darts.clear();
+            self.write_button_state()?;
+            self.write_darts()?;
+        }
         let archive_stamp = self.payload_path.as_deref().and_then(ScratchArchiveStamp::read);
         let mut child = command.spawn().map_err(|e| e.to_string())?;
         let stdout = child.stdout.take();
@@ -1135,15 +1161,6 @@ impl EmulatorCore {
         let pid = child.id();
         self.child = Some(child);
         self.loaded_scratch_archive = archive_stamp;
-        // The engine boots with its project loaded and its hats silent; the flag
-        // is what runs them, so a start raises it once the process exists.
-        if drives_control_file(kind) {
-            if let Some(control) = self.control.as_mut() {
-                if let Err(error) = control.green_flag() {
-                    self.queue_log(format!("green flag failed: {error}"), "stderr");
-                }
-            }
-        }
         self.state.running = true;
         self.state.status.clear();
         self.state.last_error = None;
@@ -1243,8 +1260,11 @@ impl EmulatorCore {
                     ),
                     "stdout",
                 );
-                self.start_widget().await
+                let workspace = command.get("path").and_then(Value::as_str).map(PathBuf::from);
+                self.start_widget(workspace).await
             }
+            "set_audio_muted" | "set_button" | "throw_dart" | "remove_dart_at" | "clear_darts"
+                if self.state.scratch_run_target.is_some_and(RunTarget::is_widget) => Ok(()),
             "set_audio_muted" => {
                 let muted = command
                     .get("muted")
@@ -1269,7 +1289,7 @@ impl EmulatorCore {
                     "stdout",
                 );
                 if running {
-                    self.start_widget().await
+                    self.start_widget(None).await
                 } else {
                     Ok(())
                 }
@@ -1346,7 +1366,7 @@ impl EmulatorCore {
                     ScratchArchiveStamp::requires_reload(path, self.loaded_scratch_archive.as_ref())
                 }) =>
             {
-                self.start_widget().await
+                self.start_widget(None).await
             }
             "green_flag" => run_control(
                 self.state.widget_type.as_deref().unwrap_or(""),
@@ -1593,7 +1613,10 @@ impl EmulatorCore {
         }
         let _ = self.pdi.write_byte(0, 2);
         let result = (|| {
-            let (width, height) = dimensions(self.config.as_ref())?;
+            let (width, height) = match self.state.scratch_run_target {
+                Some(target) => target.dimensions(),
+                None => dimensions(self.config.as_ref())?,
+            };
             let length = width
                 .checked_mul(height)
                 .and_then(|v| v.checked_mul(3))
@@ -2120,7 +2143,10 @@ impl EmulatorRuntime {
         allowed: Option<&Path>,
         mut command: Value,
     ) -> Result<(), String> {
-        if command.get("type").and_then(Value::as_str) == Some("set_path") {
+        let kind = command.get("type").and_then(Value::as_str);
+        if kind == Some("set_path")
+            || (kind == Some("reload_widget") && command.get("path").is_some())
+        {
             let raw = command.get("path").and_then(Value::as_str).unwrap_or("");
             let resolved = Self::validate_path(app, allowed, raw)?;
             command["path"] = Value::String(resolved.to_string_lossy().into_owned());
@@ -2506,6 +2532,7 @@ mod tests {
         let python = PathBuf::from("/engine/python");
         let (program, args) = scratch_launch(
             Some(Path::new("/ws/tracer/game.sb3")),
+            RunTarget::Game,
             "pdi_0123456789abcdef0123",
             Some(Path::new("/ws/user/guest/game")),
             python.clone(),
@@ -2528,6 +2555,87 @@ mod tests {
                 "7",
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "needs DARTSNUT_TEST_SCRATCH_PYTHON pointing to an installed candidate wheel"]
+    async fn scratch_run_target_changes_place_real_preview_frames() {
+        let python = PathBuf::from(std::env::var_os("DARTSNUT_TEST_SCRATCH_PYTHON").unwrap());
+        let root = std::env::temp_dir().join(format!("dartsnut-native-targets-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let payload = root.join("panels.sb3");
+        let archive = {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let options = zip::write::SimpleFileOptions::default();
+            writer.start_file("project.json", options).unwrap();
+            writer.write_all(br#"{"targets":[{"name":"Stage","isStage":true,"costumes":[{"name":"Panels","md5ext":"panels.svg","rotationCenterX":64,"rotationCenterY":80}]}]}"#).unwrap();
+            writer.start_file("panels.svg", options).unwrap();
+            writer.write_all(br##"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="160"><rect width="128" height="160" fill="#ff0000"/><rect x="32" y="64" width="1" height="1" fill="#00ff00"/><rect x="1" y="129" width="1" height="1" fill="#0000ff"/></svg>"##).unwrap();
+            writer.finish().unwrap().into_inner()
+        };
+        fs::write(&payload, &archive).unwrap();
+
+        // The SDK's fixed input segment name must not touch a live emulator.
+        let input = SharedMemory::create(unique_pdi_name(), PDO_SIZE).unwrap();
+        input.write_bytes(1, &[255; 48]).unwrap();
+        fs::write(root.join("sitecustomize.py"), r#"import os
+from multiprocessing import shared_memory
+class SharedMemory(shared_memory.SharedMemory):
+    def __init__(self, name=None, *args, **kwargs):
+        super().__init__(os.environ["TEST_INPUT_SHM"] if name == "pdoshm" else name, *args, **kwargs)
+shared_memory.SharedMemory = SharedMemory
+"#).unwrap();
+
+        for (i, (target, width, height)) in [
+            (RunTarget::Game, 128, 160),
+            (RunTarget::Widget128x128, 128, 128),
+            (RunTarget::Widget128x64, 128, 64),
+            (RunTarget::Widget64x32, 64, 32),
+            (RunTarget::Game, 128, 160),
+        ].into_iter().enumerate() {
+            if i != 0 {
+                crate::scratch::write_run_target(&root, target).unwrap();
+            }
+            let classification = classify_workspace(&root).unwrap();
+            let selected = classification.scratch_run_target.unwrap();
+            assert_eq!(selected.dimensions(), (width, height));
+            let display = SharedMemory::create(unique_pdi_name(), PDI_SIZE).unwrap();
+            display.write_byte(0, 1).unwrap();
+            let (program, args) = scratch_launch(classification.payload.as_deref(), selected,
+                &display.name, Some(&root), python.clone(), None).unwrap();
+            crate::control_file::ControlFile::new(&root).green_flag().unwrap();
+            let mut process = Command::new(program).args(args).current_dir(&root)
+                .env("PYTHONPATH", &root).env("TEST_INPUT_SHM", &input.name)
+                .env("DARTSNUT_CONTROLLER_MODE", "off").env("SDL_AUDIODRIVER", "dummy")
+                .kill_on_drop(true).spawn().unwrap();
+            timeout(Duration::from_secs(3), async {
+                while display.byte(0) != Some(0) {
+                    assert!(process.try_wait().unwrap().is_none(), "Scratch quit before publishing");
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }).await.expect("Scratch never published a frame");
+            display.write_byte(0, 2).unwrap();
+            let rgb = display.read(1, width * height * 3).unwrap();
+            let rendered = build_capture_canvas(rgb, width, height, &root);
+            let at = |x, y| pixel(&rendered, 588, x, y);
+            assert_eq!(at(40, 40), match target {
+                RunTarget::Widget64x32 => BLACK,
+                _ => RED,
+            });
+            assert_eq!(at(40, 548), if height >= 128 { RED } else { BLACK });
+            assert_eq!(at(130, 609), match target {
+                RunTarget::Game => BLUE,
+                RunTarget::Widget64x32 => RED,
+                _ => BLACK,
+            });
+            if target == RunTarget::Widget64x32 {
+                assert_eq!(pixel(rgb, width, 0, 0), GREEN);
+            }
+            process.kill().await.unwrap();
+            assert_eq!(fs::read(&payload).unwrap(), archive);
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

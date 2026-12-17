@@ -282,6 +282,7 @@ pub fn run() {
             commands::scratch_flush_ack,
             commands::read_scratch_json_for_editor,
             scratch_project::save_scratch_json,
+            scratch_project::set_scratch_run_target,
             scratch_project::prepare_scratch_asset,
             scratch_project::read_scratch_artwork,
             scratch_exchange::prepare_scratch_sprite,

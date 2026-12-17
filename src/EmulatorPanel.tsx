@@ -35,6 +35,7 @@ import {
   shouldShowWorkspaceFaultLabel,
 } from "./emulatorProjectUi";
 import { canControlScratchRun } from "./scratchRunControls";
+import { DEFAULT_SCRATCH_RUN_TARGET } from "./scratch/runTarget";
 import { WorkspaceFaultLabel } from "./WorkspaceFaultLabel";
 import type { WorkspaceFaultReason } from "./workspaceFaultCopy";
 import { applyWidgetParamsAndReload, type WidgetValueStore } from "./widgetParams";
@@ -208,8 +209,9 @@ export function EmulatorPanel({
     widgetConfig.status === "ready" &&
     configIsRelevant &&
     shouldShowWidgetParams(activeProjectType, widgetConfig.status);
-  // A Scratch project takes darts too: on device they stand in for the pointer.
-  const showDartLegend = activeProjectType === "game" || activeProjectType === "scratch";
+  const scratchWidgetPreview = (state.scratchRunTarget ?? DEFAULT_SCRATCH_RUN_TARGET) !== DEFAULT_SCRATCH_RUN_TARGET;
+  // Scratch games use darts for the pointer; Scratch widgets are display-only.
+  const showDartLegend = activeProjectType === "game" || (activeProjectType === "scratch" && !scratchWidgetPreview);
   const runningProcessWorkspaceMismatch = isRunningProcessWorkspaceMismatch(
     state.running,
     state.widgetPath,
@@ -674,6 +676,10 @@ export function EmulatorPanel({
   }, [zoomOpen]);
 
   useEffect(() => {
+    if (scratchWidgetPreview) setDartCoords(Array.from({ length: 12 }, () => null));
+  }, [scratchWidgetPreview]);
+
+  useEffect(() => {
     type PanelButton = (typeof EMULATOR_BUTTON_KEYS)[string];
     const heldKeys = new Map<string, PanelButton>();
     const isHeld = (button: PanelButton) => {
@@ -682,6 +688,7 @@ export function EmulatorPanel({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if ((stateRef.current.scratchRunTarget ?? DEFAULT_SCRATCH_RUN_TARGET) !== DEFAULT_SCRATCH_RUN_TARGET) return;
       if (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false]), [data-scratch-inspector]")) return;
       const key = event.key.toLowerCase();
       const button = EMULATOR_BUTTON_KEYS[key];
@@ -936,6 +943,7 @@ export function EmulatorPanel({
               height={CANVAS_BASE_HEIGHT}
               onContextMenu={(e) => e.preventDefault()}
               onMouseDown={(event) => {
+                if (scratchWidgetPreview) return;
                 const coord = toCanvasCoord(event);
                 if (!coord) return;
                 const dartCoord = toDartCoord(coord.x, coord.y);
@@ -1086,6 +1094,7 @@ export function EmulatorPanel({
             <button
               type="button"
               className={emuToolbarIconBtn}
+              disabled={scratchWidgetPreview}
               onClick={() => void tauriClient.sendEmulatorCommand({ type: "set_audio_muted", muted: !state.audioMuted })}
               aria-label={audioToggleLabel}
               data-analytics-id="emulator_audio_toggle"

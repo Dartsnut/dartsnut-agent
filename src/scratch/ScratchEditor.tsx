@@ -19,18 +19,21 @@ import { blockDefinition, categoryColour, isNoop } from "./vocabulary";
 import { appendImportedAsset, bytesToBase64, readLocalScratchFile, type PrepareScratchAssetResult, type ScratchAssetInput } from "./assetImport";
 import { changeAppearance, readAppearances } from "./appearance";
 import { ArtworkPane } from "./ArtworkPane";
+import { PaintSurface } from "./PaintSurface";
 import type { ArtworkSize } from "./ArtworkViewport";
 import { createScratchArtwork, type ReadScratchArtwork } from "./artwork";
 import { prepareLocalSprite, type ExportScratchArtwork, type PrepareScratchSprite } from "./artworkExchange";
 import { type ScratchJsonResult, type ScratchProjectIdentity, type ScratchTarget, orderedTargets, readProject, scriptsOf } from "./project";
+import { SCRATCH_RUN_TARGETS, type ScratchRunTarget } from "./runTarget";
 
 type LoadState =
   | { status: "loading" }
   | { status: "failed"; message: string }
-  | { status: "ready"; identity: ScratchProjectIdentity; manifest: ScratchManifest };
+  | { status: "ready"; identity: ScratchProjectIdentity; manifest: ScratchManifest; runTarget: ScratchRunTarget };
 
 type SaveProject = (payload: ScratchDraft & ScratchProjectIdentity) => Promise<{ ok: boolean; reason?: string; message?: string }>;
 type PrepareAsset = (payload: ScratchAssetInput) => Promise<PrepareScratchAssetResult>;
+type ChangeRunTarget = (identity: ScratchProjectIdentity, target: ScratchRunTarget) => Promise<{ previewError?: string } | null>;
 
 export type ScratchEditorHandle = {
   flush: () => Promise<boolean>;
@@ -104,6 +107,7 @@ function contains(element: HTMLElement | null, { x, y }: Point): boolean {
 export function ScratchEditor({
   readProject: load,
   saveProject,
+  changeRunTarget,
   prepareAsset,
   readArtwork,
   prepareSprite,
@@ -115,6 +119,7 @@ export function ScratchEditor({
 }: {
   readProject: () => Promise<ScratchJsonResult>;
   saveProject?: SaveProject;
+  changeRunTarget?: ChangeRunTarget;
   prepareAsset?: PrepareAsset;
   readArtwork?: ReadScratchArtwork;
   prepareSprite?: PrepareScratchSprite;
@@ -137,7 +142,7 @@ export function ScratchEditor({
           return;
         }
         const manifest = JSON.parse(result.projectJson) as ScratchManifest;
-        setState({ status: "ready", identity: result.identity, manifest });
+        setState({ status: "ready", identity: result.identity, manifest, runTarget: result.runTarget });
       })
       .catch((error: unknown) => {
         if (!cancelled) setState({ status: "failed", message: error instanceof Error ? error.message : String(error) });
@@ -154,6 +159,15 @@ export function ScratchEditor({
       identity={state.identity}
       manifest={state.manifest}
       saveProject={saveProject}
+      runTarget={state.runTarget}
+      onRunTargetChange={changeRunTarget && (async (target) => {
+        const result = await changeRunTarget(state.identity, target);
+        if (result) {
+          setState((current) => current.status === "ready" && current.identity === state.identity
+            ? { ...current, runTarget: target } : current);
+        }
+        return result;
+      })}
       prepareAsset={prepareAsset}
       readArtwork={readArtwork}
       prepareSprite={prepareSprite}
@@ -178,6 +192,8 @@ export function ScratchEditorView({
   identity,
   manifest: initialManifest,
   saveProject,
+  runTarget,
+  onRunTargetChange,
   prepareAsset,
   readArtwork,
   prepareSprite,
@@ -190,6 +206,8 @@ export function ScratchEditorView({
   identity: ScratchProjectIdentity;
   manifest: ScratchManifest;
   saveProject?: SaveProject;
+  runTarget: ScratchRunTarget;
+  onRunTargetChange?: (target: ScratchRunTarget) => Promise<{ previewError?: string } | null>;
   prepareAsset?: PrepareAsset;
   readArtwork?: ReadScratchArtwork;
   prepareSprite?: PrepareScratchSprite;
@@ -205,6 +223,21 @@ export function ScratchEditorView({
   const [session] = useState(() => createEditorSession(serialize(initialManifest), () => refreshSession((value) => value + 1)));
   const draft = session.current;
   const { dirty, saving, error: saveMessage } = session;
+  const [switchingTarget, setSwitchingTarget] = useState(false);
+  const [targetError, setTargetError] = useState<string | null>(null);
+  async function selectRunTarget(next: ScratchRunTarget) {
+    if (!onRunTargetChange || switchingTarget || next === runTarget) return;
+    setSwitchingTarget(true);
+    setTargetError(null);
+    try {
+      const result = await onRunTargetChange(next);
+      setTargetError(result?.previewError ?? null);
+    } catch (error) {
+      setTargetError(`Could not change run target. ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      setSwitchingTarget(false);
+    }
+  }
   const editorRootRef = useRef<HTMLDivElement | null>(null);
   const leaving = useRef(false);
   const saveImmediately = useRef(false);
@@ -638,6 +671,18 @@ export function ScratchEditorView({
     <div ref={editorRootRef} className={`sb-editor${dragging ? " sb-editor--dragging" : ""}`}>
       <header className="sb-editor__bar" data-tauri-drag-region="deep">
         <span className="sb-editor__file">{identity.fileName}</span>
+        <select
+          className="sb-editor__save sb-editor__run-target"
+          aria-label="Run target"
+          data-tauri-drag-region="false"
+          value={runTarget}
+          disabled={!onRunTargetChange || spriteActionsDisabled || switchingTarget}
+          onChange={(event) => void selectRunTarget(event.currentTarget.value as ScratchRunTarget)}
+        >
+          {(Object.keys(SCRATCH_RUN_TARGETS) as ScratchRunTarget[]).map((target) => (
+            <option key={target} value={target}>{SCRATCH_RUN_TARGETS[target].label}</option>
+          ))}
+        </select>
         <button type="button" className="sb-editor__save" data-tauri-drag-region="false" onClick={() => stepHistory("undo")} disabled={spriteActionsDisabled || !session.canUndo}>Undo</button>
         <button type="button" className="sb-editor__save" data-tauri-drag-region="false" onClick={() => stepHistory("redo")} disabled={spriteActionsDisabled || !session.canRedo}>Redo</button>
         {saveMessage ? <span className="sb-editor__save-error" role="alert">Could not save. {saveMessage}</span> : null}
@@ -653,8 +698,9 @@ export function ScratchEditorView({
           </button>
         ) : null}
         {transferError ? <span className="sb-editor__save-error" role="alert">{transferError}</span> : null}
+        {targetError ? <span className="sb-editor__save-error" role="alert">{targetError}</span> : null}
         <span className="sb-editor__note" role="status" aria-live="polite">
-          {saving ? "Saving…" : dirty ? "Unsaved edits" : "Saved"}
+          {switchingTarget ? "Switching preview…" : saving ? "Saving…" : dirty ? "Unsaved edits" : "Saved"}
         </span>
       </header>
       <div className="sb-editor__modes" role="group" aria-label="Scratch editor view">
@@ -676,6 +722,7 @@ export function ScratchEditorView({
             artboard={artboard}
             disabled={spriteActionsDisabled}
             onChange={(entry, action) => edit((draft) => changeAppearance(draft, entry, action))}
+            renderArtwork={artwork ? (surface) => <PaintSurface surface={surface} artwork={artwork} disabled={spriteActionsDisabled} targetName={selected.name} /> : undefined}
           />
         </div>
       ) : <div className="sb-editor--message">No sprite or stage to paint.</div> : (
