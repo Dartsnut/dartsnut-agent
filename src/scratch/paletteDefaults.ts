@@ -1,6 +1,8 @@
 import type { ScratchData } from "./data";
 import type { NewBlock } from "./edit";
 import { blockDefinition, paletteOpcodes } from "./vocabulary";
+import { widgetMenuChoices } from "./blockRestrictions";
+import type { ScratchRunTarget } from "./runTarget";
 
 // Literal shadows from Scratch GUI 4.0.4's toolbox, in SB3 primitive order.
 const LITERALS: Record<string, Record<string, [type: number, value: string]>> = {
@@ -73,8 +75,8 @@ const order = new Map<string, number>(Object.entries(CLASSIC_ORDER).flatMap(([ca
   names.split(" ").map((name, index) => [`${category}_${name}`, index] as const),
 ));
 
-export function flyoutOpcodes(): string[] {
-  return paletteOpcodes().sort((a, b) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity));
+export function flyoutOpcodes(runTarget?: ScratchRunTarget): string[] {
+  return paletteOpcodes(runTarget).sort((a, b) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity));
 }
 
 // Scratch Blocks' data flyout order, omitting the monitor controls.
@@ -117,16 +119,17 @@ const MENUS: Record<string, Record<string, [opcode: string, value?: string]>> = 
 };
 
 /** The flyout and its dropped copy share the same starting fields and shadows. */
-export function paletteBlockSpec(opcode: string, data?: ScratchData) {
+export function paletteBlockSpec(opcode: string, data?: ScratchData, widgetSprites?: readonly string[]) {
   const fields: NonNullable<NewBlock["fields"]> = {};
   const inputs: NonNullable<NewBlock["inputs"]> = {};
   const shadows: NonNullable<NewBlock["shadows"]> = {};
   const dataField = data?.kind === "list" ? "LIST" : "VARIABLE";
   for (const arg of blockDefinition(opcode)?.args ?? []) {
     if (!arg.name) continue;
-    const option = arg.options?.[0];
-    if (arg.type === "field_dropdown" && Array.isArray(option) && typeof option[1] === "string") {
-      fields[arg.name] = [option[1], null];
+    if (arg.type === "field_dropdown") {
+      const choices = widgetSprites && widgetMenuChoices(opcode, widgetSprites);
+      const option = (choices ?? arg.options)?.[0];
+      if (Array.isArray(option) && typeof option[1] === "string") fields[arg.name] = [option[1], null];
     }
     if (data && arg.name === dataField && (arg.type === "field_variable" || arg.type === "field_variable_getter")) {
       fields[arg.name] = [data.name, data.id];
@@ -137,9 +140,11 @@ export function paletteBlockSpec(opcode: string, data?: ScratchData) {
     if (menu) {
       const [shadowOpcode, value] = menu;
       const field = blockDefinition(shadowOpcode)?.args[0];
-      const first = field?.options?.[0];
+      const shadowChoices = widgetSprites && widgetMenuChoices(shadowOpcode, widgetSprites);
+      const first = (shadowChoices ?? field?.options)?.[0];
       if (field?.name && Array.isArray(first) && typeof first[1] === "string") {
-        shadows[arg.name] = { opcode: shadowOpcode, fields: { [field.name]: [value ?? first[1], null] } };
+        const selected = shadowChoices ? first[1] : value ?? first[1];
+        shadows[arg.name] = { opcode: shadowOpcode, fields: { [field.name]: [selected, null] } };
       }
     }
   }
