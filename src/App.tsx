@@ -113,6 +113,8 @@ import {
 import { DeployPanel } from "./DeployPanel";
 import { EmulatorPanel } from "./EmulatorPanel";
 import { ScratchEditor, type ScratchEditorHandle } from "./scratch/ScratchEditor";
+import type { ScratchProjectIdentity } from "./scratch/project";
+import type { ScratchRunTarget } from "./scratch/runTarget";
 import { resolveWorkspaceSurface, shouldShowEmulatorPane } from "./workspaceSurface";
 import { MyGamesPanel } from "./MyGamesPanel";
 import {
@@ -1284,6 +1286,20 @@ export function App() {
       scratchFlushRef.current?.lock(false);
     }
   }, []);
+
+  const changeScratchRunTarget = useCallback((identity: ScratchProjectIdentity, runTarget: ScratchRunTarget) =>
+    withScratchSave(async () => {
+      const path = bootstrap?.workspaceRoot;
+      if (!path) throw new Error("No workspace is selected.");
+      await api.setScratchRunTarget({ ...identity, runTarget });
+      try {
+        const reply = await api.sendEmulatorCommand({ type: "reload_widget", path });
+        if (reply.ok) return {};
+      } catch {
+        // The metadata is already saved even if the command could not be queued.
+      }
+      return { previewError: "Preview could not restart. Use Start / Reload in the emulator." };
+    }), [api, bootstrap?.workspaceRoot, withScratchSave]);
 
   useEffect(() => api.onFlushBeforeQuit(() => {
     const reply = async () => {
@@ -3545,6 +3561,7 @@ export function App() {
             key={bootstrap?.activeProjectId ?? "no-workspace"}
             readProject={api.readScratchJson}
             saveProject={api.saveScratchJson}
+            changeRunTarget={changeScratchRunTarget}
             prepareAsset={api.prepareScratchAsset}
             readArtwork={api.readScratchArtwork}
             onDraggingChange={setScratchDragging}

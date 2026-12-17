@@ -260,6 +260,10 @@
   font: inherit;
   cursor: pointer;
 }
+.sb-editor__run-target {
+  flex: none;
+  padding-inline: 5px;
+}
 .sb-editor__save:disabled {
   opacity: 0.55;
   cursor: default;

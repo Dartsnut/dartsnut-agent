@@ -8,6 +8,7 @@
  */
 
 import { scratchDataOf, type ScratchData } from "./data";
+import type { ScratchRunTarget } from "./runTarget";
 
 export type ScratchField = unknown[] | null;
 
@@ -49,7 +50,7 @@ export interface ScratchTarget {
 export type ScratchProjectIdentity = { projectId: string; fileName: string };
 
 export type ScratchJsonResult =
-  | { ok: true; identity: ScratchProjectIdentity; projectJson: string }
+  | { ok: true; identity: ScratchProjectIdentity; projectJson: string; runTarget: ScratchRunTarget }
   | { ok: false; reason: string; message: string };
 
 export interface ScratchProject {

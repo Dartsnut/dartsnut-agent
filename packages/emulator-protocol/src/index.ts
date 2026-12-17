@@ -3,7 +3,7 @@ export type EmulatorCommand =
   | { type: "set_params"; params: Record<string, unknown> }
   | { type: "stop_widget" }
   | { type: "shutdown" }
-  | { type: "reload_widget" }
+  | { type: "reload_widget"; path?: string }
   | { type: "green_flag" }
   | { type: "stop" }
   | { type: "set_audio_muted"; muted: boolean }
@@ -78,6 +78,7 @@ export type EmulatorStateSnapshot = {
   audioMuted: boolean;
   lastError?: string;
   scratchSetupError?: string;
+  scratchRunTarget?: string;
   lastCapturePath?: string | null;
   gifRecording?: boolean;
   gifSaving?: boolean;
