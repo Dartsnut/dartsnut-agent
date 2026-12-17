@@ -232,12 +232,20 @@ pub async fn scratch_flush_ack(
 }
 
 #[tauri::command(rename = "read_scratch_json")]
-pub fn read_scratch_json_for_editor(app: AppHandle, state: State<'_, AppState>) -> Value {
-    let project = crate::scratch_project::read_scratch_json(app);
+pub fn read_scratch_json_for_editor(state: State<'_, AppState>) -> Value {
+    let project = crate::scratch_project::read_scratch_json(&state);
     if project["ok"] == true && !state.quit.lock().unwrap().expose_scratch_project() {
         return json!({"ok": false, "reason": "quitting", "message": "The app is quitting"});
     }
     project
+}
+
+fn set_active_workspace(state: &AppState, project_id: Option<String>, root: Option<PathBuf>) {
+    // Match the Scratch transaction's lock order; its project ID and root must agree.
+    let mut active = state.active_project_id.lock().unwrap();
+    let mut workspace = state.workspace_root.lock().unwrap();
+    *active = project_id;
+    *workspace = root;
 }
 
 #[tauri::command]
@@ -295,9 +303,8 @@ pub async fn create_project(
     {
         return Ok(json!({ "ok": false, "error": error }));
     }
-    *state.active_project_id.lock().unwrap() = Some(project_id);
+    set_active_workspace(&state, Some(project_id), Some(PathBuf::from(folder_path)));
     *state.active_chat_id.lock().unwrap() = chat_id;
-    *state.workspace_root.lock().unwrap() = Some(PathBuf::from(folder_path));
     Ok(json!({ "state": bootstrap_state(&state), "tree": tree }))
 }
 
@@ -315,9 +322,8 @@ pub fn remove_project(app: AppHandle, state: State<'_, AppState>, payload: Value
     };
     match store.remove_project(project_id) {
         Ok(_) => {
-            *state.active_project_id.lock().unwrap() = None;
+            set_active_workspace(&state, None, None);
             *state.active_chat_id.lock().unwrap() = None;
-            *state.workspace_root.lock().unwrap() = None;
             json!({ "state": bootstrap_state(&state), "tree": tree_value(store) })
         }
         Err(error) => json!({ "ok": false, "error": error.to_string() }),
@@ -336,10 +342,14 @@ pub fn create_chat(app: AppHandle, state: State<'_, AppState>, payload: Value) -
     let Some(store) = store.as_mut() else {
         return json!({ "ok": false, "error": "project store unavailable" });
     };
+    let active = state.active_project_id.lock().unwrap();
+    if active.as_deref() != Some(project_id) {
+        return json!({"ok": false, "error": "Select the workspace before creating a chat."});
+    }
     match store.create_chat(project_id, None) {
         Ok(chat) => {
-            *state.active_project_id.lock().unwrap() = Some(project_id.to_owned());
             *state.active_chat_id.lock().unwrap() = Some(chat.id.clone());
+            drop(active);
             json!({ "state": bootstrap_state(&state), "tree": tree_value(store) })
         }
         Err(error) => json!({ "ok": false, "error": error.to_string() }),
@@ -421,9 +431,8 @@ pub async fn select_project(
                 json!({"state": bootstrap_state(&state), "tree": tree, "accepted": false, "error": error}),
             );
         }
-        *state.active_project_id.lock().unwrap() = None;
+        set_active_workspace(&state, None, None);
         *state.active_chat_id.lock().unwrap() = None;
-        *state.workspace_root.lock().unwrap() = None;
         return Ok(json!({"state": bootstrap_state(&state), "tree": tree, "accepted": true}));
     };
     if let Err(error) = prepare_deploy_workspace_transition(&app, &state, Some(&folder_path)).await
@@ -432,9 +441,8 @@ pub async fn select_project(
             json!({"state": bootstrap_state(&state), "tree": tree, "accepted": false, "error": error}),
         );
     }
-    *state.active_project_id.lock().unwrap() = Some(project_id.clone());
-    *state.active_chat_id.lock().unwrap() = chat_id.clone();
-    *state.workspace_root.lock().unwrap() = Some(PathBuf::from(&folder_path));
+    set_active_workspace(&state, Some(project_id), Some(PathBuf::from(folder_path)));
+    *state.active_chat_id.lock().unwrap() = chat_id;
     Ok(json!({ "state": bootstrap_state(&state), "tree": tree, "accepted": true }))
 }
 
@@ -490,9 +498,8 @@ pub async fn select_chat(
             json!({"state": bootstrap_state(&state), "tree": tree, "accepted": false, "error": error}),
         );
     }
-    *state.active_project_id.lock().unwrap() = Some(project_id);
+    set_active_workspace(&state, Some(project_id), Some(PathBuf::from(folder_path)));
     *state.active_chat_id.lock().unwrap() = Some(chat_id);
-    *state.workspace_root.lock().unwrap() = Some(PathBuf::from(&folder_path));
     Ok(json!({ "state": bootstrap_state(&state), "tree": tree, "accepted": true }))
 }
 

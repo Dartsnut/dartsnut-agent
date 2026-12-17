@@ -37,6 +37,7 @@ export type DeployPanelProps = {
   communitySessionVersion: number;
   onCommunitySessionChange: () => Promise<void>;
   onAuthRequired: () => void;
+  withScratchSave: <T>(action: () => Promise<T>) => Promise<T | null>;
 };
 
 function formatDeviceOptionLabel(device: CommunityDeployDevice): string {
@@ -62,7 +63,8 @@ export const DeployPanel = memo(function DeployPanel({
   communitySession,
   communitySessionVersion,
   onCommunitySessionChange,
-  onAuthRequired
+  onAuthRequired,
+  withScratchSave
 }: DeployPanelProps) {
   const api = tauriClient;
   const [host, setHost] = useState("");
@@ -309,7 +311,10 @@ export const DeployPanel = memo(function DeployPanel({
         return;
       }
       const launch = resolvedParams?.ok ? { widgetParamsJson: resolvedParams.json } : undefined;
-      const result = action === "run" ? await api.deployRun(launch) : await api.deployStop();
+      const result = action === "run"
+        ? await withScratchSave(() => api.deployRun(launch))
+        : await api.deployStop();
+      if (!result) return;
       if (!result.ok) {
         setLastError(result.error);
       } else if (action === "run") {

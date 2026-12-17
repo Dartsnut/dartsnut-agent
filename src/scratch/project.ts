@@ -46,8 +46,10 @@ export interface ScratchTarget {
   costumes: ScratchCostume[];
 }
 
+export type ScratchProjectIdentity = { projectId: string; fileName: string };
+
 export type ScratchJsonResult =
-  | { ok: true; identity: { fileName: string }; projectJson: string }
+  | { ok: true; identity: ScratchProjectIdentity; projectJson: string }
   | { ok: false; reason: string; message: string };
 
 export interface ScratchProject {

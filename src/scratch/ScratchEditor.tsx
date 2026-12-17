@@ -7,25 +7,23 @@ import { applyDrop } from "./drop";
 import { MOUTH_INDENT } from "./blockShape";
 import { canConnectValue, type Connection, nearestConnection, type Point } from "./snap";
 import { carriedBlocks, deleteBlock, moveBlockChain, moveBlockChainToSprite, renameParameter, serialize, setField, setInputValue, type NewBlock, type ScratchManifest } from "./edit";
-import { createEditorSession } from "./editorSession";
+import { createEditorSession, type ScratchAssetAddition, type ScratchDraft } from "./editorSession";
 import { dataPaletteBlocks, flyoutOpcodes, paletteBlockSpec } from "./paletteDefaults";
 import { createData, dataReferences, deleteData, renameData } from "./data";
 import { DataControls } from "./DataControls";
 import { SpriteDialog } from "./SpriteDialog";
 import { addSprite, deleteSprite, renameSprite } from "./sprites";
 import { blockDefinition, categoryColour, isNoop } from "./vocabulary";
-import { bytesToBase64 } from "./assetImport";
-import { type ScratchJsonResult, type ScratchTarget, orderedTargets, readProject, scriptsOf } from "./project";
+import { appendImportedAsset, bytesToBase64, type PrepareScratchAssetResult, type ScratchAssetInput, type ScratchAssetKind } from "./assetImport";
+import { type ScratchJsonResult, type ScratchProjectIdentity, type ScratchTarget, orderedTargets, readProject, scriptsOf } from "./project";
 
 type LoadState =
   | { status: "loading" }
   | { status: "failed"; message: string }
-  | { status: "ready"; fileName: string; manifest: ScratchManifest };
+  | { status: "ready"; identity: ScratchProjectIdentity; manifest: ScratchManifest };
 
-type SaveResult = { ok: boolean; reason?: string; message?: string };
-type AssetKind = "costume" | "sound";
-type ImportAssetResult = { ok: true; projectJson: string } | { ok: false; reason: string; message: string };
-type ImportAsset = (payload: { fileName: string; kind: AssetKind; targetName: string; bytesBase64: string }) => Promise<ImportAssetResult>;
+type SaveProject = (payload: ScratchDraft & ScratchProjectIdentity) => Promise<{ ok: boolean; reason?: string; message?: string }>;
+type PrepareAsset = (payload: ScratchAssetInput) => Promise<PrepareScratchAssetResult>;
 
 export type ScratchEditorHandle = {
   flush: () => Promise<boolean>;
@@ -99,17 +97,17 @@ function contains(element: HTMLElement | null, { x, y }: Point): boolean {
 export function ScratchEditor({
   readProject: load,
   saveProject,
-  importAsset,
+  prepareAsset,
   onDraggingChange,
-  flushRef,
+  attachHandle,
   spriteHost,
 }: {
   readProject: () => Promise<ScratchJsonResult>;
-  saveProject?: (payload: { projectJson: string; fileName?: string }) => Promise<SaveResult>;
-  importAsset?: ImportAsset;
+  saveProject?: SaveProject;
+  prepareAsset?: PrepareAsset;
   /** Told when a palette drag starts and settles, so the run controls can wait. */
   onDraggingChange?: (dragging: boolean) => void;
-  flushRef?: React.MutableRefObject<ScratchEditorHandle | null>;
+  attachHandle?: (editor: ScratchEditorHandle | null) => void;
   spriteHost?: HTMLElement | null;
 }) {
   const [state, setState] = useState<LoadState>({ status: "loading" });
@@ -124,7 +122,7 @@ export function ScratchEditor({
           return;
         }
         const manifest = JSON.parse(result.projectJson) as ScratchManifest;
-        setState({ status: "ready", fileName: result.identity.fileName, manifest });
+        setState({ status: "ready", identity: result.identity, manifest });
       })
       .catch((error: unknown) => {
         if (!cancelled) setState({ status: "failed", message: error instanceof Error ? error.message : String(error) });
@@ -138,11 +136,12 @@ export function ScratchEditor({
   if (state.status === "failed") return <div className="sb-editor--message">{state.message}</div>;
   return (
     <ScratchEditorView
-      fileName={state.fileName}
+      identity={state.identity}
       manifest={state.manifest}
       saveProject={saveProject}
-      importAsset={importAsset}
-      flushRef={flushRef}
+      prepareAsset={prepareAsset}
+      onDraggingChange={onDraggingChange}
+      attachHandle={attachHandle}
       spriteHost={spriteHost}
     />
   );
@@ -157,23 +156,24 @@ type DragPreview = { origin: Point; drop: string | null; sprite: string | null }
 
 /** One loaded document owns the palette, canvas, and sprite selection. */
 export function ScratchEditorView({
-  fileName,
+  identity,
   manifest: initialManifest,
   saveProject,
-  importAsset,
+  prepareAsset,
   onDraggingChange,
-  flushRef,
+  attachHandle,
   spriteHost,
 }: {
-  fileName: string;
+  identity: ScratchProjectIdentity;
   manifest: ScratchManifest;
-  saveProject?: (payload: { projectJson: string; fileName?: string }) => Promise<SaveResult>;
-  importAsset?: ImportAsset;
+  saveProject?: SaveProject;
+  prepareAsset?: PrepareAsset;
   onDraggingChange?: (dragging: boolean) => void;
-  flushRef?: React.MutableRefObject<ScratchEditorHandle | null>;
+  attachHandle?: (editor: ScratchEditorHandle | null) => void;
   spriteHost?: HTMLElement | null;
 }) {
   const [manifest, setManifest] = useState(initialManifest);
+  const manifestRef = useRef(manifest);
   const [, refreshSession] = useState(0);
   const [session] = useState(() => createEditorSession(serialize(initialManifest), () => refreshSession((value) => value + 1)));
   const draft = session.current;
@@ -185,7 +185,7 @@ export function ScratchEditorView({
   const [transferError, setTransferError] = useState<string | null>(null);
   const [invalidSpriteName, setInvalidSpriteName] = useState<string | null>(null);
   const spriteNameErrorId = useId();
-  const [importingAsset, setImportingAsset] = useState<AssetKind | null>(null);
+  const [importingAsset, setImportingAsset] = useState<ScratchAssetKind | null>(null);
   const [assetError, setAssetError] = useState<string | null>(null);
   const costumeInputRef = useRef<HTMLInputElement | null>(null);
   const soundInputRef = useRef<HTMLInputElement | null>(null);
@@ -222,21 +222,24 @@ export function ScratchEditorView({
     canvasRef.current?.querySelector(`[data-block-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [selected?.name]);
 
-  const edit = useCallback(<T,>(change: () => T): T => {
-    const result = change();
-    if (result !== false && result !== null && session.record(serialize(manifest))) {
+  // Apply edits to the current authored state and record new bytes with that manifest.
+  const edit = useCallback(<T,>(change: (draft: ScratchManifest) => T, additions?: readonly ScratchAssetAddition[]): T => {
+    const current = manifestRef.current;
+    const result = change(current);
+    if (result !== false && result !== null && session.record(serialize(current), additions)) {
       setTransferError(null);
     }
     return result;
-  }, [manifest, session]);
+  }, [session]);
 
   const stepHistory = useCallback((direction: "undo" | "redo") => {
-    if (drag || leaving.current) return;
+    if (drag || importingAsset || leaving.current) return;
     const previous = session[direction]();
     if (previous === null) return;
-    setManifest(JSON.parse(previous) as ScratchManifest);
+    manifestRef.current = JSON.parse(previous) as ScratchManifest;
+    setManifest(manifestRef.current);
     setTransferError(null);
-  }, [drag, session]);
+  }, [drag, importingAsset, session]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -258,21 +261,21 @@ export function ScratchEditorView({
       carried: carriedDrag?.carried,
       draggedHead: carriedDrag?.blockId,
       setInput: (blockId, inputName, text) => {
-        if (selected) edit(() => setInputValue(manifest, selected.name, blockId, inputName, text));
+        if (selected) edit((draft) => setInputValue(draft, selected.name, blockId, inputName, text));
       },
       setField: (blockId, fieldName, value, dataId) => {
-        if (selected) edit(() => setField(manifest, selected.name, blockId, fieldName, value, dataId));
+        if (selected) edit((draft) => setField(draft, selected.name, blockId, fieldName, value, dataId));
       },
       renameParameter: (proccode, index, name) => {
         // A custom block is callable from any sprite, so this one walks every
         // target rather than the selected one.
-        edit(() => renameParameter(manifest, proccode, index, name));
+        edit((draft) => renameParameter(draft, proccode, index, name));
       },
       remove: (blockId) => {
-        if (selected) edit(() => deleteBlock(manifest, selected.name, blockId));
+        if (selected) edit((draft) => deleteBlock(draft, selected.name, blockId));
       },
     }),
-    [manifest, selected, edit, carriedDrag],
+    [selected, edit, carriedDrag],
   );
 
   const dragging = drag !== null;
@@ -334,8 +337,8 @@ export function ScratchEditorView({
       if (!moved && Math.hypot(point.x - drag.start.x, point.y - drag.start.y) < 3) return cancel();
       const sprite = spriteAt(point);
       if (drag.kind === "canvas" && sprite !== null) {
-        const moved = edit(() => {
-          const reason = moveBlockChainToSprite(manifest, selected.name, drag.blockId, sprite);
+        const moved = edit((draft) => {
+          const reason = moveBlockChainToSprite(draft, selected.name, drag.blockId, sprite);
           if (reason) setTransferError(reason);
           return reason === null;
         });
@@ -344,7 +347,7 @@ export function ScratchEditorView({
           setSelectedName(sprite);
         }
       } else if (drag.kind === "canvas" && contains(paletteRef.current, point)) {
-        edit(() => moveBlockChain(manifest, selected.name, drag.blockId, { kind: "delete" }));
+        edit((draft) => moveBlockChain(draft, selected.name, drag.blockId, { kind: "delete" }));
       } else if (contains(wrap, point)) {
         measure();
         const drop = dropAt(point);
@@ -352,13 +355,13 @@ export function ScratchEditorView({
         const origin = drag.kind === "canvas" ? originAt(point) : { x: point.x - GHOST_OFFSET.x, y: point.y - GHOST_OFFSET.y };
         const at = { x: Math.max(0, Math.round(origin.x - rect.left)), y: Math.max(0, Math.round(origin.y - rect.top)) };
         if (drag.kind === "palette") {
-          edit(() => applyDrop(manifest, selected.name, drag.spec, drop, at));
+          edit((draft) => applyDrop(draft, selected.name, drag.spec, drop, at));
         } else {
           const [kind, blockId, inputName] = drop?.split(":") ?? [];
           const destination = kind === "after" ? { kind, blockId: drop!.slice(6) } as const
             : kind === "mouth" || kind === "input" ? { kind, blockId, inputName } as const
             : { kind: "free", ...at } as const;
-          edit(() => moveBlockChain(manifest, selected.name, drag.blockId, destination));
+          edit((draft) => moveBlockChain(draft, selected.name, drag.blockId, destination));
         }
       }
       cancel();
@@ -388,7 +391,7 @@ export function ScratchEditorView({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("blur", cancel);
     };
-  }, [drag, selected, manifest, edit]);
+  }, [drag, selected, edit]);
 
   useLayoutEffect(() => {
     // Lifting a nested reporter changes the size of its parent and source socket.
@@ -396,13 +399,13 @@ export function ScratchEditorView({
   }, [carriedDrag]);
 
   const startDrag = (spec: NewBlock) => (event: React.PointerEvent) => {
-    if (drag || session.saving || !selected || event.button !== 0) return;
+    if (drag || leaving.current || !selected || event.button !== 0) return;
     event.preventDefault();
     setDrag({ kind: "palette", spec, opcode: spec.opcode, pointerId: event.pointerId, start: { x: event.clientX, y: event.clientY }, grab: { x: -GHOST_OFFSET.x, y: -GHOST_OFFSET.y } });
   };
 
   const startCanvasDrag = (event: React.PointerEvent) => {
-    if (drag || session.saving || !selected || event.button !== 0 || !(event.target instanceof Element)) return;
+    if (drag || leaving.current || !selected || event.button !== 0 || !(event.target instanceof Element)) return;
     const surface = event.target.closest<HTMLElement>(".sb-block");
     if (!surface || event.target.closest("button, input, select")) return;
     if (event.target.closest(".sb-mouth")?.closest(".sb-block") === surface) return;
@@ -418,11 +421,11 @@ export function ScratchEditorView({
     setDrag({ kind: "canvas", opcode: block.opcode, blockId, carried, pointerId: event.pointerId, start, grab: { x: start.x - rect.left, y: start.y - rect.top } });
   };
 
-  const write = useCallback(async (projectJson: string) => {
+  const write = useCallback(async (draft: ScratchDraft) => {
     if (!saveProject) return;
-    const result = await saveProject({ projectJson, fileName });
+    const result = await saveProject({ ...identity, ...draft });
     if (!result.ok) throw new Error(result.message ?? result.reason ?? "The project file could not be saved.");
-  }, [fileName, saveProject]);
+  }, [identity, saveProject]);
   const flush = useCallback(() => session.flush(write), [session, write]);
 
   useEffect(() => {
@@ -434,8 +437,8 @@ export function ScratchEditorView({
   }, [dirty, draft, dragging, saveMessage, saveProject, saving, session, write]);
 
   useLayoutEffect(() => {
-    if (!flushRef) return;
-    flushRef.current = {
+    if (!attachHandle) return;
+    attachHandle({
       flush,
       lock: (locked) => {
         const root = editorRootRef.current;
@@ -451,12 +454,12 @@ export function ScratchEditorView({
         if (root) root.inert = locked;
         if (panel) panel.inert = locked;
       },
-    };
-    return () => { flushRef.current = null; };
-  }, [flush, flushRef]);
+    });
+    return () => attachHandle(null);
+  }, [attachHandle, flush]);
 
   const stage = targets.find((target) => target.isStage);
-  const spriteActionsDisabled = dragging || saving || importingAsset !== null;
+  const spriteActionsDisabled = dragging || importingAsset !== null;
   const targetButton = (target: ScratchTarget) => (
     <button
       key={target.name}
@@ -473,24 +476,25 @@ export function ScratchEditorView({
   const dock = narrow ? null : spriteHost;
   const selectedSprite = selected && !selected.isStage ? selected : null;
   const nameInvalid = selectedSprite !== null && invalidSpriteName === selectedSprite.name;
-  const importAssetFile = async (kind: AssetKind, file: File) => {
-    if (!importAsset || !selectedSprite) return;
+  const importAssetFile = async (kind: ScratchAssetKind, file: File) => {
+    if (!prepareAsset || !selectedSprite || spriteActionsDisabled || leaving.current) return;
+    const targetName = selectedSprite.name;
     setAssetError(null);
     setImportingAsset(kind);
     try {
-      const result = await importAsset({ fileName: file.name, kind, targetName: selectedSprite.name, bytesBase64: bytesToBase64(new Uint8Array(await file.arrayBuffer())) });
-      if (!result.ok) throw new Error(result.message || result.reason);
-      const nextManifest = JSON.parse(result.projectJson) as ScratchManifest;
-      if (!nextManifest || !Array.isArray(nextManifest.targets)) throw new Error("The imported project manifest is invalid.");
-      setManifest(nextManifest);
-      session.record(result.projectJson);
+      await session.runPending(async () => {
+        const bytesBase64 = bytesToBase64(new Uint8Array(await file.arrayBuffer()));
+        const result = await prepareAsset({ fileName: file.name, kind, bytesBase64 });
+        if (!result.ok) throw new Error(result.message || result.reason);
+        edit((draft) => appendImportedAsset(draft, targetName, kind, result.asset), [{ name: result.asset.md5ext, bytesBase64 }]);
+      });
     } catch (error: unknown) {
       setAssetError(error instanceof Error ? error.message : String(error));
     } finally {
       setImportingAsset(null);
     }
   };
-  const onAssetFile = (kind: AssetKind) => (event: React.ChangeEvent<HTMLInputElement>) => {
+  const onAssetFile = (kind: ScratchAssetKind) => (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = "";
     if (file) void importAssetFile(kind, file);
@@ -512,7 +516,7 @@ export function ScratchEditorView({
           onBlur={({ currentTarget }) => {
             if (!selectedSprite || currentTarget.value === selectedSprite.name) return;
             const name = currentTarget.value.trim();
-            if (name !== selectedSprite.name && edit(() => renameSprite(manifest, selectedSprite.name, name))) {
+            if (name !== selectedSprite.name && edit((draft) => renameSprite(draft, selectedSprite.name, name))) {
               setSelectedName(name);
               return;
             }
@@ -534,10 +538,10 @@ export function ScratchEditorView({
       {nameInvalid ? <p id={spriteNameErrorId} className="sb-targets__error" role="alert">Choose a non-empty, available sprite name.</p> : null}
       {assetError ? <p className="sb-targets__error" role="alert">Could not import asset. {assetError}</p> : null}
       <div className="sb-targets__assets" aria-label="Import assets">
-        <button type="button" className="sb-targets__asset" disabled={!selectedSprite || spriteActionsDisabled || !importAsset} onClick={() => costumeInputRef.current?.click()}>{importingAsset === "costume" ? "Importing costume…" : "Import costume"}</button>
-        <input ref={costumeInputRef} className="sb-targets__file" type="file" accept=".png,.svg,.jpg,.jpeg,.gif,.bmp" aria-label="Choose costume file" disabled={!selectedSprite || spriteActionsDisabled || !importAsset} onChange={onAssetFile("costume")} />
-        <button type="button" className="sb-targets__asset" disabled={!selectedSprite || spriteActionsDisabled || !importAsset} onClick={() => soundInputRef.current?.click()}>{importingAsset === "sound" ? "Importing sound…" : "Import sound"}</button>
-        <input ref={soundInputRef} className="sb-targets__file" type="file" accept=".wav" aria-label="Choose sound file" disabled={!selectedSprite || spriteActionsDisabled || !importAsset} onChange={onAssetFile("sound")} />
+        <button type="button" className="sb-targets__asset" disabled={!selectedSprite || spriteActionsDisabled || !prepareAsset} onClick={() => costumeInputRef.current?.click()}>{importingAsset === "costume" ? "Importing costume…" : "Import costume"}</button>
+        <input ref={costumeInputRef} className="sb-targets__file" type="file" accept=".png,.svg,.jpg,.jpeg,.gif,.bmp" aria-label="Choose costume file" disabled={!selectedSprite || spriteActionsDisabled || !prepareAsset} onChange={onAssetFile("costume")} />
+        <button type="button" className="sb-targets__asset" disabled={!selectedSprite || spriteActionsDisabled || !prepareAsset} onClick={() => soundInputRef.current?.click()}>{importingAsset === "sound" ? "Importing sound…" : "Import sound"}</button>
+        <input ref={soundInputRef} className="sb-targets__file" type="file" accept=".wav" aria-label="Choose sound file" disabled={!selectedSprite || spriteActionsDisabled || !prepareAsset} onChange={onAssetFile("sound")} />
       </div>
       <div className="sb-targets__body">
         <div className="sb-targets__list">
@@ -554,7 +558,7 @@ export function ScratchEditorView({
             ))}
           </div>
           <button type="button" className="sb-target-action sb-target-action--add" aria-label="Add blank sprite" title="Add blank sprite" disabled={spriteActionsDisabled || !Array.isArray(manifest.targets)} onClick={() => {
-            const name = edit(() => addSprite(manifest));
+            const name = edit(addSprite);
             if (name) setSelectedName(name);
           }}>
             <Cat size={19} aria-hidden />
@@ -569,9 +573,9 @@ export function ScratchEditorView({
   return (
     <div ref={editorRootRef} className={`sb-editor${dragging ? " sb-editor--dragging" : ""}`}>
       <header className="sb-editor__bar" data-tauri-drag-region="deep">
-        <span className="sb-editor__file">{fileName}</span>
-        <button type="button" className="sb-editor__save" data-tauri-drag-region="false" onClick={() => stepHistory("undo")} disabled={dragging || !session.canUndo}>Undo</button>
-        <button type="button" className="sb-editor__save" data-tauri-drag-region="false" onClick={() => stepHistory("redo")} disabled={dragging || !session.canRedo}>Redo</button>
+        <span className="sb-editor__file">{identity.fileName}</span>
+        <button type="button" className="sb-editor__save" data-tauri-drag-region="false" onClick={() => stepHistory("undo")} disabled={spriteActionsDisabled || !session.canUndo}>Undo</button>
+        <button type="button" className="sb-editor__save" data-tauri-drag-region="false" onClick={() => stepHistory("redo")} disabled={spriteActionsDisabled || !session.canRedo}>Redo</button>
         {saveMessage ? <span className="sb-editor__save-error" role="alert">Could not save. {saveMessage}</span> : null}
         {saveProject && saveMessage ? (
           <button
@@ -604,9 +608,9 @@ export function ScratchEditorView({
                 targetName={selected.name}
                 stageName={stage?.name}
                 disabled={spriteActionsDisabled}
-                onCreate={(owner, kind, name) => edit(() => createData(manifest, owner, kind, name))}
-                onRename={(entry, name) => edit(() => renameData(manifest, entry, name))}
-                onDelete={(entry) => edit(() => deleteData(manifest, entry))}
+                onCreate={(owner, kind, name) => edit((draft) => createData(draft, owner, kind, name))}
+                onRename={(entry, name) => edit((draft) => renameData(draft, entry, name))}
+                onDelete={(entry) => edit((draft) => deleteData(draft, entry))}
                 countReferences={(entry) => dataReferences(manifest, entry)}
                 onDragStart={startDrag}
               />
@@ -630,7 +634,7 @@ export function ScratchEditorView({
           sprite={selectedSprite.name}
           onClose={() => setConfirmDelete(false)}
           onConfirm={() => {
-            if (edit(() => deleteSprite(manifest, selectedSprite.name))) {
+            if (edit((draft) => deleteSprite(draft, selectedSprite.name))) {
               setSelectedName(targets.find((target) => !target.isStage && target !== selectedSprite)?.name ?? stage?.name ?? null);
             }
             setConfirmDelete(false);
