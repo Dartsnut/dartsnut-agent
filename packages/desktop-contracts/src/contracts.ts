@@ -486,6 +486,7 @@ export type CommunityAppSummary = {
   appId: string;
   appName: string;
   projectType: ProjectType;
+  widgetSize?: string;
   mainCover: string;
   description: string;
   status: string;
@@ -530,6 +531,7 @@ export type CommunityWorkspaceDefaults = {
   version: string;
   description: string;
   widgetSize: string;
+  scratchRunTarget?: string;
 };
 
 export type CommunityGetPublishOptionsResponse =
@@ -582,6 +584,7 @@ export type CommunityUploadNativeImageResponse =
 export type CommunitySubmitAppVersionRequest = {
   projectType: ProjectType;
   appSystemId: number | string;
+  scratchRunTarget?: string;
   version: string;
   description: string;
   fields?: string;
