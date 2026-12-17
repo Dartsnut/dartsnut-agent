@@ -169,9 +169,23 @@ const COSTUME_FORMATS: &[(&str, &str)] = &[
     ("gif", "gif"),
     ("bmp", "bmp"),
 ];
-const SOUND_FORMATS: &[(&str, &str)] = &[("wav", "wav")];
+const SOUND_FORMATS: &[(&str, &str)] = &[("wav", "wav"), ("mp3", "mp3")];
+pub(crate) const MAX_ASSET_BYTES: usize = 32 * 1024 * 1024;
 
-fn asset_format(file_name: &str, kind: &str, bytes: &[u8]) -> Result<&'static str, String> {
+pub(crate) fn decode_asset_bytes(encoded: &str) -> Result<Vec<u8>, String> {
+    if encoded.len() > MAX_ASSET_BYTES.div_ceil(3) * 4 {
+        return Err("File exceeds the 32 MiB limit.".to_owned());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > MAX_ASSET_BYTES {
+        return Err("File exceeds the 32 MiB limit.".to_owned());
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn asset_format(file_name: &str, kind: &str, bytes: &[u8]) -> Result<&'static str, String> {
     let extension = file_name
         .rsplit('.')
         .next()
@@ -192,6 +206,7 @@ fn asset_format(file_name: &str, kind: &str, bytes: &[u8]) -> Result<&'static st
         "gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
         "bmp" => bytes.starts_with(b"BM"),
         "wav" => bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE",
+        "mp3" => bytes.len() >= 4 && (bytes.starts_with(b"ID3") || (bytes[0] == 0xff && bytes[1] & 0xe0 == 0xe0)),
         _ => false,
     };
     if !valid { return Err(format!("file is not a valid {format} asset")); }
@@ -249,7 +264,7 @@ fn read_workspace_artwork(
         })
         .ok_or_else(|| ("asset_missing".to_owned(), format!("Artwork {name} is missing.")))?;
     let entry = archive.by_index(entry).map_err(|error| invalid(error.to_string()))?;
-    const MAX_ARTWORK_BYTES: u64 = 32 * 1024 * 1024;
+    const MAX_ARTWORK_BYTES: u64 = MAX_ASSET_BYTES as u64;
     if entry.size() > MAX_ARTWORK_BYTES {
         return Err(invalid("Artwork exceeds the 32 MiB preview limit.".to_owned()));
     }
@@ -328,14 +343,15 @@ pub fn prepare_scratch_asset(payload: Value) -> Value {
     let file_name = payload["fileName"].as_str().unwrap_or("");
     let kind = payload["kind"].as_str().unwrap_or("");
     let encoded = payload["bytesBase64"].as_str().unwrap_or("");
-    let bytes = match base64::engine::general_purpose::STANDARD.decode(encoded) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return json!({"ok": false, "reason": "asset_invalid", "message": error.to_string()});
+    let prepared = decode_asset_bytes(encoded).and_then(|bytes| {
+        let format = asset_format(file_name, kind, &bytes)?;
+        if format == "svg" {
+            crate::scratch_exchange::validate_svg(&bytes)?;
         }
-    };
-    let format = match asset_format(file_name, kind, &bytes) {
-        Ok(format) => format,
+        Ok((bytes, format))
+    });
+    let (bytes, format) = match prepared {
+        Ok(prepared) => prepared,
         Err(message) => return json!({"ok": false, "reason": "asset_invalid", "message": message}),
     };
     let digest = format!("{:x}", Sha256::digest(&bytes));
@@ -345,11 +361,7 @@ pub fn prepare_scratch_asset(payload: Value) -> Value {
         "dataFormat": format,
         "md5ext": format!("{digest}.{format}"),
     });
-    if kind == "costume" {
-        asset["bitmapResolution"] = json!(1);
-        asset["rotationCenterX"] = json!(0);
-        asset["rotationCenterY"] = json!(0);
-    } else {
+    if format == "wav" {
         let (rate, sample_count) = wav_metadata(&bytes);
         asset["format"] = json!("");
         asset["rate"] = json!(rate);
@@ -703,6 +715,73 @@ mod tests {
         save(script_edit, json!([]));
         save(&imported, json!([]));
         assert_eq!(member(&project, member_name).unwrap(), bytes);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn bundle_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in entries {
+            writer.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn sprite_bundle_round_trips_shared_and_conflicting_artwork_in_one_transaction() {
+        let root = temp_workspace("sprite-bundle");
+        let project = root.join("game.sb3");
+        let untouched = b"<svg xmlns='http://www.w3.org/2000/svg' width='300' height='180'/>";
+        let imported = b"<svg xmlns='http://www.w3.org/2000/svg' width='512' height='256'/>";
+        let sprite = br#"{"isStage":false,"name":"Bird","blocks":{"z":{"opcode":"event_whenflagclicked"},"a":{"opcode":"event_whenflagclicked"}},"currentCostume":1,"costumes":[{"name":"Fly","md5ext":"stage.svg","rotationCenterX":17,"rotationCenterY":-3,"bitmapResolution":2},{"name":"Glide","md5ext":"also.svg"},{"name":"Rest","md5ext":"original.svg"}],"sounds":[{"name":"Click","assetId":"click","dataFormat":"wav","rate":8000,"sampleCount":1}]}"#;
+        let wav = b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\0\0";
+        write_sb3_with_asset(&project, USABLE_SB3, untouched);
+        let prepare = |entries: &[(&str, &[u8])]| {
+            crate::scratch_exchange::prepare_sprite_bundle(&bundle_bytes(entries))
+                .unwrap_or_else(|message| json!({"ok": false, "message": message}))
+        };
+        let original = fs::read(&project).unwrap();
+        for unsafe_name in ["../stage.svg", "./stage.svg", "hidden/extra.svg", "C:stage.svg"] {
+            let refused = prepare(&[("sprite.json", sprite), ("stage.svg", imported), (unsafe_name, imported)]);
+            assert_eq!(refused["ok"], false, "{unsafe_name} should be refused");
+        }
+        assert_eq!(prepare(&[("sprite.json", sprite), ("stage.svg", imported)])["ok"], false);
+        let mut duplicate = bundle_bytes(&[("sprite.json", sprite), ("stage.svg", imported), ("other.svg", untouched)]);
+        let mut offset = 0;
+        while let Some(index) = duplicate[offset..].windows(9).position(|name| name == b"other.svg") {
+            offset += index;
+            duplicate[offset..offset + 9].copy_from_slice(b"stage.svg");
+            offset += 9;
+        }
+        assert!(crate::scratch_exchange::prepare_sprite_bundle(&duplicate).is_err());
+        assert_eq!(fs::read(&project).unwrap(), original);
+        let prepared = prepare(&[
+            ("sprite.json", sprite), ("stage.svg", imported), ("also.svg", imported),
+            ("original.svg", untouched), ("click.wav", wav),
+        ]);
+        assert_eq!(prepared["ok"], true, "{prepared}");
+        assert_eq!(fs::read(&project).unwrap(), original);
+        let target_json = prepared["targetJson"].as_str().unwrap();
+        let pending_script = r#"{"isStage":true,"name":"Stage","blocks":{"b":{"opcode":"event_whenflagclicked"}}}"#;
+        let draft = format!(r#"{{"targets":[{pending_script},{target_json}]}}"#);
+        save_workspace_project(&root, "current", &json!({
+            "projectId": "current", "fileName": "game.sb3", "projectJson": draft, "additions": prepared["additions"]
+        })).unwrap();
+        let reopened = crate::scratch::project_json(&project).unwrap();
+        assert!(reopened.contains(pending_script));
+        assert!(reopened.find(r#""z":{"opcode""#).unwrap() < reopened.find(r#""a":{"opcode""#).unwrap());
+        let target = &serde_json::from_str::<Value>(&reopened).unwrap()["targets"][1];
+        assert_eq!(target["currentCostume"], 1);
+        let flying = &target["costumes"][0];
+        let shared = flying["md5ext"].as_str().unwrap();
+        assert_eq!(flying["rotationCenterX"], 17);
+        assert_eq!(flying["rotationCenterY"], -3);
+        assert_eq!(flying["bitmapResolution"], 2);
+        assert_eq!(target["costumes"][1]["md5ext"], shared);
+        assert_eq!(member(&project, "stage.svg").unwrap(), untouched);
+        assert_eq!(member(&project, shared).unwrap(), imported);
+        assert_eq!(member(&project, target["costumes"][2]["md5ext"].as_str().unwrap()).unwrap(), untouched);
+        assert_eq!(member(&project, target["sounds"][0]["md5ext"].as_str().unwrap()).unwrap(), wav);
         let _ = fs::remove_dir_all(root);
     }
 

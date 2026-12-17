@@ -33,6 +33,7 @@
 
 .sb-art__rail-header,
 .sb-art__commands,
+.sb-art__copy,
 .sb-art__actions form,
 .sb-art__readout {
   display: flex;
@@ -72,7 +73,7 @@
 }
 .sb-art__button:focus-visible,
 .sb-art__entry:focus-visible,
-.sb-art__actions input:focus-visible {
+.sb-art__actions :is(input, select):focus-visible {
   outline: 2px solid var(--color-focus-ring-border);
   outline-offset: -2px;
 }
@@ -120,7 +121,7 @@
   flex-direction: column;
   gap: 6px;
 }
-.sb-art__actions input {
+.sb-art__actions :is(input, select) {
   flex: 1;
   min-width: 0;
   min-height: 29px;
@@ -131,6 +132,10 @@
   color: inherit;
   font: inherit;
 }
+
+.sb-art__actions .sb-art__commands { flex-wrap: wrap; gap: 2px; }
+.sb-art__actions .sb-art__commands > button { padding-inline: 5px; }
+.sb-art__exchange-status { margin: 0; color: var(--color-text-muted); }
 
 .sb-art__view {
   display: flex;

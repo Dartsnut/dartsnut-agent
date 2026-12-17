@@ -22,6 +22,7 @@ export type ScratchAppearance = Readonly<ScratchArtworkPlacement & {
 export type AppearanceChange =
   | { type: "activate" | "duplicate" | "delete" }
   | { type: "rename"; name: string }
+  | { type: "copy"; targetName: string }
   | { type: "move"; by: -1 | 1 };
 
 const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -101,9 +102,15 @@ export function changeAppearance(manifest: ScratchManifest, appearance: ScratchA
       if (owner.currentCostume === index) return false;
       owner.currentCostume = index;
       return name;
-    case "duplicate": {
-      const copyName = uniqueAssetName(owner.costumes, name);
-      owner.costumes.push({ ...structuredClone(entry), name: copyName });
+    case "duplicate":
+    case "copy": {
+      const destination = change.type === "copy" ? findArtworkOwner(manifest, change.targetName) : owner;
+      if (!destination || (change.type === "copy" && (owner.isStage || destination.isStage || destination === owner))) return false;
+      const costumes = destination.costumes ?? [];
+      if (!Array.isArray(costumes)) return false;
+      const copyName = uniqueAssetName(costumes, name);
+      costumes.push({ ...structuredClone(entry), name: copyName });
+      destination.costumes = costumes;
       return copyName;
     }
     case "rename": {

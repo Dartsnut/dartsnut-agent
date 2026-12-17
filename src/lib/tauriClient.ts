@@ -69,6 +69,7 @@ import type {
 } from "@dartsnut/emulator-protocol";
 
 import type { PrepareScratchAssetResult, ScratchAssetInput } from "../scratch/assetImport";
+import type { ExportScratchArtwork, ExportScratchArtworkResult, PrepareScratchSprite, PrepareScratchSpriteResult } from "../scratch/artworkExchange";
 import type { ScratchDraft } from "../scratch/editorSession";
 import type { ScratchJsonResult, ScratchProjectIdentity } from "../scratch/project";
 import type { ReadScratchArtwork, ScratchArtworkResult } from "../scratch/artwork";
@@ -153,6 +154,8 @@ export function createTauriClient() {
     saveScratchJson: (payload: ScratchDraft & ScratchProjectIdentity) => invoke<{ ok: boolean; fileName?: string; reason?: string; message?: string }>("save_scratch_json", payload),
     prepareScratchAsset: (payload: ScratchAssetInput) => invoke<PrepareScratchAssetResult>("prepare_scratch_asset", payload),
     readScratchArtwork: ((payload) => invoke<ScratchArtworkResult>("read_scratch_artwork", payload)) satisfies ReadScratchArtwork,
+    prepareScratchSprite: ((payload) => invoke<PrepareScratchSpriteResult>("prepare_scratch_sprite", payload)) satisfies PrepareScratchSprite,
+    exportScratchArtwork: ((payload) => invoke<ExportScratchArtworkResult>("export_scratch_artwork", payload)) satisfies ExportScratchArtwork,
     copyStartupDiagnostics: () => invoke<void>("copy_startup_diagnostics"),
     resetRendererState: () => invoke<void>("reset_renderer_state"),
     restartApp: () => invoke<void>("restart_app"),

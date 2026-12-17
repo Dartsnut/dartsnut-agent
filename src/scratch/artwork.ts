@@ -3,6 +3,7 @@ import { findArtworkOwner, replaceAppearance, type ScratchAppearance, type Scrat
 import type { ScratchManifest } from "./edit";
 import type { EditorSession, ScratchAssetAddition } from "./editorSession";
 import type { ScratchProjectIdentity } from "./project";
+import { decodeArtworkImage, intrinsicArtworkSize } from "./artworkImage";
 
 const artworkMediaTypes = {
   svg: "image/svg+xml",
@@ -11,6 +12,10 @@ const artworkMediaTypes = {
   gif: "image/gif",
   bmp: "image/bmp",
 } as const;
+
+export function isArtworkFormat(format: string): format is keyof typeof artworkMediaTypes {
+  return Object.hasOwn(artworkMediaTypes, format);
+}
 
 export type ScratchArtworkSource = Readonly<{
   dataFormat: keyof typeof artworkMediaTypes;
@@ -60,8 +65,8 @@ export function createScratchArtwork({ identity, session, getManifest, edit, isL
     read(memberName) {
       const pending = session.pendingAsset(memberName);
       if (pending) {
-        const format = memberName.split(".").pop() as ScratchArtworkSource["dataFormat"];
-        if (Object.hasOwn(artworkMediaTypes, format)) return Promise.resolve({ bytesBase64: pending.bytesBase64, dataFormat: format });
+        const format = memberName.split(".").pop() ?? "";
+        if (isArtworkFormat(format)) return Promise.resolve({ bytesBase64: pending.bytesBase64, dataFormat: format });
       }
       const existing = inFlight.get(memberName);
       if (existing) return existing;
@@ -78,9 +83,16 @@ export function createScratchArtwork({ identity, session, getManifest, edit, isL
       if (!owner) return false;
       return session.runPending(async () => {
         const { asset, additions } = await stage(file);
+        let placement = file.placement;
+        if (!placement) {
+          if (!isArtworkFormat(asset.dataFormat)) throw new Error("Unsupported artwork format.");
+          const source = { dataFormat: asset.dataFormat, bytesBase64: additions[0].bytesBase64 };
+          const { width, height } = intrinsicArtworkSize(source, await decodeArtworkImage(artworkImageUrl(source)));
+          placement = { bitmapResolution: 1, rotationCenterX: width / 2, rotationCenterY: height / 2 };
+        }
         return edit((draft) => {
           if (!Array.isArray(draft.targets) || !draft.targets.includes(owner) || typeof owner.name !== "string") return false;
-          return appendImportedAsset(draft, owner.name, "costume", { ...asset, ...file.placement });
+          return appendImportedAsset(draft, owner.name, "costume", { ...asset, ...placement });
         }, additions);
       });
     },

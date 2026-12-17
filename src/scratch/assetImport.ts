@@ -41,6 +41,11 @@ export function appendImportedAsset(
   return name;
 }
 
+export async function readLocalScratchFile(file: File): Promise<Uint8Array<ArrayBuffer>> {
+  if (file.size > 32 * 1024 * 1024) throw new Error("File exceeds the 32 MiB limit.");
+  return new Uint8Array(await file.arrayBuffer());
+}
+
 /** Encodes browser-selected bytes without reading a native filesystem path. */
 export function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";

@@ -1,5 +1,6 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { artworkImageUrl, type ScratchArtwork, type ScratchArtworkSource } from "./artwork";
+import { decodeArtworkImage, intrinsicArtworkSize } from "./artworkImage";
 import type { ScratchAppearance } from "./appearance";
 
 export type ArtworkSize = Readonly<{ width: number; height: number }>;
@@ -64,13 +65,15 @@ export function ArtworkViewport({ artwork, appearance, renderArtwork }: {
   const url = state.status === "ready" ? state.imageUrl : null;
   const [size, setSize] = useState<{ url: string; dimensions: ArtworkSize | null }>();
   useEffect(() => {
-    if (!url) return;
-    const image = new Image();
-    image.onload = () => setSize({ url, dimensions: image.naturalWidth && image.naturalHeight ? { width: image.naturalWidth, height: image.naturalHeight } : null });
-    image.onerror = () => setSize({ url, dimensions: null });
-    image.src = url;
-    return () => { image.onload = image.onerror = null; };
-  }, [url]);
+    if (state.status !== "ready") return;
+    let current = true;
+    const { source, imageUrl } = state;
+    void decodeArtworkImage(imageUrl).then(
+      (image) => { if (current) setSize({ url: imageUrl, dimensions: intrinsicArtworkSize(source, image) }); },
+      () => { if (current) setSize({ url: imageUrl, dimensions: null }); },
+    );
+    return () => { current = false; };
+  }, [state]);
 
   const sourceSize = size?.url === url ? size.dimensions : undefined;
   const surface = appearance && state.status === "ready" && sourceSize ? {

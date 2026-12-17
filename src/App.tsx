@@ -3547,6 +3547,8 @@ export function App() {
             saveProject={api.saveScratchJson}
             prepareAsset={api.prepareScratchAsset}
             readArtwork={api.readScratchArtwork}
+            prepareSprite={api.prepareScratchSprite}
+            saveArtwork={api.exportScratchArtwork}
             onDraggingChange={setScratchDragging}
             attachHandle={attachScratchEditor}
             spriteHost={scratchSpriteHost}

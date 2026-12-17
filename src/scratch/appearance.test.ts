@@ -3,6 +3,7 @@ import { changeAppearance, readAppearances, replaceAppearance } from "./appearan
 import { createScratchArtwork } from "./artwork";
 import type { ScratchManifest } from "./edit";
 import { createEditorSession, type ScratchAssetAddition } from "./editorSession";
+import { insertImportedSprite } from "./sprites";
 
 const costume = (name: string, md5ext = "shared.svg") => ({ name, md5ext, assetId: "shared", dataFormat: "svg", bitmapResolution: 2, rotationCenterX: 3, rotationCenterY: 9 });
 
@@ -76,6 +77,56 @@ describe("authored appearances", () => {
     manifest = JSON.parse(session.redo()!);
     expect(await pending).toBe(false);
     expect(readAppearances(manifest, "Bird").entries[3].memberName).toBe("shared.svg");
+  });
+
+  it("keeps a copied costume independent from its original and the destination's active appearance", () => {
+    const manifest = project();
+    const bird = readAppearances(manifest, "Bird");
+    expect(changeAppearance(manifest, bird.entries[0], { type: "copy", targetName: "Stage" })).toBe(false);
+    expect(changeAppearance(manifest, bird.entries[0], { type: "copy", targetName: "Cat" })).toBe("Day 2");
+    const cat = readAppearances(manifest, "Cat");
+    expect(cat.active?.name).toBe("Day");
+    expect(cat.entries[2]).toMatchObject({ name: "Day 2", memberName: "shared.svg", bitmapResolution: 2, rotationCenterX: 3, rotationCenterY: 9 });
+    changeAppearance(manifest, cat.entries[2], { type: "rename", name: "Perch" });
+    replaceAppearance(manifest, cat.entries[2], { name: "Perch", assetId: "new", dataFormat: "png", md5ext: "new.png" });
+    expect(readAppearances(manifest, "Cat").entries[2]).toMatchObject({ name: "Perch", memberName: "new.png" });
+    expect(readAppearances(manifest, "Bird").entries[0]).toMatchObject({ name: "Day", memberName: "shared.svg" });
+  });
+
+  it("imports a duplicate sprite into the latest authored state, keeping both scripts through undo and reopen", async () => {
+    const manifest = project();
+    const session = createEditorSession(JSON.stringify(manifest), () => undefined);
+    const target = {
+      name: "Bird", isStage: false,
+      blocks: {
+        z: { opcode: "event_whenflagclicked" },
+        a: { opcode: "sensing_touchingobjectmenu", fields: { TOUCHINGOBJECTMENU: ["Bird", null] } },
+      },
+      costumes: [costume("Day", "imported.svg")],
+      sounds: [{ name: "Click", md5ext: "click.wav" }],
+      currentCostume: 0,
+    };
+    const prepare = Promise.withResolvers<typeof target>();
+    const pending = session.runPending(async () => {
+      const name = insertImportedSprite(manifest, await prepare.promise);
+      session.record(JSON.stringify(manifest), [{ name: "imported.svg", bytesBase64: "PHN2Zy8+" }]);
+      return name;
+    });
+    Object.assign(manifest.targets[1].blocks, { pending: { opcode: "event_whenflagclicked", x: 17 } });
+    session.record(JSON.stringify(manifest));
+    prepare.resolve(target);
+    expect(await pending).toBe("Bird 2");
+    const undone = JSON.parse(session.undo()!);
+    expect(undone.targets.map((entry: { name: string }) => entry.name)).toEqual(["Stage", "Bird", "Cat"]);
+    expect(undone.targets[1].blocks.pending.x).toBe(17);
+    session.redo();
+    let reopened;
+    await session.flush(async (draft) => { reopened = JSON.parse(draft.projectJson); });
+    expect(reopened).toMatchObject({ targets: [
+      { name: "Stage" }, { name: "Bird", blocks: { pending: { x: 17 } } }, { name: "Cat" },
+      { name: "Bird 2", blocks: { a: { fields: { TOUCHINGOBJECTMENU: ["Bird 2", null] } } }, sounds: [{ name: "Click", md5ext: "click.wav" }] },
+    ] });
+    expect(Object.keys(reopened!.targets[3].blocks)).toEqual(["z", "a"]);
   });
 
   it("keeps a duplicated appearance independent through cross-edit undo, failed save and reopen", async () => {
