@@ -19,6 +19,7 @@ import { blockDefinition, categoryColour, isNoop } from "./vocabulary";
 import { appendImportedAsset, bytesToBase64, type PrepareScratchAssetResult, type ScratchAssetInput, type ScratchAssetKind } from "./assetImport";
 import { changeAppearance, readAppearances } from "./appearance";
 import { ArtworkPane } from "./ArtworkPane";
+import { PaintSurface } from "./PaintSurface";
 import type { ArtworkSize } from "./ArtworkViewport";
 import { createScratchArtwork, type ReadScratchArtwork } from "./artwork";
 import { type ScratchJsonResult, type ScratchProjectIdentity, type ScratchTarget, orderedTargets, readProject, scriptsOf } from "./project";
@@ -700,6 +701,7 @@ export function ScratchEditorView({
             artboard={artboard}
             disabled={spriteActionsDisabled}
             onChange={(entry, action) => edit((draft) => changeAppearance(draft, entry, action))}
+            renderArtwork={artwork ? (surface) => <PaintSurface surface={surface} artwork={artwork} disabled={spriteActionsDisabled} targetName={selected.name} /> : undefined}
           />
         </div>
       ) : <div className="sb-editor--message">No sprite or stage to paint.</div> : (
