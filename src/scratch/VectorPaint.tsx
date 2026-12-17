@@ -1,0 +1,239 @@
+import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { createPortal } from "react-dom";
+import type paper from "paper";
+import type { ArtworkSurface } from "./ArtworkViewport";
+import type { ScratchArtwork } from "./artwork";
+import { applyVectorGesture } from "./vectorEdit";
+import { geometryScope, lineEnds, markBounds, type VectorModifiers, type VectorPoint, type VectorStyle, type VectorTool } from "./vectorGeometry";
+import { readVector, simplifiedVector, UnsafeVectorEdit } from "./vectorSvg";
+import { VectorTools } from "./VectorTools";
+import "./vectorPaint.css";
+
+const initialStyle: VectorStyle = { fill: "#9966ff", stroke: "#000000", strokeWidth: 2, brushSize: 5, eraserSize: 20 };
+const gestureModifiers = (event: { shiftKey: boolean; altKey: boolean }): VectorModifiers => ({ shift: event.shiftKey, alt: event.altKey });
+type Drawing = { tool: VectorTool; style: VectorStyle; points: VectorPoint[]; modifiers: VectorModifiers };
+type Drag = Drawing & { pointer: number; element: HTMLDivElement; origin: ArtworkSurface };
+type Message = { text: string; offerCopy?: boolean };
+
+export function VectorPaint({ surface, artwork, targetName, disabled }: { surface: ArtworkSurface; artwork: ScratchArtwork; targetName?: string; disabled?: boolean }) {
+  const { appearance, source, sourceSize, view } = surface;
+  const [tool, setTool] = useState<VectorTool>("brush");
+  const [style, setStyle] = useState(initialStyle);
+  const [busy, setBusy] = useState(false);
+  const [awaiting, setAwaiting] = useState<ArtworkSurface["source"]>();
+  const [message, setMessage] = useState<Message>();
+  const [preview, setPreview] = useState<Drawing>();
+  const [staging, setStaging] = useState<{ member: string | null; xml: string }>();
+  const drag = useRef<Drag>();
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const scopeRef = useRef<paper.PaperScope>();
+  const helpId = useId();
+  const maskId = useId();
+  const parsed = useMemo(() => {
+    try {
+      return { document: readVector(source.bytesBase64, sourceSize) };
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) };
+    }
+  }, [source.bytesBase64, sourceSize]);
+  const document = parsed.document;
+  const blocked = Boolean(disabled || surface.reading || busy || source === awaiting || !document || document.hasActiveContent);
+  const explanation = message ?? (document?.hasActiveContent ? { text: "This SVG contains active or external content. Make an editable copy to draw on it.", offerCopy: true }
+    : parsed.error ? { text: parsed.error } : undefined);
+
+  function cancel() {
+    const active = drag.current;
+    if (!active) return;
+    drag.current = undefined;
+    if (active.element.hasPointerCapture(active.pointer)) active.element.releasePointerCapture(active.pointer);
+    setPreview(undefined);
+  }
+
+  useLayoutEffect(() => {
+    cancel();
+    setMessage(undefined);
+    setStaging(undefined);
+    setAwaiting(undefined);
+  }, [source, appearance.name, appearance.index]);
+  useLayoutEffect(() => {
+    if (blocked) cancel();
+  }, [blocked]);
+  useLayoutEffect(() => {
+    const cancelInBackground = () => cancel();
+    window.addEventListener("blur", cancelInBackground);
+    return () => {
+      window.removeEventListener("blur", cancelInBackground);
+      scopeRef.current?.project?.remove();
+      scopeRef.current = undefined;
+    };
+  }, []);
+
+  function coordinate(event: Pick<PointerEvent, "clientX" | "clientY">): VectorPoint | null {
+    if (view) return view.toSource(event.clientX, event.clientY);
+    const rect = surfaceRef.current?.getBoundingClientRect();
+    return rect?.width && rect.height ? { x: (event.clientX - rect.left) * sourceSize.width / rect.width, y: (event.clientY - rect.top) * sourceSize.height / rect.height } : null;
+  }
+
+  function begin(event: PointerEvent<HTMLDivElement>) {
+    if (blocked || drag.current || event.defaultPrevented || event.button !== 0 || !event.isPrimary) return;
+    const point = coordinate(event);
+    if (!point) return;
+    event.preventDefault();
+    const element = event.currentTarget;
+    element.focus({ preventScroll: true });
+    element.setPointerCapture(event.pointerId);
+    const next = { pointer: event.pointerId, element, origin: surface, tool, style, points: [point], modifiers: gestureModifiers(event) };
+    drag.current = next;
+    setMessage(undefined);
+    setPreview({ ...next });
+  }
+
+  function collect(active: Drag, event: PointerEvent<HTMLDivElement>, last: boolean) {
+    active.modifiers = gestureModifiers(event);
+    if (active.tool === "fill") return;
+    if (active.tool !== "brush" && active.tool !== "eraser") {
+      const point = coordinate(event);
+      if (point) active.points[1] = point;
+      return;
+    }
+    const coalesced = event.nativeEvent.getCoalescedEvents?.();
+    for (const sample of coalesced?.length ? coalesced : [event]) {
+      const point = coordinate(sample);
+      const previous = active.points[active.points.length - 1];
+      if (point && Math.hypot(point.x - previous.x, point.y - previous.y) > (last ? 0 : 0.3)) active.points.push(point);
+    }
+  }
+
+  function move(event: PointerEvent<HTMLDivElement>) {
+    const active = drag.current;
+    if (!active || active.pointer !== event.pointerId) return;
+    collect(active, event, false);
+    setPreview({ ...active });
+  }
+
+  async function finish(event: PointerEvent<HTMLDivElement>) {
+    const active = drag.current;
+    if (!active || active.pointer !== event.pointerId) return;
+    if (!document || blocked || active.origin.source !== source) return cancel();
+    collect(active, event, true);
+    cancel();
+    try {
+      const revision = applyVectorGesture(document, scopeRef.current ??= geometryScope(), active, active.origin.rotationCenter, active.origin.appearance.bitmapResolution);
+      if (!revision) return;
+      setBusy(true);
+      if (!revision.placement) setStaging({ member: appearance.memberName, xml: revision.xml });
+      const replaced = await artwork.replace(active.origin.appearance, {
+        fileName: `${appearance.name}.svg`,
+        bytes: () => new TextEncoder().encode(revision.xml),
+        placement: revision.placement,
+      });
+      if (replaced) setAwaiting(active.origin.source);
+      else {
+        setStaging(undefined);
+        setMessage({ text: "The appearance changed before the gesture could be applied. Draw again on the current version." });
+      }
+    } catch (error) {
+      setStaging(undefined);
+      setMessage({ text: error instanceof Error ? error.message : String(error), offerCopy: error instanceof UnsafeVectorEdit });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function duplicate() {
+    if (!document || !targetName || busy || disabled || surface.reading) return;
+    setBusy(true);
+    try {
+      const name = await artwork.append(targetName, {
+        fileName: `${appearance.name} (editable copy).svg`,
+        bytes: () => new TextEncoder().encode(simplifiedVector(document)),
+        placement: { bitmapResolution: appearance.bitmapResolution, rotationCenterX: surface.rotationCenter.x, rotationCenterY: surface.rotationCenter.y },
+      });
+      if (name) setMessage({ text: `Created “${name}”. Select it in the rail to edit the copy.` });
+    } catch (error) {
+      setMessage({ text: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function keys(event: KeyboardEvent<HTMLDivElement>) {
+    const active = drag.current;
+    if (!active) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      cancel();
+    } else if (event.key === "Shift" || event.key === "Alt") {
+      active.modifiers = gestureModifiers(event);
+      setPreview({ ...active });
+    }
+  }
+
+  const controls = <>
+    <VectorTools tool={tool} style={style} onTool={(next) => { cancel(); setTool(next); setMessage(undefined); }} onStyle={(next) => setStyle((current) => ({ ...current, ...next }))} disabled={blocked} />
+    {explanation ? <div className="sb-vector-tools__notice" role="status">
+      <span>{explanation.text}</span>
+      {explanation.offerCopy && document && targetName ? <>
+        <span>The copy omits unsupported features. The original stays unchanged.</span>
+        <button type="button" className="sb-art__button" disabled={disabled || busy || surface.reading} onClick={() => void duplicate()}>Create editable copy</button>
+      </> : null}
+    </div> : null}
+  </>;
+
+  const bounds = view?.workBounds ?? { x: 0, y: 0, ...sourceSize };
+  const image = staging && staging.member === appearance.memberName ? `data:image/svg+xml,${encodeURIComponent(staging.xml)}` : surface.imageUrl;
+  const erasePreview = preview?.tool === "eraser" && !blocked;
+  return <>
+    {view?.toolbarHost ? createPortal(controls, view.toolbarHost) : !view ? controls : null}
+    <span id={helpId} hidden>Hold Shift for constrained lines and shapes, Alt to draw shapes from their centre, and Escape to cancel.</span>
+    {!erasePreview ? <img src={image} alt={appearance.name} draggable={false} className="sb-vector-image" /> : null}
+    <div
+      className={`sb-vector-surface${blocked ? " sb-vector-surface--blocked" : ""}`}
+      style={{ left: `${bounds.x * 100 / sourceSize.width}%`, top: `${bounds.y * 100 / sourceSize.height}%`, width: `${bounds.width * 100 / sourceSize.width}%`, height: `${bounds.height * 100 / sourceSize.height}%` }}
+      ref={surfaceRef}
+      tabIndex={0}
+      role="region"
+      aria-label="Vector drawing surface"
+      aria-describedby={helpId}
+      aria-disabled={blocked}
+      onPointerDown={begin}
+      onPointerMove={move}
+      onPointerUp={(event) => void finish(event)}
+      onPointerCancel={(event) => { if (drag.current?.pointer === event.pointerId) cancel(); }}
+      onLostPointerCapture={(event) => { if (drag.current?.pointer === event.pointerId) cancel(); }}
+      onKeyDown={keys}
+      onKeyUp={keys}
+      onBlur={cancel}
+    >
+      {preview && !blocked ? <svg aria-hidden="true" viewBox={`${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`} preserveAspectRatio="none">
+        {erasePreview ? <>
+          <defs><mask id={maskId} maskUnits="userSpaceOnUse" x={bounds.x} y={bounds.y} width={bounds.width} height={bounds.height}>
+            <rect {...bounds} fill="white" />
+            <StrokePreview points={preview.points} width={preview.style.eraserSize} colour="black" />
+          </mask></defs>
+          <image href={image} width={sourceSize.width} height={sourceSize.height} preserveAspectRatio="none" mask={`url(#${maskId})`} />
+        </> : <MarkPreview {...preview} />}
+      </svg> : null}
+    </div>
+  </>;
+}
+
+function StrokePreview({ points, width, colour }: { points: readonly VectorPoint[]; width: number; colour: string }) {
+  return points.length === 1 ? <circle cx={points[0].x} cy={points[0].y} r={width / 2} fill={colour} />
+    : <polyline points={points.map(({ x, y }) => `${x},${y}`).join(" ")} fill="none" stroke={colour} strokeWidth={width} strokeLinecap="round" strokeLinejoin="round" />;
+}
+
+function MarkPreview({ tool, style, points, modifiers }: Drawing) {
+  if (tool === "brush") return <StrokePreview points={points} width={style.brushSize} colour={style.fill} />;
+  const start = points[0], end = points[1];
+  if (!end || tool === "fill" || tool === "eraser") return null;
+  const stroke = { stroke: style.stroke, strokeWidth: style.strokeWidth, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
+  if (tool === "line") {
+    const [a, b] = lineEnds(start, end, modifiers);
+    return <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} {...stroke} />;
+  }
+  const bounds = markBounds(start, end, modifiers);
+  return tool === "rectangle" ? <rect {...bounds} {...stroke} fill={style.fill} />
+    : <ellipse cx={bounds.x + bounds.width / 2} cy={bounds.y + bounds.height / 2} rx={bounds.width / 2} ry={bounds.height / 2} {...stroke} fill={style.fill} />;
+}
