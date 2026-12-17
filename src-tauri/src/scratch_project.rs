@@ -70,11 +70,16 @@ pub fn read_scratch_json(state: &AppState) -> Value {
         Ok(found) => found,
         Err((reason, message)) => return json!({"ok": false, "reason": reason, "message": message}),
     };
+    let run_target = match crate::scratch::read_run_target(root) {
+        Ok(target) => target,
+        Err(message) => return json!({"ok": false, "reason": "run_target_unreadable", "message": message}),
+    };
     match crate::scratch::project_json(&absolute) {
         Some(project) => json!({
             "ok": true,
             "identity": {"projectId": project_id, "fileName": relative},
-            "projectJson": project
+            "projectJson": project,
+            "runTarget": run_target
         }),
         None => json!({
             "ok": false,
@@ -384,24 +389,33 @@ fn decode_additions(additions: &Value) -> Result<BTreeMap<&str, Vec<u8>>, String
     Ok(members)
 }
 
-fn save_workspace_project(
+fn resolve_editor_project(
     root: &Path,
     project_id: &str,
     payload: &Value,
-) -> Result<String, (String, String)> {
+) -> Result<(String, std::path::PathBuf), (String, String)> {
     if payload["projectId"].as_str() != Some(project_id) {
         return Err((
             "stale_project".to_owned(),
-            "This save belongs to a workspace that is no longer open.".to_owned(),
+            "These changes belong to a workspace that is no longer open.".to_owned(),
         ));
     }
     let (relative, absolute) = resolve_project(root)?;
     if payload["fileName"].as_str() != Some(relative.as_str()) {
         return Err((
             "stale_project".to_owned(),
-            "This save belongs to a different project file.".to_owned(),
+            "These changes belong to a different project file.".to_owned(),
         ));
     }
+    Ok((relative, absolute))
+}
+
+fn save_workspace_project(
+    root: &Path,
+    project_id: &str,
+    payload: &Value,
+) -> Result<String, (String, String)> {
+    let (relative, absolute) = resolve_editor_project(root, project_id, payload)?;
     let manifest = payload["projectJson"].as_str().ok_or_else(|| {
         ("manifest_invalid".to_owned(), "projectJson is required".to_owned())
     })?;
@@ -433,6 +447,28 @@ pub async fn save_scratch_json(app: tauri::AppHandle, payload: Value) -> Result<
     .map_err(|error| error.to_string())
 }
 
+fn save_workspace_run_target(root: &Path, project_id: &str, payload: &Value) -> Result<(), String> {
+    resolve_editor_project(root, project_id, payload).map_err(|(_, message)| message)?;
+    let target = serde_json::from_value(payload["runTarget"].clone())
+        .map_err(|_| "Unsupported Scratch run target".to_owned())?;
+    crate::scratch::write_run_target(root, target)
+}
+
+#[tauri::command]
+pub async fn set_scratch_run_target(app: tauri::AppHandle, payload: Value) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let active = state.active_project_id.lock().unwrap();
+        let root = state.workspace_root.lock().unwrap();
+        let (Some(project_id), Some(root)) = (active.as_deref(), root.as_deref()) else {
+            return Err("No workspace is selected".to_owned());
+        };
+        save_workspace_run_target(root, project_id, &payload)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,6 +493,66 @@ mod tests {
         ));
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn run_target_round_trips_without_rewriting_the_archive() {
+        use crate::scratch::{read_run_target, RunTarget};
+
+        let root = temp_workspace("targets");
+        let other_workspace = temp_workspace("other");
+        let fixture = include_bytes!("../../tests/fixtures/scratch-corpus/Flappy Bird!.sb3");
+        let path = root.join("game.sb3");
+        fs::write(&path, fixture).unwrap();
+        write_sb3(&other_workspace.join("game.sb3"), USABLE_SB3);
+        assert_eq!(read_run_target(&root).unwrap(), RunTarget::Game);
+        let mut payload = json!({"projectId": "author", "fileName": "game.sb3"});
+        for (size, target) in [
+            ("128x128", RunTarget::Widget128x128),
+            ("128x64", RunTarget::Widget128x64),
+            ("64x32", RunTarget::Widget64x32),
+            ("128x160", RunTarget::Game),
+        ] {
+            payload["runTarget"] = json!(size);
+            save_workspace_run_target(&root, "author", &payload).unwrap();
+            assert_eq!(read_run_target(&root).unwrap(), target);
+            assert_eq!(read_run_target(&other_workspace).unwrap(), RunTarget::Game);
+            assert_eq!(Sha256::digest(fs::read(&path).unwrap()), Sha256::digest(fixture));
+        }
+        payload["runTarget"] = json!("480x360");
+        assert!(save_workspace_run_target(&root, "author", &payload).is_err());
+        payload["runTarget"] = json!("128x64");
+        assert!(save_workspace_run_target(&root, "another-project", &payload).is_err());
+        payload["fileName"] = json!("elsewhere.sb3");
+        assert!(save_workspace_run_target(&root, "author", &payload).is_err());
+        assert_eq!(read_run_target(&root).unwrap(), RunTarget::Game);
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(other_workspace).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_target_metadata_cannot_read_or_write_through_symlinks() {
+        use std::os::unix::fs::symlink;
+        let root = temp_workspace("linked-metadata");
+        let outside = temp_workspace("outside-metadata");
+        write_sb3(&root.join("game.sb3"), USABLE_SB3);
+        let selection = outside.join("scratch.json");
+        let original = r#"{"runTarget":"64x32"}"#;
+        fs::write(&selection, original).unwrap();
+        let metadata_dir = root.join(".dartsnut");
+        let payload = json!({"projectId": "author", "fileName": "game.sb3", "runTarget": "128x64"});
+        symlink(&outside, &metadata_dir).unwrap();
+        assert!(crate::scratch::read_run_target(&root).is_err());
+        assert!(save_workspace_run_target(&root, "author", &payload).is_err());
+        fs::remove_file(&metadata_dir).unwrap();
+        fs::create_dir(&metadata_dir).unwrap();
+        symlink(&selection, metadata_dir.join("scratch.json")).unwrap();
+        assert!(crate::scratch::read_run_target(&root).is_err());
+        assert!(save_workspace_run_target(&root, "author", &payload).is_err());
+        assert_eq!(fs::read_to_string(selection).unwrap(), original);
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(outside).unwrap();
     }
 
     #[test]
