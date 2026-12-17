@@ -1,5 +1,6 @@
 import type { ScratchArtwork } from "./artwork";
 import type { ArtworkSurface } from "./ArtworkViewport";
+import { cssInk, gradientGeometry, type PaintInk } from "./paintInk";
 
 export type BitmapPoint = Readonly<{ x: number; y: number }>;
 export type BitmapBounds = Readonly<BitmapPoint & { width: number; height: number }>;
@@ -139,10 +140,10 @@ export function shapeBounds(a: BitmapPoint, b: BitmapPoint, square: boolean, cen
   return rectBetween(centered ? { x: 2 * a.x - b.x, y: 2 * a.y - b.y } : a, b);
 }
 
-export function drawShape(frame: BitmapFrame, shape: "rectangle" | "ellipse", box: BitmapBounds, colour: string, outline: number) {
+export function drawShape(frame: BitmapFrame, shape: "rectangle" | "ellipse", box: BitmapBounds, colour: PaintInk, outline: number) {
   const { context: ctx, bounds } = frame;
   const { width, height } = box, x = box.x - bounds.x, y = box.y - bounds.y;
-  ctx.fillStyle = colour;
+  ctx.fillStyle = bitmapInk(frame, colour, box);
   if (shape === "rectangle") {
     if (outline === 0 || 2 * outline >= width || 2 * outline >= height) ctx.fillRect(x, y, width, height);
     else {
@@ -167,33 +168,75 @@ export function drawShape(frame: BitmapFrame, shape: "rectangle" | "ellipse", bo
   }
 }
 
+/** Gradient coordinates are evaluated in the native source frame, not the zoomed viewport. */
+export function bitmapInk(frame: BitmapFrame, ink: PaintInk, box: BitmapBounds, centre?: BitmapPoint): string | CanvasGradient {
+  if (typeof ink === "string") return cssInk(ink);
+  const { context, bounds } = frame;
+  const boxInFrame = { ...box, x: box.x - bounds.x, y: box.y - bounds.y };
+  const geometry = gradientGeometry(ink.kind, boxInFrame);
+  const gradient = "r" in geometry
+    ? context.createRadialGradient(centre ? centre.x - bounds.x + 0.5 : geometry.cx, centre ? centre.y - bounds.y + 0.5 : geometry.cy, 0,
+      centre ? centre.x - bounds.x + 0.5 : geometry.cx, centre ? centre.y - bounds.y + 0.5 : geometry.cy, geometry.r)
+    : context.createLinearGradient(geometry.x1, geometry.y1, geometry.x2, geometry.y2);
+  for (const { offset, colour } of ink.stops) gradient.addColorStop(offset, cssInk(colour));
+  return gradient;
+}
+
+/** Colour a coverage mask once so overlapping stamps never compound the stroke's opacity. */
+export function paintBitmapMask(frame: BitmapFrame, mask: BitmapFrame, ink: PaintInk, reuse?: BitmapFrame) {
+  const box = mask.bounds;
+  const colour = reuse?.bounds === box ? reuse : createBitmapFrame(box);
+  const ctx = colour.context;
+  ctx.clearRect(0, 0, box.width, box.height);
+  ctx.fillStyle = bitmapInk(colour, ink, box);
+  ctx.fillRect(0, 0, box.width, box.height);
+  ctx.globalCompositeOperation = "destination-in";
+  ctx.drawImage(mask.canvas, 0, 0);
+  ctx.globalCompositeOperation = "source-over";
+  frame.context.drawImage(colour.canvas, box.x - frame.bounds.x, box.y - frame.bounds.y);
+  return colour;
+}
+
 /** Four-connected exact RGBA fill; matching-colour replacement ignores connectivity. */
-export function fillBitmap(frame: BitmapFrame, point: BitmapPoint, colour: string, replace: boolean): boolean {
+export function fillBitmap(frame: BitmapFrame, point: BitmapPoint, colour: PaintInk, replace: boolean): boolean {
   const { context: ctx, bounds: { x, y, width, height } } = frame;
   const column = point.x - x, row = point.y - y;
   if (column < 0 || column >= width || row < 0 || row >= height) return false;
   const image = ctx.getImageData(0, 0, width, height);
   const pixels = new Uint32Array(image.data.buffer);
   const seed = row * width + column, target = pixels[seed];
-  const swatch = createBitmapFrame({ x: 0, y: 0, width: 1, height: 1 });
-  swatch.context.fillStyle = colour;
-  swatch.context.fillRect(0, 0, 1, 1);
-  const ink = new Uint32Array(swatch.context.getImageData(0, 0, 1, 1).data.buffer)[0];
-  if (target === ink) return false;
+  let solid: number | undefined;
+  if (typeof colour === "string") {
+    const swatch = createBitmapFrame({ x: 0, y: 0, width: 1, height: 1 });
+    swatch.context.fillStyle = cssInk(colour);
+    swatch.context.fillRect(0, 0, 1, 1);
+    solid = new Uint32Array(swatch.context.getImageData(0, 0, 1, 1).data.buffer)[0];
+    if (solid === target) return false;
+  }
+  const mask = solid === undefined ? new Uint8Array(pixels.length) : undefined;
+  let minX = column, minY = row, maxX = column, maxY = row;
+  function include(i: number) {
+    if (mask) mask[i] = 1;
+    else pixels[i] = solid!;
+    const rx = i % width, ry = Math.floor(i / width);
+    minX = Math.min(minX, rx); maxX = Math.max(maxX, rx);
+    minY = Math.min(minY, ry); maxY = Math.max(maxY, ry);
+  }
   if (replace) {
-    for (let i = 0; i < pixels.length; i++) if (pixels[i] === target) pixels[i] = ink;
+    for (let i = 0; i < pixels.length; i++) if (pixels[i] === target) include(i);
   } else {
+    const visit = (i: number) => !mask?.[i] && pixels[i] === target;
     const pending = [seed];
     while (pending.length) {
       let left = pending.pop()!;
-      if (pixels[left] !== target) continue;
+      if (!visit(left)) continue;
       const first = left - left % width, last = first + width - 1;
-      while (left > first && pixels[left - 1] === target) left--;
+      while (left > first && visit(left - 1)) left--;
       let above = false, below = false;
-      for (let i = left; i <= last && pixels[i] === target; i++) {
-        pixels[i] = ink;
-        const up = i >= width && pixels[i - width] === target;
-        const down = i + width < pixels.length && pixels[i + width] === target;
+      for (let i = left; i <= last && visit(i); i++) {
+        include(i);
+        const up = i >= width && visit(i - width);
+        const down = i + width < pixels.length && visit(i + width);
         if (up && !above) pending.push(i - width);
         if (down && !below) pending.push(i + width);
         above = up;
@@ -201,6 +244,23 @@ export function fillBitmap(frame: BitmapFrame, point: BitmapPoint, colour: strin
       }
     }
   }
-  ctx.putImageData(image, 0, 0);
-  return true;
+  const span = maxX - minX + 1;
+  const box = { x: x + minX, y: y + minY, width: span, height: maxY - minY + 1 };
+  if (!mask) {
+    ctx.putImageData(image, 0, 0, minX, minY, box.width, box.height);
+    return true;
+  }
+  const swatch = createBitmapFrame(box);
+  swatch.context.fillStyle = bitmapInk(swatch, colour, box, point);
+  swatch.context.fillRect(0, 0, swatch.bounds.width, swatch.bounds.height);
+  const pixelsInk = new Uint32Array(swatch.context.getImageData(0, 0, swatch.bounds.width, swatch.bounds.height).data.buffer);
+  let changed = false;
+  for (let j = minY; j <= maxY; j++) for (let i = minX; i <= maxX; i++) {
+    const p = j * width + i;
+    if (!mask[p]) continue;
+    const next = pixelsInk[(j - minY) * span + i - minX];
+    if (next !== target) { pixels[p] = next; changed = true; }
+  }
+  if (changed) ctx.putImageData(image, 0, 0, minX, minY, box.width, box.height);
+  return changed;
 }

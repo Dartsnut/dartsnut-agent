@@ -1,8 +1,9 @@
 import paper from "paper";
+import { inkVisible, type PaintInk } from "./paintInk";
 
 export type VectorPoint = Readonly<{ x: number; y: number }>;
 export type VectorTool = "brush" | "eraser" | "fill" | "line" | "rectangle" | "ellipse";
-export type VectorStyle = Readonly<{ fill: string; stroke: string; strokeWidth: number; brushSize: number; eraserSize: number }>;
+export type VectorStyle = Readonly<{ fill: string; stroke: string; fillInk?: PaintInk; strokeInk?: PaintInk; strokeWidth: number; brushSize: number; eraserSize: number }>;
 export type VectorModifiers = Readonly<{ shift: boolean; alt: boolean }>;
 type DrawingTool = Exclude<VectorTool, "eraser" | "fill">;
 
@@ -146,20 +147,21 @@ export function lineEnds(start: VectorPoint, end: VectorPoint, { shift }: Vector
   return [start, { x: start.x + x * length, y: start.y + y * length }];
 }
 
-export type VectorMark = { geometry: paper.PathItem; fill: string; stroke: string; strokeWidth: number };
+export type VectorMark = { geometry: paper.PathItem; fill: PaintInk; stroke: PaintInk; strokeWidth: number };
 
 export function createVectorMark(scope: paper.PaperScope, tool: DrawingTool, points: readonly VectorPoint[], style: VectorStyle, modifiers: VectorModifiers): VectorMark | null {
   const start = points[0], end = points[points.length - 1];
-  const strokeWidth = style.stroke === "none" ? 0 : style.strokeWidth;
+  const fill = style.fillInk ?? style.fill, stroke = style.strokeInk ?? style.stroke;
+  const strokeWidth = inkVisible(stroke) ? style.strokeWidth : 0;
   if (tool === "brush") {
-    return style.fill === "none" ? null : { geometry: strokeRegion(scope, points, style.brushSize), fill: style.fill, stroke: "none", strokeWidth: 0 };
+    return !inkVisible(style.fill) ? null : { geometry: strokeRegion(scope, points, style.brushSize), fill: style.fill, stroke: "none", strokeWidth: 0 };
   }
   if (tool === "line") {
     if (!strokeWidth || (start.x === end.x && start.y === end.y)) return null;
-    return { geometry: new scope.Path({ segments: [...lineEnds(start, end, modifiers)], insert: false }), fill: "none", stroke: style.stroke, strokeWidth };
+    return { geometry: new scope.Path({ segments: [...lineEnds(start, end, modifiers)], insert: false }), fill: "none", stroke, strokeWidth };
   }
   const bounds = markBounds(start, end, modifiers);
-  if (!bounds.width || !bounds.height || (style.fill === "none" && !strokeWidth)) return null;
+  if (!bounds.width || !bounds.height || (!inkVisible(fill) && !strokeWidth)) return null;
   const shape = { rectangle: new scope.Rectangle(bounds), insert: false };
-  return { geometry: tool === "rectangle" ? new scope.Path.Rectangle(shape) : new scope.Path.Ellipse(shape), fill: style.fill, stroke: style.stroke, strokeWidth };
+  return { geometry: tool === "rectangle" ? new scope.Path.Rectangle(shape) : new scope.Path.Ellipse(shape), fill, stroke, strokeWidth: style.strokeWidth };
 }

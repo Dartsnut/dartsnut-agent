@@ -9,6 +9,9 @@ import { geometryScope, lineEnds, markBounds, type VectorModifiers, type VectorP
 import { readVector, simplifiedVector, UnsafeVectorEdit, type VectorFile } from "./vectorSvg";
 import { storedVectorSelection, useVectorSelection } from "./VectorSelection";
 import { VectorTools, type VectorMode } from "./VectorTools";
+import { usePaintEyedropper } from "./paintEyedropper";
+import { cssInk, gradientGeometry, type PaintBounds, type PaintInk } from "./paintInk";
+import { applyVectorSelectionStyle, readVectorSelectionStyle, type VectorStylePatch } from "./vectorInk";
 import "./vectorPaint.css";
 
 const initialStyle: VectorStyle = { fill: "#9966ff", stroke: "#000000", strokeWidth: 2, brushSize: 5, eraserSize: 20 };
@@ -29,6 +32,8 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
   const [staging, setStaging] = useState<{ member: string | null; xml: string }>();
   const drag = useRef<Drag>();
   const surfaceRef = useRef<HTMLDivElement>(null);
+  const imageRef = useRef<HTMLImageElement>(null);
+  const eyedropper = usePaintEyedropper();
   const scopeRef = useRef<paper.PaperScope>();
   const helpId = useId();
   const maskId = useId();
@@ -58,9 +63,10 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
     setMessage(undefined);
     setStaging(undefined);
     setAwaiting(undefined);
+    eyedropper.cancel();
   }, [source, appearance.name, appearance.index]);
   useLayoutEffect(() => {
-    if (blocked) cancel();
+    if (blocked) { cancel(); eyedropper.cancel(); }
   }, [blocked]);
   useLayoutEffect(() => { lastMode.set(artwork, tool); }, [artwork, tool]);
   useLayoutEffect(() => {
@@ -75,14 +81,31 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
 
   function coordinate(event: Pick<PointerEvent, "clientX" | "clientY">): VectorPoint | null {
     if (view) return view.toSource(event.clientX, event.clientY);
-    const rect = surfaceRef.current?.getBoundingClientRect();
+    const rect = (imageRef.current ?? surfaceRef.current)?.getBoundingClientRect();
     return rect?.width && rect.height ? { x: (event.clientX - rect.left) * sourceSize.width / rect.width, y: (event.clientY - rect.top) * sourceSize.height / rect.height } : null;
+  }
+
+  function sample(event: PointerEvent<HTMLDivElement>, point: VectorPoint) {
+    const picked = eyedropper.pick(event, () => {
+      const image = imageRef.current;
+      if (!image?.complete || !image.naturalWidth) return undefined;
+      const canvas = globalThis.document.createElement("canvas");
+      canvas.width = canvas.height = 1;
+      const context = canvas.getContext("2d");
+      if (!context) return undefined;
+      if (point.x >= 0 && point.x < sourceSize.width && point.y >= 0 && point.y < sourceSize.height) {
+        context.drawImage(image, -Math.floor(point.x), -Math.floor(point.y), sourceSize.width, sourceSize.height);
+      }
+      return context.getImageData(0, 0, 1, 1).data;
+    });
+    if (picked && event.target instanceof Element) event.target.closest<HTMLElement>("[role='region']")?.focus({ preventScroll: true });
+    return picked;
   }
 
   function begin(event: PointerEvent<HTMLDivElement>) {
     if (tool === "select" || blocked || drag.current || event.defaultPrevented || event.button !== 0 || !event.isPrimary) return;
     const point = coordinate(event);
-    if (!point) return;
+    if (!point || sample(event, point)) return;
     event.preventDefault();
     const element = event.currentTarget;
     element.focus({ preventScroll: true });
@@ -188,16 +211,30 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
 
   function changeTool(next: VectorMode) {
     cancel();
+    eyedropper.cancel();
     setTool(next);
     setMessage(undefined);
   }
   const selecting = tool === "select";
   const selection = useVectorSelection({ surface, artwork, targetName, document, enabled: selecting, blocked,
     scope: () => scopeRef.current ??= geometryScope(), commit, report, enable: () => changeTool("select") });
+  const styleObjects = selecting && selection.objects.filter(({ element }) => element.localName !== "image");
+  const selectionStyle = document && styleObjects ? readVectorSelectionStyle(document, styleObjects) : undefined;
+
+  function changeSelectionStyle(patch: VectorStylePatch) {
+    if (!document || !styleObjects || blocked) return;
+    try {
+      const revision = applyVectorSelectionStyle(document, styleObjects, patch, surface.rotationCenter, appearance.bitmapResolution);
+      if (revision) selection.commitStyle(revision);
+    } catch (error) { report(error); }
+  }
   const explanation = message ?? (document?.hasActiveContent ? { text: "This SVG contains features that cannot be edited safely here.", offerCopy: true }
     : parsed.error ? { text: parsed.error } : selection.error instanceof Error ? { text: selection.error.message, offerCopy: selection.error instanceof UnsafeVectorEdit } : undefined);
   const controls = <>
-    <VectorTools tool={tool} style={style} onTool={changeTool} onStyle={(next) => setStyle((current) => ({ ...current, ...next }))} disabled={blocked} />
+    <VectorTools tool={tool} style={style} onTool={changeTool}
+      onStyle={(next) => { eyedropper.cancel(); setStyle((current) => ({ ...current, ...next })); }}
+      onSample={eyedropper.arm} disabled={blocked} selectionStyle={selectionStyle} onSelectionStyle={changeSelectionStyle} />
+    {eyedropper.active && <div className="sb-ink__sampling" role="status">Pick a colour on the artwork · Esc to cancel</div>}
     {selecting ? selection.controls : null}
     <div className="sb-vector-tools__notice">
       {explanation && <span role="status">{explanation.text}{explanation.offerCopy && document && targetName
@@ -215,8 +252,13 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
   return <>
     {view?.toolbarHost ? createPortal(controls, view.toolbarHost) : !view ? controls : null}
     <span id={helpId} hidden>Hold Shift for constrained lines and shapes, Alt to draw shapes from their centre, and Escape to cancel.</span>
-    {!erasePreview ? <img src={selection.image?.url ?? image} style={selection.image?.style} alt={appearance.name} draggable={false} className="sb-vector-image" /> : null}
-    {selecting ? selection.overlay : <div
+    {!erasePreview ? <img ref={imageRef} src={selection.image?.url ?? image} style={selection.image?.style} alt={appearance.name} draggable={false} className="sb-vector-image" /> : null}
+    {selecting ? <div className="sb-vector-selection-ink" data-paint-area="" data-sampling={eyedropper.active || undefined}
+      onPointerDownCapture={(event) => {
+        if (blocked || !eyedropper.active || event.button !== 0 || !event.isPrimary) return;
+        const point = coordinate(event);
+        if (point) sample(event, point);
+      }}>{selection.overlay}</div> : <div
       className={`sb-vector-surface${blocked ? " sb-vector-surface--blocked" : ""}`}
       style={{ left: `${bounds.x * 100 / sourceSize.width}%`, top: `${bounds.y * 100 / sourceSize.height}%`, width: `${bounds.width * 100 / sourceSize.width}%`, height: `${bounds.height * 100 / sourceSize.height}%` }}
       ref={surfaceRef}
@@ -225,6 +267,8 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
       aria-label="Vector drawing surface"
       aria-describedby={helpId}
       aria-disabled={blocked}
+      data-sampling={eyedropper.active || undefined}
+      data-paint-area=""
       onPointerDown={begin}
       onPointerMove={move}
       onPointerUp={(event) => void finish(event)}
@@ -252,16 +296,32 @@ function StrokePreview({ points, width, colour }: { points: readonly VectorPoint
     : <polyline points={points.map(({ x, y }) => `${x},${y}`).join(" ")} fill="none" stroke={colour} strokeWidth={width} strokeLinecap="round" strokeLinejoin="round" />;
 }
 
+function PreviewGradient({ id, ink, bounds }: { id: string; ink: PaintInk; bounds: PaintBounds }) {
+  if (typeof ink === "string") return null;
+  const stops = ink.stops.map(({ colour, offset }, i) => <stop key={i} offset={offset} stopColor={cssInk(colour)} />);
+  const geometry = gradientGeometry(ink.kind, bounds);
+  return "r" in geometry ? <radialGradient id={id} gradientUnits="userSpaceOnUse" {...geometry}>{stops}</radialGradient>
+    : <linearGradient id={id} gradientUnits="userSpaceOnUse" {...geometry}>{stops}</linearGradient>;
+}
+
 function MarkPreview({ tool, style, points, modifiers }: Drawing) {
+  const id = useId();
+  const fillInk = style.fillInk ?? style.fill, strokeInk = style.strokeInk ?? style.stroke;
+  const fillId = `${id}-fill`, strokeId = `${id}-stroke`;
+  const fill = typeof fillInk === "string" ? fillInk : `url(#${fillId})`;
+  const stroke = { stroke: typeof strokeInk === "string" ? strokeInk : `url(#${strokeId})`, strokeWidth: style.strokeWidth, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
   if (tool === "brush") return <StrokePreview points={points} width={style.brushSize} colour={style.fill} />;
   const start = points[0], end = points[1];
   if (!end || tool === "fill" || tool === "eraser") return null;
-  const stroke = { stroke: style.stroke, strokeWidth: style.strokeWidth, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
   if (tool === "line") {
     const [a, b] = lineEnds(start, end, modifiers);
-    return <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} {...stroke} />;
+    const bounds = markBounds(a, b, { shift: false, alt: false });
+    return <><defs><PreviewGradient id={strokeId} ink={strokeInk} bounds={bounds} /></defs><line x1={a.x} y1={a.y} x2={b.x} y2={b.y} {...stroke} /></>;
   }
   const bounds = markBounds(start, end, modifiers);
-  return tool === "rectangle" ? <rect {...bounds} {...stroke} fill={style.fill} />
-    : <ellipse cx={bounds.x + bounds.width / 2} cy={bounds.y + bounds.height / 2} rx={bounds.width / 2} ry={bounds.height / 2} {...stroke} fill={style.fill} />;
+  return <>
+    <defs><PreviewGradient id={fillId} ink={fillInk} bounds={bounds} /><PreviewGradient id={strokeId} ink={strokeInk} bounds={bounds} /></defs>
+    {tool === "rectangle" ? <rect {...bounds} {...stroke} fill={fill} />
+      : <ellipse cx={bounds.x + bounds.width / 2} cy={bounds.y + bounds.height / 2} rx={bounds.width / 2} ry={bounds.height / 2} {...stroke} fill={fill} />}
+  </>;
 }

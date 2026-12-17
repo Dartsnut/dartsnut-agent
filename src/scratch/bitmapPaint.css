@@ -28,8 +28,8 @@
   background: var(--color-bg-page);
 }
 
-.sb-bitmap__toolbar label { display: inline-flex; gap: 4px; align-items: center; }
-.sb-bitmap__toolbar :is(input[type="number"], input[type="color"], select) {
+.sb-bitmap__toolbar > label { display: inline-flex; gap: 4px; align-items: center; }
+.sb-bitmap__toolbar > label > :is(input[type="number"], select) {
   min-height: 28px;
   border: 1px solid var(--color-border);
   border-radius: 4px;
@@ -37,6 +37,5 @@
   color: inherit;
   font: inherit;
 }
-.sb-bitmap__toolbar input[type="number"] { width: 4em; padding-inline: 4px; }
-.sb-bitmap__toolbar input[type="color"] { width: 30px; padding: 2px; }
-.sb-bitmap__toolbar :is(input, select):focus-visible { outline: 2px solid var(--color-focus-ring-border); }
+.sb-bitmap__toolbar > label > input[type="number"] { width: 4em; padding-inline: 4px; }
+.sb-bitmap__toolbar > label > :is(input, select):focus-visible { outline: 2px solid var(--color-focus-ring-border); }

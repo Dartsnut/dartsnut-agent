@@ -26,7 +26,6 @@
   background: var(--color-surface-elevated);
   color: inherit;
 }
-.sb-vector-tools__style input[type="color"] { width: 28px; min-height: 28px; }
 .sb-vector-tools__notice {
   padding: 6px 8px;
   border-bottom: 1px solid var(--color-border);
