@@ -4,7 +4,9 @@ The stage is authored for 128x96 (ADR-0004), so a project that only reads at
 480x360 is a project that needs editing, not a renderer that needs upscaling.
 This says which costumes vanish and which are too thin to read, per project.
 
-    python small_stage_census.py PROJECT.sb3 [...]
+    uv run --with pydartsnut-scratch==0.4.1 python small_stage_census.py PROJECT.sb3 [...]
+
+This historical measurement requires the pre-native lattice of engine 0.4.1.
 """
 
 from __future__ import annotations
