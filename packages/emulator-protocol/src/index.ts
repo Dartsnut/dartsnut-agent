@@ -431,61 +431,41 @@ function summarizeRect(frameBytes: Uint8Array, frameWidth: number, rect: Emulato
   };
 }
 
-function displayPanelsForFrame(width: number, height: number): Array<Omit<EmulatorDisplayPanel, "stats">> {
-  if (width === 128 && height === 160) {
-    return [
-      {
-        id: "main",
-        label: "Main 128x128 panel",
-        sourceRect: { x: 0, y: 0, width: 128, height: 128 },
-        hardwareRect: { x: 38, y: 38, width: 512, height: 512 },
-      },
-      {
-        id: "secondary",
-        label: "Secondary 64x32 panel",
-        sourceRect: { x: 0, y: 128, width: 64, height: 32 },
-        hardwareRect: { x: 123, y: 601, width: 342, height: 176 },
-      },
-    ];
-  }
-  if (width === 128 && height === 128) {
-    return [
-      {
-        id: "main",
-        label: "Main 128x128 panel",
-        sourceRect: { x: 0, y: 0, width: 128, height: 128 },
-        hardwareRect: { x: 38, y: 38, width: 512, height: 512 },
-      },
-    ];
-  }
-  if (width === 128 && height === 64) {
-    return [
-      {
-        id: "main",
-        label: "Main 128x64 surface on 128x128 panel",
-        sourceRect: { x: 0, y: 0, width: 128, height: 64 },
-        hardwareRect: { x: 38, y: 38, width: 512, height: 512 },
-      },
-    ];
-  }
-  if (width === 64 && height === 32) {
-    return [
-      {
-        id: "secondary",
-        label: "Secondary 64x32 panel",
-        sourceRect: { x: 0, y: 0, width: 64, height: 32 },
-        hardwareRect: { x: 123, y: 601, width: 342, height: 176 },
-      },
-    ];
-  }
-  return [
-    {
-      id: "surface",
-      label: "Logical framebuffer surface",
-      sourceRect: { x: 0, y: 0, width, height },
-      hardwareRect: null,
-    },
-  ];
+export const EMULATOR_MAIN_PANEL_RECT = { x: 38, y: 38, width: 512, height: 512 } as const;
+
+const MAIN_PANEL = {
+  id: "main",
+  label: "Main 128x128 panel",
+  sourceRect: { x: 0, y: 0, width: 128, height: 128 },
+  hardwareRect: EMULATOR_MAIN_PANEL_RECT,
+} as const;
+
+const BOTTOM_PANEL = {
+  id: "secondary",
+  label: "Secondary 64x32 panel",
+  sourceRect: { x: 0, y: 0, width: 64, height: 32 },
+  hardwareRect: { x: 123, y: 601, width: 342, height: 176 },
+} as const;
+
+// Crop in the original frame's coordinates; hardware rectangles are calibrated to PixelDarts.png.
+const EMULATOR_PANEL_PLACEMENTS = {
+  "128x160": [
+    MAIN_PANEL,
+    { ...BOTTOM_PANEL, sourceRect: { ...BOTTOM_PANEL.sourceRect, y: 128 } },
+  ],
+  "128x128": [MAIN_PANEL],
+  "128x64": [{
+    ...MAIN_PANEL,
+    label: "Main 128x64 surface on 128x128 panel",
+    sourceRect: { ...MAIN_PANEL.sourceRect, height: 64 },
+    hardwareRect: { ...EMULATOR_MAIN_PANEL_RECT, height: 256 },
+  }],
+  "64x32": [BOTTOM_PANEL],
+  surface: [],
+} as const;
+
+export function emulatorPanelPlacements(width: number, height: number) {
+  return EMULATOR_PANEL_PLACEMENTS[mappingForSize(width, height)];
 }
 
 function mappingForSize(width: number, height: number): EmulatorObservation["display"]["mapping"] {
@@ -514,21 +494,22 @@ export function buildEmulatorObservationFromFrame(input: BuildEmulatorObservatio
   }
   const surfaceRect = { x: 0, y: 0, width: input.frame.width, height: input.frame.height };
   const surfaceHash = sha256Hex(bytes.slice(0, expectedBytes));
-  const panels = displayPanelsForFrame(input.frame.width, input.frame.height).map((panel) => {
+  const mapping = mappingForSize(input.frame.width, input.frame.height);
+  const panels: EmulatorDisplayPanel[] = [{
+    id: "surface",
+    label: "Logical framebuffer surface",
+    sourceRect: surfaceRect,
+    hardwareRect: null,
+    stats: summarizeRect(bytes, input.frame.width, surfaceRect),
+  }];
+  for (const panel of EMULATOR_PANEL_PLACEMENTS[mapping]) {
     const pngBase64 = input.includePngBase64 ? input.panelPngBase64?.[panel.id] : undefined;
-    return {
+    panels.push({
       ...panel,
+      sourceRect: { ...panel.sourceRect },
+      hardwareRect: { ...panel.hardwareRect },
       stats: summarizeRect(bytes, input.frame.width, panel.sourceRect),
       ...(pngBase64 ? { pngBase64 } : {}),
-    };
-  });
-  if (panels.length === 0 || panels[0].id !== "surface") {
-    panels.unshift({
-      id: "surface",
-      label: "Logical framebuffer surface",
-      sourceRect: surfaceRect,
-      hardwareRect: null,
-      stats: summarizeRect(bytes, input.frame.width, surfaceRect),
     });
   }
   return {
@@ -552,7 +533,7 @@ export function buildEmulatorObservationFromFrame(input: BuildEmulatorObservatio
     },
     display: {
       size: { width: input.frame.width, height: input.frame.height },
-      mapping: mappingForSize(input.frame.width, input.frame.height),
+      mapping,
       panels,
     },
   };
