@@ -1,11 +1,8 @@
 //! Structural recognition of a Scratch 3 (`.sb3`) workspace.
 //!
-//! The device firmware is authoritative for what a Scratch payload may contain —
-//! refused extensions, custom extension URLs, costume `viewBox` derivation, the
-//! music refusal. Those rules are enforced at install and deliberately not
-//! duplicated here: two copies of a rule drift the first time the device
-//! changes. Cero checks structure only, and only what it needs to tell the user
-//! at open time that the folder is not one it can use:
+//! The device firmware validates payloads before installation. It refuses
+//! external extension URLs but keeps unsupported built-ins, and never rewrites
+//! artwork. Workspace recognition checks only the structure it needs at open:
 //!
 //! - exactly one `.sb3` at the workspace **root**, case-insensitively, ignoring
 //!   AppleDouble `._` companion files;
