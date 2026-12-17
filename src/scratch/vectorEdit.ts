@@ -28,12 +28,14 @@ function svgLength(value: string) {
   return parseFloat(value);
 }
 
-function shapePath(scope: paper.PaperScope, node: SVGElement): paper.PathItem {
+type ReadPath = (element: SVGElement, data: string) => string;
+
+function shapePath(scope: paper.PaperScope, node: SVGElement, readPath?: ReadPath): paper.PathItem {
   const attr = (name: string, fallback = 0) => node.hasAttribute(name) ? svgLength(node.getAttribute(name)!) : fallback;
   switch (node.localName) {
     case "path": {
       const d = node.getAttribute("d");
-      return d ? scope.PathItem.create(d) : new scope.Path({ insert: false });
+      return d ? scope.PathItem.create(readPath ? readPath(node, d) : d) : new scope.Path({ insert: false });
     }
     case "line": return new scope.Path({ segments: [[attr("x1"), attr("y1")], [attr("x2"), attr("y2")]], insert: false });
     case "circle": return new scope.Path.Circle({ center: [attr("cx"), attr("cy")], radius: attr("r"), insert: false });
@@ -58,12 +60,21 @@ function shapePath(scope: paper.PaperScope, node: SVGElement): paper.PathItem {
 }
 
 /** Ordered editable leaf shapes; unfamiliar painted content is never guessed at or flattened. */
-export function vectorObjects(document: VectorDocument, scope: paper.PaperScope): VectorObject[] {
+export function vectorObjects(document: VectorDocument, scope: paper.PaperScope, options?: { preserveUnsupported: true; readPath?: ReadPath }): VectorObject[] {
   if (document.hasActiveContent || document.root.hasAttribute("transform")) throw unsupported();
   scope.activate();
   const objects: VectorObject[] = [];
+  const referenced = new Set<string>();
+  if (options?.preserveUnsupported) {
+    for (const element of [document.root, ...document.root.querySelectorAll("*")]) {
+      for (const attribute of element.attributes) {
+        if (attribute.localName === "href" && attribute.value.startsWith("#")) referenced.add(attribute.value.slice(1));
+        for (const match of attribute.value.matchAll(/url\(\s*['"]?#([\w:.-]+)['"]?\s*\)/gi)) referenced.add(match[1]);
+      }
+    }
+  }
   const visit = (node: SVGElement, parent: DOMMatrix, inherited: Paint) => {
-    if (/^(?:title|desc|defs|metadata)$/.test(node.localName) || styleValue(node, "display") === "none" || styleValue(node, "opacity") === "0") return;
+    if (referenced.has(node.id) || /^(?:title|desc|defs|metadata)$/.test(node.localName) || styleValue(node, "display") === "none" || styleValue(node, "opacity") === "0") return;
     if (["clip-path", "mask", "filter", "marker", "marker-start", "marker-mid", "marker-end", "vector-effect"].some((key) => {
       const value = styleValue(node, key);
       return value && value !== "none";
@@ -77,11 +88,18 @@ export function vectorObjects(document: VectorDocument, scope: paper.PaperScope)
       if (value && value !== "inherit") paint[key] = value;
     }
     if (node === document.root || node.localName === "g") {
-      for (const child of node.children) if (child.namespaceURI === node.namespaceURI) visit(child as SVGElement, toSource, paint);
+      for (const child of node.children) {
+        if (child.namespaceURI !== node.namespaceURI) continue;
+        try {
+          visit(child as SVGElement, toSource, paint);
+        } catch (error) {
+          if (!options?.preserveUnsupported || !(error instanceof UnsafeVectorEdit)) throw error;
+        }
+      }
       return;
     }
     if (paint.visibility === "hidden" || paint.visibility === "collapse") return;
-    const geometry = shapePath(scope, node);
+    const geometry = shapePath(scope, node, options?.readPath);
     // Paper's path-data constructor inserts by default; keep the project empty.
     geometry.remove();
     geometry.fillRule = paint["fill-rule"] === "evenodd" ? "evenodd" : "nonzero";

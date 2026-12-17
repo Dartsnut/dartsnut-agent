@@ -5,8 +5,9 @@ import type { ArtworkSurface } from "./ArtworkViewport";
 import type { ScratchArtwork } from "./artwork";
 import { applyVectorGesture } from "./vectorEdit";
 import { geometryScope, lineEnds, markBounds, type VectorModifiers, type VectorPoint, type VectorStyle, type VectorTool } from "./vectorGeometry";
-import { readVector, simplifiedVector, UnsafeVectorEdit } from "./vectorSvg";
-import { VectorTools } from "./VectorTools";
+import { readVector, simplifiedVector, UnsafeVectorEdit, type VectorFile } from "./vectorSvg";
+import { VectorTools, type VectorMode } from "./VectorTools";
+import { VectorPathReshape } from "./VectorPathReshape";
 import "./vectorPaint.css";
 
 const initialStyle: VectorStyle = { fill: "#9966ff", stroke: "#000000", strokeWidth: 2, brushSize: 5, eraserSize: 20 };
@@ -17,7 +18,7 @@ type Message = { text: string; offerCopy?: boolean };
 
 export function VectorPaint({ surface, artwork, targetName, disabled }: { surface: ArtworkSurface; artwork: ScratchArtwork; targetName?: string; disabled?: boolean }) {
   const { appearance, source, sourceSize, view } = surface;
-  const [tool, setTool] = useState<VectorTool>("brush");
+  const [tool, setTool] = useState<VectorMode>("brush");
   const [style, setStyle] = useState(initialStyle);
   const [busy, setBusy] = useState(false);
   const [awaiting, setAwaiting] = useState<ArtworkSurface["source"]>();
@@ -75,7 +76,7 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
   }
 
   function begin(event: PointerEvent<HTMLDivElement>) {
-    if (blocked || drag.current || event.defaultPrevented || event.button !== 0 || !event.isPrimary) return;
+    if (tool === "reshape" || blocked || drag.current || event.defaultPrevented || event.button !== 0 || !event.isPrimary) return;
     const point = coordinate(event);
     if (!point) return;
     event.preventDefault();
@@ -119,22 +120,37 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
     cancel();
     try {
       const revision = applyVectorGesture(document, scopeRef.current ??= geometryScope(), active, active.origin.rotationCenter, active.origin.appearance.bitmapResolution);
-      if (!revision) return;
-      setBusy(true);
-      if (!revision.placement) setStaging({ member: appearance.memberName, xml: revision.xml });
-      const replaced = await artwork.replace(active.origin.appearance, {
-        fileName: `${appearance.name}.svg`,
+      if (revision) await commit(revision, active.origin);
+    } catch (error) {
+      report(error);
+    }
+  }
+
+  function report(error: unknown) {
+    setMessage({ text: error instanceof Error ? error.message : String(error), offerCopy: error instanceof UnsafeVectorEdit });
+  }
+
+  async function commit(revision: VectorFile, origin: ArtworkSurface, onMember?: (member: string) => void): Promise<boolean> {
+    if (blocked || origin.source !== source) return false;
+    setBusy(true);
+    setMessage(undefined);
+    try {
+      if (!revision.placement) setStaging({ member: origin.appearance.memberName, xml: revision.xml });
+      const replaced = await artwork.replace(origin.appearance, {
+        fileName: `${origin.appearance.name}.svg`,
         bytes: () => new TextEncoder().encode(revision.xml),
         placement: revision.placement,
-      });
-      if (replaced) setAwaiting(active.origin.source);
+      }, onMember);
+      if (replaced) setAwaiting(origin.source);
       else {
         setStaging(undefined);
-        setMessage({ text: "The appearance changed before the gesture could be applied. Draw again on the current version." });
+        setMessage({ text: "The appearance changed before the edit could be applied. Try again on the current version." });
       }
+      return replaced;
     } catch (error) {
       setStaging(undefined);
-      setMessage({ text: error instanceof Error ? error.message : String(error), offerCopy: error instanceof UnsafeVectorEdit });
+      report(error);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -186,6 +202,8 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
   const erasePreview = preview?.tool === "eraser" && !blocked;
   return <>
     {view?.toolbarHost ? createPortal(controls, view.toolbarHost) : !view ? controls : null}
+    {tool === "reshape" && document ? <VectorPathReshape document={document} scope={scopeRef.current ??= geometryScope()} surface={surface} bounds={bounds}
+      image={image} disabled={blocked} commit={commit} report={report} /> : <>
     <span id={helpId} hidden>Hold Shift for constrained lines and shapes, Alt to draw shapes from their centre, and Escape to cancel.</span>
     {!erasePreview ? <img src={image} alt={appearance.name} draggable={false} className="sb-vector-image" /> : null}
     <div
@@ -216,6 +234,7 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
         </> : <MarkPreview {...preview} />}
       </svg> : null}
     </div>
+    </>}
   </>;
 }
 

@@ -1,15 +1,18 @@
-import { Brush, Circle, Eraser, Minus, PaintBucket, Square } from "lucide-react";
+import { Brush, Circle, Eraser, Minus, PaintBucket, Spline, Square } from "lucide-react";
 import type { VectorStyle, VectorTool } from "./vectorGeometry";
 
+export type VectorMode = VectorTool | "reshape";
+
 const tools = [
+  ["reshape", "Reshape", Spline],
   ["brush", "Brush", Brush], ["eraser", "Eraser", Eraser], ["fill", "Fill", PaintBucket],
   ["line", "Line", Minus], ["rectangle", "Rectangle", Square], ["ellipse", "Ellipse", Circle],
 ] as const;
 
 export function VectorTools({ tool, style, onTool, onStyle, disabled }: {
-  tool: VectorTool;
+  tool: VectorMode;
   style: VectorStyle;
-  onTool: (tool: VectorTool) => void;
+  onTool: (tool: VectorMode) => void;
   onStyle: (style: Partial<VectorStyle>) => void;
   disabled: boolean;
 }) {
@@ -28,7 +31,7 @@ export function VectorTools({ tool, style, onTool, onStyle, disabled }: {
         <Icon size={16} aria-hidden />
       </button>)}
     </div>
-    <div role="group" aria-label="Vector tool style" className="sb-vector-tools__group">
+    {tool !== "reshape" ? <div role="group" aria-label="Vector tool style" className="sb-vector-tools__group">
       {tool !== "eraser" && tool !== "line" ? colour("fill", "Fill") : null}
       {tool === "line" || tool === "rectangle" || tool === "ellipse" ? colour("stroke", "Outline") : null}
       {tool !== "fill" ? <label className="sb-vector-tools__style">
@@ -38,6 +41,6 @@ export function VectorTools({ tool, style, onTool, onStyle, disabled }: {
           if (Number.isFinite(next)) onStyle({ [size]: Math.max(size === "strokeWidth" ? 0 : 1, Math.min(128, next)) });
         }} />
       </label> : null}
-    </div>
+    </div> : null}
   </div>;
 }
