@@ -1020,6 +1020,7 @@ export function App() {
   // A block mid-drag means the script being written is not the script a run
   // would execute, so the flag waits for the drag to settle (#38).
   const [scratchDragging, setScratchDragging] = useState(false);
+  const [scratchSelection, setScratchSelection] = useState<{ projectId: string; runTarget: ScratchRunTarget } | null>(null);
   const [scratchSpriteHost, setScratchSpriteHost] = useState<HTMLDivElement | null>(null);
   const scratchFlushRef = useRef<ScratchEditorHandle | null>(null);
   const scratchTransition = useRef(false);
@@ -3246,6 +3247,7 @@ export function App() {
       onWidgetValuesChange={updateWidgetValues}
       onEmulatorConfigChange={acceptWidgetConfig}
       scratchDragging={scratchDragging}
+      scratchRunTarget={scratchSelection?.projectId === bootstrap?.activeProjectId ? scratchSelection?.runTarget : undefined}
       withScratchSave={withScratchSave}
       scratchSpriteHostRef={showScratchEditor ? setScratchSpriteHost : undefined}
     />
@@ -3562,6 +3564,7 @@ export function App() {
             readProject={api.readScratchJson}
             saveProject={api.saveScratchJson}
             changeRunTarget={changeScratchRunTarget}
+            onSelectedRunTarget={setScratchSelection}
             prepareAsset={api.prepareScratchAsset}
             readArtwork={api.readScratchArtwork}
             onDraggingChange={setScratchDragging}

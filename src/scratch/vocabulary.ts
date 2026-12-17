@@ -1,4 +1,6 @@
 import artifact from "./vocabulary.json";
+import { widgetOpcodeNotice } from "./blockRestrictions";
+import { DEFAULT_SCRATCH_RUN_TARGET, SCRATCH_RUN_TARGETS, type ScratchRunTarget } from "./runTarget";
 
 /**
  * The block vocabulary: one generated table (scripts/gen-block-vocabulary.mjs,
@@ -69,12 +71,14 @@ export function categoryColour(category: string): CategoryColour {
 }
 
 /** Every opcode the palette may offer, sorted so the UI does not reshuffle between loads. */
-export function paletteOpcodes(): string[] {
+export function paletteOpcodes(runTarget: ScratchRunTarget = DEFAULT_SCRATCH_RUN_TARGET): string[] {
+  const widget = SCRATCH_RUN_TARGETS[runTarget].role === "widget";
   // These menus are authored as shadows inside the blocks that own them.
   return Object.keys(blocks)
     .filter((opcode) => blocks[opcode].implemented && blocks[opcode].label.trim() !== ""
       && !opcode.endsWith("menu") && !opcode.startsWith("pen_menu_")
-      && !["sensing_keyoptions", "looks_costume", "looks_backdrops"].includes(opcode))
+      && !["sensing_keyoptions", "looks_costume", "looks_backdrops"].includes(opcode)
+      && !(widget && widgetOpcodeNotice(opcode, blocks[opcode].category)))
     .sort();
 }
 
