@@ -22,9 +22,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, AsyncRead};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::time::{timeout, MissedTickBehavior};
+
+mod preview_process;
+use preview_process::PreviewProcess;
 
 const PDI_WIDTH: usize = 128;
 const PDI_HEIGHT: usize = 160;
@@ -715,36 +718,6 @@ fn launch_env(runtime: &crate::runtime::ManagedRuntimePaths) -> Vec<(String, Str
     env.into_iter().collect()
 }
 
-async fn terminate_widget(child: &mut Child) {
-    let pid = child.id();
-    #[cfg(unix)]
-    if let Some(pid) = pid {
-        unsafe {
-            libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
-        }
-    }
-    let exited = timeout(Duration::from_secs(2), child.wait()).await.is_ok();
-    if !exited {
-        #[cfg(unix)]
-        if let Some(pid) = pid {
-            unsafe {
-                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
-            }
-        }
-        #[cfg(windows)]
-        if let Some(pid) = pid {
-            let mut command = Command::new("taskkill");
-            crate::runtime::configure_child_process(&mut command);
-            let _ = command
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .status()
-                .await;
-        }
-        let _ = child.kill().await;
-        let _ = timeout(Duration::from_secs(2), child.wait()).await;
-    }
-}
-
 struct EmulatorCore {
     workspace_root: PathBuf,
     runtime: crate::runtime::ManagedRuntimePaths,
@@ -764,7 +737,7 @@ struct EmulatorCore {
     /// is an impact, not a dart left on a board, so the same slot can be thrown
     /// again once the engine has had a frame to read it.
     transient_darts: Vec<(Instant, usize)>,
-    child: Option<Child>,
+    preview: Option<PreviewProcess>,
     pdi: SharedMemory,
     pdo: SharedMemory,
     log_tx: mpsc::UnboundedSender<WidgetLog>,
@@ -824,7 +797,7 @@ impl EmulatorCore {
             control: None,
             data_store_path: None,
             transient_darts: Vec::new(),
-            child: None,
+            preview: None,
             pdi,
             pdo,
             log_tx,
@@ -852,8 +825,8 @@ impl EmulatorCore {
     }
 
     fn snapshot(&mut self) -> EmulatorState {
-        if let Some(child) = self.child.as_mut() {
-            if let Ok(Some(status)) = child.try_wait() {
+        if let Some(preview) = self.preview.as_mut() {
+            if let Ok(Some(status)) = preview.child.try_wait() {
                 self.state.running = false;
                 self.state.status = "Widget exited".to_owned();
                 if !status.success()
@@ -871,7 +844,7 @@ impl EmulatorCore {
                             .collect(),
                     );
                 }
-                self.child = None;
+                self.preview = None;
             }
         }
         self.state.clone()
@@ -1015,9 +988,9 @@ impl EmulatorCore {
         if self.state.gif_recording {
             let _ = self.stop_gif();
         }
-        if let Some(mut child) = self.child.take() {
+        if let Some(preview) = self.preview.take() {
             self.queue_log("Stopping running widget process.", "stdout");
-            terminate_widget(&mut child).await;
+            preview.stop().await;
         }
         self.state.running = false;
         self.state.status = "Widget stopped".to_owned();
@@ -1125,18 +1098,6 @@ impl EmulatorCore {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         crate::runtime::configure_child_process(&mut command);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            unsafe {
-                command.as_std_mut().pre_exec(|| {
-                    if libc::setsid() == -1 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-        }
         self.queue_log(
             format!("launch command cwd={} argv={args:?}", path.display()),
             "stdout",
@@ -1153,13 +1114,11 @@ impl EmulatorCore {
             self.write_darts()?;
         }
         let archive_stamp = self.payload_path.as_deref().and_then(ScratchArchiveStamp::read);
-        let mut child = command.spawn().map_err(|e| e.to_string())?;
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        self.spawn_reader(stdout, "stdout");
-        self.spawn_reader(stderr, "stderr");
-        let pid = child.id();
-        self.child = Some(child);
+        let mut preview = PreviewProcess::spawn(&mut command).map_err(|e| e.to_string())?;
+        self.spawn_reader(preview.child.stdout.take(), "stdout");
+        self.spawn_reader(preview.child.stderr.take(), "stderr");
+        let pid = preview.child.id();
+        self.preview = Some(preview);
         self.loaded_scratch_archive = archive_stamp;
         self.state.running = true;
         self.state.status.clear();
@@ -1270,13 +1229,8 @@ impl EmulatorCore {
                     .get("muted")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let running = self.child.is_some()
-                    && self
-                        .child
-                        .as_mut()
-                        .and_then(|child| child.try_wait().ok())
-                        .flatten()
-                        .is_none();
+                let running = self.preview.as_mut()
+                    .is_some_and(|preview| !matches!(preview.child.try_wait(), Ok(Some(_))));
                 self.state.audio_muted = muted;
                 self.state.status = if muted {
                     "Audio muted"
@@ -1611,12 +1565,8 @@ impl EmulatorCore {
             self.stall_started = None;
             self.last_stall_warning = None;
         } else if self.state.running
-            && self
-                .child
-                .as_mut()
-                .and_then(|child| child.try_wait().ok())
-                .flatten()
-                .is_none()
+            && self.preview.as_mut()
+                .is_some_and(|preview| !matches!(preview.child.try_wait(), Ok(Some(_))))
             && self.pdi.byte(0) == Some(1)
         {
             let started = *self.stall_started.get_or_insert_with(Instant::now);
@@ -2627,13 +2577,12 @@ shared_memory.SharedMemory = SharedMemory
             let (program, args) = scratch_launch(classification.payload.as_deref(), selected,
                 &display.name, Some(&root), python.clone(), None).unwrap();
             crate::control_file::ControlFile::new(&root).green_flag().unwrap();
-            let mut process = Command::new(program).args(args).current_dir(&root)
+            let mut process = PreviewProcess::spawn(Command::new(program).args(args).current_dir(&root)
                 .env("PYTHONPATH", &root).env("TEST_INPUT_SHM", &input.name)
-                .env("DARTSNUT_CONTROLLER_MODE", "off").env("SDL_AUDIODRIVER", "dummy")
-                .kill_on_drop(true).spawn().unwrap();
+                .env("DARTSNUT_CONTROLLER_MODE", "off").env("SDL_AUDIODRIVER", "dummy")).unwrap();
             timeout(Duration::from_secs(3), async {
                 while display.byte(0) != Some(0) {
-                    assert!(process.try_wait().unwrap().is_none(), "Scratch quit before publishing");
+                    assert!(process.child.try_wait().unwrap().is_none(), "Scratch quit before publishing");
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
             }).await.expect("Scratch never published a frame");
@@ -2654,7 +2603,7 @@ shared_memory.SharedMemory = SharedMemory
             if target == RunTarget::Widget64x32 {
                 assert_eq!(pixel(rgb, width, 0, 0), GREEN);
             }
-            process.kill().await.unwrap();
+            process.stop().await;
             assert_eq!(fs::read(&payload).unwrap(), archive);
         }
         fs::remove_dir_all(root).unwrap();
