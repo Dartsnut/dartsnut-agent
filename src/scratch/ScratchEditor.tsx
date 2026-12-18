@@ -19,8 +19,9 @@ import { addSprite, deleteSprite, insertImportedSprite, renameSprite } from "./s
 import { parseManifest } from "./manifestJson";
 import { blockDefinition, categoryColour } from "./vocabulary";
 import { appendImportedAsset, bytesToBase64, readLocalScratchFile, type PrepareScratchAssetResult, type ScratchAssetInput } from "./assetImport";
-import { changeAppearance, readAppearances } from "./appearance";
+import { changeAppearance } from "./appearance";
 import { ArtworkPane } from "./ArtworkPane";
+import { ArtworkThumbnail } from "./ArtworkViewport";
 import { PaintSurface } from "./PaintSurface";
 import { createScratchArtwork, type ReadScratchArtwork } from "./artwork";
 import { prepareLocalSprite, type ExportScratchArtwork, type PrepareScratchSprite } from "./artworkExchange";
@@ -554,7 +555,7 @@ export function ScratchEditorView({
   }, [attachHandle, flush]);
 
   const stage = targets.find((target) => target.isStage);
-  const appearances = mode === "paint" && selected ? readAppearances(manifest, selected.name) : null;
+  const appearances = selected?.appearances;
   const spriteActionsDisabled = dragging || importingSound;
   const targetButton = (target: ScratchTarget) => (
     <button
@@ -566,7 +567,8 @@ export function ScratchEditorView({
       disabled={spriteActionsDisabled}
       onClick={() => setSelectedName(target.name)}
     >
-      {target.isStage ? "Stage" : target.name}
+      {target.appearances.active && <ArtworkThumbnail artwork={artwork} appearance={target.appearances.active} />}
+      <span className="sb-target__name">{target.isStage ? "Stage" : target.name}</span>
     </button>
   );
   const dock = narrow ? null : spriteHost;

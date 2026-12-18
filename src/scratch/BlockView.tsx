@@ -514,7 +514,7 @@ function placeholderText(arg: BlockArgument): string {
   return "";
 }
 
-const PALETTE_TARGET: ScratchTarget = { name: "", isStage: false, blocks: {}, data: null, costumes: [], currentCostume: 0 };
+const PALETTE_TARGET: ScratchTarget = { name: "", isStage: false, blocks: {}, data: null, appearances: { entries: [], active: undefined } };
 
 export function PaletteBlock({ opcode, spec = paletteBlockSpec(opcode) }: { opcode: string; spec?: NewBlock }) {
   const { shadows, ...template } = spec;

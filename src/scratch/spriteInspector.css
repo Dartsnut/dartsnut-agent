@@ -2,10 +2,7 @@
   overflow-y: auto;
 }
 .sb-targets--inline:has(.sb-inspector) {
-  flex-basis: clamp(150px, 31vh, 240px);
-}
-.sb-targets:has(.sb-inspector) .sb-targets__body {
-  min-height: 44px;
+  flex-basis: min(252px, 40vh);
 }
 .sb-inspector {
   display: grid;
@@ -16,10 +13,6 @@
   margin: 0 0 8px;
   padding: 2px 0 0;
   border: 0;
-}
-.sb-inspector legend {
-  padding: 0;
-  font-weight: 700;
 }
 .sb-inspector label, .sb-inspector__number {
   display: grid;

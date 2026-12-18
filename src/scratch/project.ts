@@ -7,6 +7,7 @@
  * that shows the rest of the project.
  */
 
+import { readAppearances, type ScratchAppearances } from "./appearance";
 import { scratchDataOf, type ScratchData } from "./data";
 import type { ScratchRunTarget } from "./runTarget";
 
@@ -34,17 +35,12 @@ export interface ScratchBlock {
   mutation?: ScratchMutation;
 }
 
-export interface ScratchCostume {
-  name: string;
-}
-
 export interface ScratchTarget {
   name: string;
   isStage: boolean;
   blocks: Record<string, ScratchBlock>;
   data: ScratchData[] | null;
-  currentCostume: number;
-  costumes: ScratchCostume[];
+  appearances: ScratchAppearances;
 }
 
 export type ScratchProjectIdentity = { projectId: string; fileName: string };
@@ -114,19 +110,12 @@ function readTarget(value: unknown): ScratchTarget | null {
       if (read) blocks[read[0]] = read[1];
     }
   }
-  const costumes: ScratchCostume[] = Array.isArray(target.costumes)
-    ? target.costumes.flatMap((costume) => {
-        const read = asObject(costume);
-        return read && typeof read.name === "string" ? [{ name: read.name }] : [];
-      })
-    : [];
   return {
     name: target.name,
     isStage: target.isStage === true,
     blocks,
     data: scratchDataOf(target),
-    currentCostume: typeof target.currentCostume === "number" ? target.currentCostume : 0,
-    costumes,
+    appearances: readAppearances(target),
   };
 }
 

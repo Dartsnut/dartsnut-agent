@@ -66,10 +66,14 @@ function entriesOf(owner: Record<string, unknown>): ScratchAppearance[] {
   });
 }
 
-export function readAppearances(manifest: ScratchManifest, targetName: string) {
-  const owner = findArtworkOwner(manifest, targetName);
-  const entries = owner ? entriesOf(owner) : [];
-  return { entries, active: entries.find(({ index }) => index === owner?.currentCostume) ?? entries[0] };
+export interface ScratchAppearances {
+  entries: ScratchAppearance[];
+  active: ScratchAppearance | undefined;
+}
+
+export function readAppearances(owner: Record<string, unknown>): ScratchAppearances {
+  const entries = entriesOf(owner);
+  return { entries, active: entries.find(({ index }) => index === owner.currentCostume) ?? entries[0] };
 }
 
 function renameReferences(target: Record<string, unknown>, isBackdrop: boolean, previous: string, name: string) {
@@ -100,11 +104,10 @@ function renameReferences(target: Record<string, unknown>, isBackdrop: boolean, 
 export function changeAppearance(manifest: ScratchManifest, appearance: ScratchAppearance, change: AppearanceChange): string | false {
   const { owner, entry } = appearance[ownedEntry];
   if (!Array.isArray(manifest.targets) || !manifest.targets.includes(owner) || !Array.isArray(owner.costumes)) return false;
-  const entries = entriesOf(owner);
+  const { entries, active } = readAppearances(owner);
   const position = entries.findIndex((candidate) => candidate[ownedEntry].entry === entry);
-  if (position === -1) return false;
+  if (!active || position === -1) return false;
   const { index, name } = entries[position];
-  const active = entries.find((candidate) => candidate.index === owner.currentCostume) ?? entries[0];
   switch (change.type) {
     case "activate":
       if (owner.currentCostume === index) return false;

@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { changeAppearance, readAppearances, replaceAppearance } from "./appearance";
+import { changeAppearance, replaceAppearance } from "./appearance";
+import { readProject } from "./project";
 import { createScratchArtwork } from "./artwork";
 import type { ScratchManifest } from "./edit";
 import { createEditorSession, type ScratchAssetAddition } from "./editorSession";
 import { insertImportedSprite } from "./sprites";
+
+const readAppearances = (manifest: ScratchManifest, name: string) =>
+  readProject(manifest).targets.find((target) => target.name === name)!.appearances;
 
 const costume = (name: string, md5ext = "shared.svg") => ({ name, md5ext, assetId: "shared", dataFormat: "svg", bitmapResolution: 2, rotationCenterX: 3, rotationCenterY: 9 });
 

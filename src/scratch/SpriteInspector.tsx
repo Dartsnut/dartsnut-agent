@@ -18,7 +18,7 @@ export function SpriteInspector({ properties, disabled, onEdit }: {
 }) {
   return (
     <fieldset className="sb-inspector" data-scratch-inspector disabled={disabled}>
-      <legend>Sprite properties</legend>
+      <legend className="sr-only">Sprite properties</legend>
       {numericFields.map(({ key, label }) => (
         <NumericField key={key} label={label} value={properties[key]} nonnegative={key === "size"} onEdit={(value) => onEdit(key, value)} />
       ))}
