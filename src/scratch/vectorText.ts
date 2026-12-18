@@ -2,7 +2,7 @@ import type paper from "paper";
 import { paintFamilies, type PaintFamily, type TextOutline, type TextStyle } from "./paintFonts";
 import type { PaintBounds, PaintInk } from "./paintInk";
 import { readVectorInk, writeVectorInk } from "./vectorInk";
-import type { VectorPoint } from "./vectorGeometry";
+import { snapVectorPoint, type VectorPoint } from "./vectorGeometry";
 import { presentedSvgUrl, type SvgPresentation } from "./svgPresentation";
 import { copyVector, exportVector, newVectorElement, setVectorTransform, UnsafeVectorEdit, vectorTransform, type VectorDocument, type VectorPlacement } from "./vectorSvg";
 
@@ -21,7 +21,7 @@ export type VectorTextAnchor = {
 
 const textSelector = `text, path[${editableTextMarker}]`;
 
-export function vectorTextAt(document: VectorDocument, scope: paper.PaperScope, point: VectorPoint, currentFill: PaintInk, presentation?: SvgPresentation): VectorTextAnchor {
+export function vectorTextAt(document: VectorDocument, scope: paper.PaperScope, point: VectorPoint, currentFill: PaintInk, grid: VectorPlacement, presentation?: SvgPresentation): VectorTextAnchor {
   const paths = Array.from(document.root.querySelectorAll<SVGElement>(textSelector));
   let ordinal = paths.filter((node) => node.localName === "text").length;
   for (let index = paths.length - 1; index >= 0; index--) {
@@ -65,7 +65,8 @@ export function vectorTextAt(document: VectorDocument, scope: paper.PaperScope, 
         text: text ?? undefined, style: { family, size }, fill: ink ?? currentFill, fillBounds: bounds, imported: placement };
     }
   }
-  return { index: -1, fill: currentFill, toSource: new DOMMatrix().translate(point.x, point.y) };
+  const at = snapVectorPoint(point, grid);
+  return { index: -1, fill: currentFill, toSource: new DOMMatrix().translate(at.x, at.y).scale(grid.resolution) };
 }
 
 export function hideVectorText(document: VectorDocument, anchor: VectorTextAnchor, presentation?: SvgPresentation) {

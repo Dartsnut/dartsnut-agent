@@ -24,6 +24,19 @@ it("selects a visible anchor through an overlapping object and edits only that a
   expect(edited instanceof scope.Path && edited.segments[1].point.y).toBeCloseTo(point.y + 6);
 });
 
+it("moves artwork by whole native pixels, not screen pixels or fractional source units", () => {
+  const scope = geometryScope();
+  const selected = new Map([[0, new Set<string>()]]);
+  const drag: Drag = { id: 2, start: { x: 10.1, y: 6 }, client: { x: 0, y: 0 }, current: { x: 10.9, y: 5.2 },
+    hit: { type: "body", shape: 0 }, before: selected, selected, moved: true, duplicate: false, separate: false,
+    double: false, modifiers: { shiftKey: false, altKey: false } };
+  const path = new scope.Path({ segments: [[1.25, 4], [20.25, 8]], insert: false });
+  const shapes = [{ geometry: path, projected: path } as unknown as ReshapeShape];
+  expect(updateDrag(scope, shapes, drag, 2).changes).toEqual([]);
+  drag.current = { x: 11.4, y: 2.4 };
+  expect(updateDrag(scope, shapes, drag, 2).changes[0].translation).toEqual({ x: 2, y: -4 });
+});
+
 it("adds the crossed edge endpoints when a marquee contains no anchor", () => {
   const scope = geometryScope();
   const projected = new scope.Path({ segments: [[0, 8], [30, 8]], insert: false });

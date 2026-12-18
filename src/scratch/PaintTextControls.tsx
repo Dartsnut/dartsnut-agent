@@ -122,7 +122,7 @@ export function PaintTextControls<T>({ text, disabled, accept, focusCanvas }: {
     </select></label>
     <label>Text size <input aria-label="Text size" type="number" min="1" max="128" step="1" value={text.style.size} disabled={disabled} onChange={(event) => {
       const size = event.currentTarget.valueAsNumber;
-      if (Number.isFinite(size)) text.setStyle({ ...text.style, size: Math.max(1, Math.min(128, size)) });
+      if (Number.isFinite(size)) text.setStyle({ ...text.style, size: Math.max(1, Math.min(128, Math.round(size))) });
     }} /> px</label>
     {text.draft ? <div className="sb-paint-text__draft">
       <textarea ref={input} aria-label="Artwork text" rows={2} maxLength={1024} value={text.draft.text} disabled={disabled} spellCheck={false}

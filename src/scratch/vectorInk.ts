@@ -182,14 +182,20 @@ export function keepVectorInk(document: VectorDocument, value: string, bounds: P
 
 const equalInk = (a: PaintInk | null, b: PaintInk) => JSON.stringify(a) === JSON.stringify(b);
 
-export function readVectorSelectionStyle(document: VectorDocument, objects: readonly VectorObject[]) {
+function strokeScale({ toSource: { a, b, c, d } }: VectorObject, resolution: number) {
+  return Math.sqrt(Math.abs(a * d - b * c)) / resolution;
+}
+
+export function readVectorSelectionStyle(document: VectorDocument, objects: readonly VectorObject[], resolution: number) {
   if (!objects.length) return undefined;
   const first = objects[0];
-  const fill = readInk(document, first, "fill"), stroke = readInk(document, first, "stroke"), width = Number(first.paint[strokeWidth].replace(/px$/, ""));
+  const fill = readInk(document, first, "fill"), stroke = readInk(document, first, "stroke");
+  const widthOf = (object: VectorObject) => Number(object.paint[strokeWidth].replace(/px$/, "")) * strokeScale(object, resolution);
+  const width = widthOf(first);
   return {
     fill: fill !== null && objects.every((object) => equalInk(readInk(document, object, "fill"), fill)) ? fill : null,
     stroke: stroke !== null && objects.every((object) => equalInk(readInk(document, object, "stroke"), stroke)) ? stroke : null,
-    strokeWidth: Number.isFinite(width) && objects.every((object) => Number(object.paint[strokeWidth].replace(/px$/, "")) === width) ? width : null,
+    strokeWidth: Number.isFinite(width) && objects.every((object) => widthOf(object) === width) ? width : null,
   };
 }
 
@@ -214,18 +220,18 @@ export function applyVectorSelectionStyle(document: VectorDocument, objects: rea
   for (const [i, object] of objects.entries()) {
     const element = elements[i];
     const width = Number(object.paint[strokeWidth].replace(/px$/, ""));
-    if (patch.strokeWidth !== undefined && width !== patch.strokeWidth) {
-      writeVectorStrokeWidth(element, patch.strokeWidth, object.paint[strokeOpacity]);
+    const newWidth = patch.strokeWidth === undefined ? width : patch.strokeWidth / strokeScale(object, placement.resolution);
+    if (patch.strokeWidth !== undefined && width !== newWidth) {
+      writeVectorStrokeWidth(element, newWidth, object.paint[strokeOpacity]);
       changed = true;
     }
     for (const channel of ["fill", "stroke"] as const) {
       const ink = patch[channel];
       if (ink === undefined || (!(at && typeof ink !== "string" && ink.kind === "radial") && equalInk(readInk(document, object, channel), ink))) continue;
       writeVectorInk(draft, element, channel, ink, object.geometry.bounds, object.paint[channel], at);
-      if (channel === "stroke" && (patch.strokeWidth ?? width) === 0) writeVectorStrokeWidth(element, 0, object.paint[strokeOpacity]);
+      if (channel === "stroke" && newWidth === 0) writeVectorStrokeWidth(element, 0, object.paint[strokeOpacity]);
       changed = true;
     }
-    const newWidth = patch.strokeWidth ?? width;
     const visible = patch.stroke !== undefined ? inkVisible(patch.stroke)
       : object.paint.stroke !== "none" && object.paint.stroke !== "transparent";
     if (newWidth > 0 && visible && (patch.stroke !== undefined || newWidth > width)) {

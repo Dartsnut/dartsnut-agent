@@ -1,7 +1,7 @@
 import type paper from "paper";
 import { hitVector, vectorObjects, type VectorObject } from "./vectorEdit";
-import { projectOctant, strokeOutline, type VectorPoint } from "./vectorGeometry";
-import type { VectorDocument } from "./vectorSvg";
+import { vectorDelta, strokeOutline, type VectorPoint } from "./vectorGeometry";
+import type { VectorDocument, VectorPlacement } from "./vectorSvg";
 import type { SvgPresentation } from "./svgPresentation";
 
 export type VectorBox = VectorPoint & { width: number; height: number };
@@ -134,37 +134,37 @@ export function about(point: VectorPoint, matrix: DOMMatrixReadOnly): DOMMatrix 
 }
 
 export function selectionMatrix(mode: VectorHandle | "move", box: VectorBox, start: VectorPoint, end: VectorPoint,
-  { shiftKey, altKey }: { shiftKey: boolean; altKey: boolean }, pivot?: VectorPoint, snapDistance = 0): DOMMatrix {
-  let dx = end.x - start.x, dy = end.y - start.y;
-  if (Math.hypot(dx, dy) < 1e-8) return new DOMMatrix();
+  { shiftKey, altKey }: { shiftKey: boolean; altKey: boolean }, { pivot, resolution }: VectorPlacement, snapDistance = 0): DOMMatrix {
   const center = selectionCenter(box);
-  if (mode === "move") {
-    if (shiftKey) {
-      const projected = projectOctant(dx, dy);
-      dx = projected.x;
-      dy = projected.y;
-    } else if (pivot && Math.hypot(center.x + dx - pivot.x, center.y + dy - pivot.y) <= snapDistance) {
-      dx = pivot.x - center.x;
-      dy = pivot.y - center.y;
-    }
-    return new DOMMatrix().translate(dx, dy);
-  }
   if (mode === "rotate") {
     const angle = (point: VectorPoint) => Math.atan2(point.y - center.y, point.x - center.x) * 180 / Math.PI;
     const delta = angle(end) - angle(start);
     return about(center, new DOMMatrix().rotate(shiftKey ? Math.round(delta / 45) * 45 : delta));
   }
+  const delta = vectorDelta(end.x - start.x, end.y - start.y, resolution, mode === "move" && shiftKey);
+  if (!delta.x && !delta.y) return new DOMMatrix();
+  if (mode === "move") {
+    if (!shiftKey && snapDistance && Math.hypot(center.x + delta.x - pivot.x, center.y + delta.y - pivot.y) <= snapDistance) {
+      const aligned = vectorDelta(pivot.x - center.x, pivot.y - center.y, resolution, false);
+      return new DOMMatrix().translate(aligned.x, aligned.y);
+    }
+    return new DOMMatrix().translate(delta.x, delta.y);
+  }
   const hx = mode.includes("w") ? -1 : mode.includes("e") ? 1 : 0;
   const hy = mode.includes("n") ? -1 : mode.includes("s") ? 1 : 0;
   const anchor = altKey ? center : { x: center.x - hx * box.width / 2, y: center.y - hy * box.height / 2 };
   const amount = altKey ? 2 : 1;
-  let sx = hx && box.width ? 1 + amount * hx * dx / box.width : 1;
-  let sy = hy && box.height ? 1 + amount * hy * dy / box.height : 1;
+  let sx = hx && box.width ? 1 + amount * hx * delta.x / box.width : 1;
+  let sy = hy && box.height ? 1 + amount * hy * delta.y / box.height : 1;
   if (hx && hy && !shiftKey && box.width && box.height) {
     const scale = Math.max(Math.abs(sx), Math.abs(sy));
     sx = (sx < 0 ? -1 : 1) * scale;
     sy = (sy < 0 ? -1 : 1) * scale;
   }
-  const nonsingular = (factor: number) => Math.abs(factor) < 0.001 ? (factor < 0 ? -0.001 : 0.001) : factor;
-  return about(anchor, new DOMMatrix().scale(nonsingular(sx), nonsingular(sy)));
+  const scale = (factor: number, size: number) => {
+    if (factor === 1 || !size) return 1;
+    const pixels = Math.max(1, Math.round(Math.abs(factor) * size / resolution));
+    return (factor < 0 ? -1 : 1) * pixels * resolution / size;
+  };
+  return about(anchor, new DOMMatrix().scale(scale(sx, box.width), scale(sy, box.height)));
 }

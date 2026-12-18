@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createVectorMark, geometryScope, strokeRegion, vectorParts } from "./vectorGeometry";
+import { createVectorMark, geometryScope, lineEnds, snapVectorPoint, strokeRegion, vectorParts } from "./vectorGeometry";
 
 const geometry = geometryScope();
 const style = { fill: "#8040ff", stroke: "none", strokeWidth: 0, brushSize: 8, eraserSize: 6 };
@@ -7,9 +7,28 @@ const start = { x: 12, y: 14 };
 const end = { x: 21, y: 10 };
 
 describe("vector gestures", () => {
-  it("draws a circle from the centre when Shift and Alt are held", () => {
+  it("keeps the centre fixed and the diameter even on a Shift-Alt ellipse", () => {
     const mark = createVectorMark(geometry, "ellipse", [start, end], style, { shift: true, alt: true });
-    expect(mark?.geometry.bounds).toMatchObject({ x: 7.5, y: 9.5, width: 9, height: 9 });
+    expect(mark?.geometry.bounds).toMatchObject({ x: 7, y: 9, width: 10, height: 10 });
+  });
+
+  it("keeps a one-pixel nib inside the same native pixel across zoomed pointer samples", () => {
+    const grid = { pivot: { x: 64, y: 80 }, resolution: 1 };
+    const points = [{ x: 11.02, y: 22.97 }, { x: 11.98, y: 22.03 }].map((p) => snapVectorPoint(p, grid, 1));
+    expect(strokeRegion(geometry, points, 1).bounds).toMatchObject({ x: 11, y: 22, width: 1, height: 1 });
+    expect(createVectorMark(geometry, "line", points, { ...style, stroke: "black", strokeWidth: 1 }, { shift: false, alt: false })).toBeNull();
+  });
+
+  it("aligns outside the source relative to an imported pivot and density", () => {
+    const grid = { pivot: { x: 11.5, y: 15 }, resolution: 2 };
+    expect(snapVectorPoint({ x: -3.1, y: 8.6 }, grid, 2)).toEqual({ x: -2.5, y: 9 });
+    const nib = snapVectorPoint({ x: -3.1, y: 8.6 }, grid, 1);
+    expect(strokeRegion(geometry, [nib], 2).bounds).toMatchObject({ x: -4.5, y: 7, width: 2, height: 2 });
+  });
+
+  it("keeps both legs of a constrained diagonal on the native grid", () => {
+    const [, point] = lineEnds(start, { x: 22, y: 6 }, { shift: true, alt: false }, 2);
+    expect(point).toEqual({ x: 22, y: 4 });
   });
 
   it("projects a constrained line onto the nearest 45-degree direction", () => {

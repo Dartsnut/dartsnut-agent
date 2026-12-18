@@ -6,13 +6,13 @@ import { PaintTextControls, usePaintText, type PaintTextAccept } from "./PaintTe
 import type { ArtworkSurface } from "./ArtworkViewport";
 import type { ScratchArtwork } from "./artwork";
 import { applyVectorGesture } from "./vectorEdit";
-import { geometryScope, lineEnds, markBounds, type VectorModifiers, type VectorPoint, type VectorStyle, type VectorTool } from "./vectorGeometry";
+import { geometryScope, lineEnds, markBounds, snapVectorPoint, type VectorModifiers, type VectorPoint, type VectorStyle, type VectorTool } from "./vectorGeometry";
 import { readVector, simplifiedVector, UnsafeVectorEdit, type VectorFile } from "./vectorSvg";
 import { VectorPathReshape } from "./VectorPathReshape";
 import { useVectorSelection, vectorSelectionIndices } from "./VectorSelection";
 import { VectorTools, type VectorMode } from "./VectorTools";
 import { usePaintEyedropper } from "./paintEyedropper";
-import { cssInk, gradientGeometry, solidInk, type PaintBounds, type PaintInk } from "./paintInk";
+import { cssInk, gradientGeometry, inkVisible, solidInk, type PaintBounds, type PaintInk } from "./paintInk";
 import { applyVectorSelectionStyle, readVectorSelectionStyle, type VectorStylePatch } from "./vectorInk";
 import { hideVectorText, vectorTextAt, writeVectorText, type VectorTextAnchor } from "./vectorText";
 import "./vectorPaint.css";
@@ -22,11 +22,13 @@ const lastMode = new WeakMap<ScratchArtwork, VectorMode>();
 const lastStyle = new WeakMap<ScratchArtwork, VectorStyle>();
 const gestureModifiers = (event: { shiftKey: boolean; altKey: boolean }): VectorModifiers => ({ shift: event.shiftKey, alt: event.altKey });
 type Drawing = { tool: VectorTool; style: VectorStyle; points: VectorPoint[]; modifiers: VectorModifiers };
-type Drag = Drawing & { pointer: number; element: HTMLDivElement; origin: ArtworkSurface };
+type Drag = Drawing & { pointer: number; element: HTMLDivElement; origin: ArtworkSurface; width: number };
 type Message = { text: string; offerCopy?: boolean };
 
 export function VectorPaint({ surface, artwork, targetName, disabled }: { surface: ArtworkSurface; artwork: ScratchArtwork; targetName?: string; disabled?: boolean }) {
   const { appearance, source, sourceSize, view } = surface;
+  const resolution = appearance.bitmapResolution;
+  const placement = { pivot: surface.rotationCenter, resolution };
   const [tool, setTool] = useState<VectorMode>(() => lastMode.get(artwork) ?? (vectorSelectionIndices(artwork, targetName, surface)?.length ? "select" : "brush"));
   const text = usePaintText<VectorTextAnchor>(appearance, tool === "text");
   const [style, setStyle] = useState(() => lastStyle.get(artwork) ?? initialStyle);
@@ -124,7 +126,13 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
     }
     element.focus({ preventScroll: true });
     element.setPointerCapture(event.pointerId);
-    const next = { pointer: event.pointerId, element, origin: surface, tool, style, points: [point], modifiers: gestureModifiers(event) };
+    const width = tool === "brush" ? style.brushSize : tool === "eraser" ? style.eraserSize
+      : inkVisible(style.strokeInk ?? style.stroke) ? style.strokeWidth : 0;
+    const start = tool === "fill" ? point : snapVectorPoint(point, placement, width);
+    const sourceStyle = resolution === 1 ? style : {
+      ...style, strokeWidth: style.strokeWidth * resolution, brushSize: style.brushSize * resolution, eraserSize: style.eraserSize * resolution,
+    };
+    const next = { pointer: event.pointerId, element, origin: surface, tool, style: sourceStyle, width, points: [start], modifiers: gestureModifiers(event) };
     drag.current = next;
     setMessage(undefined);
     setPreview({ ...next });
@@ -134,33 +142,35 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
   function openText(point: VectorPoint) {
     if (!document || text.draft) return;
     try {
-      const anchor = vectorTextAt(document, scopeRef.current ??= geometryScope(), point, textFill, surface.presentation);
+      const anchor = vectorTextAt(document, scopeRef.current ??= geometryScope(), point, textFill, placement, surface.presentation);
       setStyle((current) => ({ ...current, fill: solidInk(anchor.fill), fillInk: anchor.fill }));
       text.open(anchor, anchor.text, anchor.style);
       setMessage(undefined);
     } catch (error) { report(error); }
   }
 
-  function collect(active: Drag, event: PointerEvent<HTMLDivElement>, last: boolean) {
+  function collect(active: Drag, event: PointerEvent<HTMLDivElement>) {
     active.modifiers = gestureModifiers(event);
     if (active.tool === "fill") return;
     if (active.tool !== "brush" && active.tool !== "eraser") {
       const point = coordinate(event);
-      if (point) active.points[1] = point;
+      if (point) active.points[1] = snapVectorPoint(point, placement, active.width);
       return;
     }
     const coalesced = event.nativeEvent.getCoalescedEvents?.();
     for (const sample of coalesced?.length ? coalesced : [event]) {
-      const point = coordinate(sample);
+      const raw = coordinate(sample);
+      if (!raw) continue;
+      const point = snapVectorPoint(raw, placement, active.width);
       const previous = active.points[active.points.length - 1];
-      if (point && Math.hypot(point.x - previous.x, point.y - previous.y) > (last ? 0 : 0.3)) active.points.push(point);
+      if (point.x !== previous.x || point.y !== previous.y) active.points.push(point);
     }
   }
 
   function move(event: PointerEvent<HTMLDivElement>) {
     const active = drag.current;
     if (!active || active.pointer !== event.pointerId) return;
-    collect(active, event, false);
+    collect(active, event);
     setPreview({ ...active });
   }
 
@@ -168,7 +178,7 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
     const active = drag.current;
     if (!active || active.pointer !== event.pointerId) return;
     if (!document || blocked || active.origin.source !== source) return cancel();
-    collect(active, event, true);
+    collect(active, event);
     cancel();
     try {
       const revision = applyVectorGesture(document, scopeRef.current ??= geometryScope(), active,
@@ -213,7 +223,7 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
   const acceptText: PaintTextAccept<VectorTextAnchor> = (draft, settings, layout) => {
     if (!document || blocked) return false;
     return commit(async () => writeVectorText(
-      document, draft.at, draft.text, settings, await layout(), textFill, { pivot: surface.rotationCenter, resolution: appearance.bitmapResolution },
+      document, draft.at, draft.text, settings, await layout(), textFill, placement,
     ), surface);
   };
 
@@ -265,12 +275,12 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
   const selection = useVectorSelection({ surface, artwork, targetName, document, enabled: selecting, blocked,
     scope: () => scopeRef.current ??= geometryScope(), commit, report, enable: () => changeTool("select") });
   const styleObjects = selecting && selection.objects.filter(({ element }) => element.localName !== "image");
-  const selectionStyle = document && styleObjects ? readVectorSelectionStyle(document, styleObjects) : undefined;
+  const selectionStyle = document && styleObjects ? readVectorSelectionStyle(document, styleObjects, resolution) : undefined;
 
   function changeSelectionStyle(patch: VectorStylePatch) {
     if (!document || !styleObjects || blocked) return;
     try {
-      const revision = applyVectorSelectionStyle(document, styleObjects, patch, { pivot: surface.rotationCenter, resolution: appearance.bitmapResolution });
+      const revision = applyVectorSelectionStyle(document, styleObjects, patch, placement);
       if (revision) selection.commitStyle(revision);
     } catch (error) { report(error); }
   }
@@ -305,7 +315,7 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
     {view?.toolbarHost ? createPortal(controls, view.toolbarHost) : !view ? controls : null}
     {tool === "reshape" && document ? <VectorPathReshape document={document} scope={scopeRef.current ??= geometryScope()} surface={surface} bounds={bounds}
       image={image} disabled={blocked} commit={commit} report={report} /> : <>
-    <span id={helpId} hidden>Hold Shift for constrained lines and shapes, Alt to draw shapes from their centre, and Escape to cancel.</span>
+    <span id={helpId} hidden>Drawing snaps to native pixels. Hold Shift for constrained lines and shapes, Alt to draw shapes from their centre, and Escape to cancel.</span>
     {!erasePreview ? <img ref={imageRef} src={selection.image?.url ?? image} style={selection.image?.style} alt={appearance.name} draggable={false} className="sb-vector-image" /> : null}
     {selecting ? <div className="sb-vector-selection-ink" data-paint-area="" data-sampling={eyedropper.active || undefined}
       onPointerDownCapture={(event) => {
@@ -352,7 +362,7 @@ export function VectorPaint({ surface, artwork, targetName, disabled }: { surfac
             <StrokePreview points={preview.points} width={preview.style.eraserSize} colour="black" />
           </mask></defs>
           <image href={image} width={sourceSize.width} height={sourceSize.height} preserveAspectRatio="none" mask={`url(#${maskId})`} />
-        </> : <MarkPreview {...preview} />}
+        </> : <MarkPreview {...preview} resolution={resolution} />}
       </svg> : null}
     </div>}
     </>}
@@ -372,7 +382,7 @@ function PreviewGradient({ id, ink, bounds }: { id: string; ink: PaintInk; bound
     : <linearGradient id={id} gradientUnits="userSpaceOnUse" {...geometry}>{stops}</linearGradient>;
 }
 
-function MarkPreview({ tool, style, points, modifiers }: Drawing) {
+function MarkPreview({ tool, style, points, modifiers, resolution }: Drawing & { resolution: number }) {
   const id = useId();
   const fillInk = style.fillInk ?? style.fill, strokeInk = style.strokeInk ?? style.stroke;
   const fillId = `${id}-fill`, strokeId = `${id}-stroke`;
@@ -382,11 +392,11 @@ function MarkPreview({ tool, style, points, modifiers }: Drawing) {
   const start = points[0], end = points[1];
   if (!end || tool === "fill" || tool === "eraser") return null;
   if (tool === "line") {
-    const [a, b] = lineEnds(start, end, modifiers);
+    const [a, b] = lineEnds(start, end, modifiers, resolution);
     const bounds = markBounds(a, b, { shift: false, alt: false });
     return <><defs><PreviewGradient id={strokeId} ink={strokeInk} bounds={bounds} /></defs><line x1={a.x} y1={a.y} x2={b.x} y2={b.y} {...stroke} /></>;
   }
-  const bounds = markBounds(start, end, modifiers);
+  const bounds = markBounds(start, end, modifiers, resolution);
   return <>
     <defs><PreviewGradient id={fillId} ink={fillInk} bounds={bounds} /><PreviewGradient id={strokeId} ink={strokeInk} bounds={bounds} /></defs>
     {tool === "rectangle" ? <rect {...bounds} {...stroke} fill={fill} />

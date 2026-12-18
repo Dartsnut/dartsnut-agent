@@ -1,5 +1,6 @@
 import paper from "paper";
 import { inkVisible, type PaintInk } from "./paintInk";
+import type { VectorPlacement } from "./vectorSvg";
 
 export type VectorPoint = Readonly<{ x: number; y: number }>;
 export type VectorTool = "brush" | "eraser" | "fill" | "line" | "rectangle" | "ellipse";
@@ -127,33 +128,53 @@ export function vectorParts(scope: paper.PaperScope, geometry: paper.PathItem): 
   return parts;
 }
 
-export function markBounds(start: VectorPoint, end: VectorPoint, { shift, alt }: VectorModifiers) {
+/** Project a pointer onto the native grid, not the zoomed viewport or the SVG viewBox.
+ * Odd-width strokes straddle a pixel centre so their edges land on pixel boundaries. */
+export function snapVectorPoint(point: VectorPoint, { pivot, resolution }: VectorPlacement, width = 0): VectorPoint {
+  const offset = width % 2 ? 0.5 : 0;
+  const snap = (value: number, origin: number) =>
+    origin + (Math.round((value - origin) / resolution - offset) + offset) * resolution;
+  return { x: snap(point.x, pivot.x), y: snap(point.y, pivot.y) };
+}
+
+/** Snap displacement rather than imported geometry, retaining the original grab offset. */
+export function vectorDelta(dx: number, dy: number, resolution: number, constrain: boolean): VectorPoint {
+  if (constrain) {
+    const octant = Math.round(Math.atan2(dy, dx) / (Math.PI / 4));
+    if (octant % 2) {
+      const leg = Math.round((Math.abs(dx) + Math.abs(dy)) / (2 * resolution)) * resolution;
+      return { x: Math.sign(dx) * leg, y: Math.sign(dy) * leg };
+    }
+    if (octant % 4) dx = 0;
+    else dy = 0;
+  }
+  return { x: Math.round(dx / resolution) * resolution, y: Math.round(dy / resolution) * resolution };
+}
+
+export function markBounds(start: VectorPoint, end: VectorPoint, { shift, alt }: VectorModifiers, resolution = 1) {
   let dx = end.x - start.x, dy = end.y - start.y;
   if (shift) {
     const side = Math.max(Math.abs(dx), Math.abs(dy));
     dx = (Math.sign(dx) || 1) * side;
     dy = (Math.sign(dy) || 1) * side;
   }
-  return alt ? { x: start.x - Math.abs(dx) / 2, y: start.y - Math.abs(dy) / 2, width: Math.abs(dx), height: Math.abs(dy) }
-    : { x: Math.min(start.x, start.x + dx), y: Math.min(start.y, start.y + dy), width: Math.abs(dx), height: Math.abs(dy) };
+  if (alt) {
+    const rx = Math.round(Math.abs(dx) / (2 * resolution)) * resolution;
+    const ry = Math.round(Math.abs(dy) / (2 * resolution)) * resolution;
+    return { x: start.x - rx, y: start.y - ry, width: 2 * rx, height: 2 * ry };
+  }
+  return { x: Math.min(start.x, start.x + dx), y: Math.min(start.y, start.y + dy), width: Math.abs(dx), height: Math.abs(dy) };
 }
 
-export function projectOctant(dx: number, dy: number): VectorPoint {
-  const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
-  const x = Math.cos(angle), y = Math.sin(angle);
-  const length = dx * x + dy * y;
-  return { x: x * length, y: y * length };
-}
-
-export function lineEnds(start: VectorPoint, end: VectorPoint, { shift }: VectorModifiers): readonly [VectorPoint, VectorPoint] {
+export function lineEnds(start: VectorPoint, end: VectorPoint, { shift }: VectorModifiers, resolution = 1): readonly [VectorPoint, VectorPoint] {
   if (!shift) return [start, end];
-  const at = projectOctant(end.x - start.x, end.y - start.y);
+  const at = vectorDelta(end.x - start.x, end.y - start.y, resolution, true);
   return [start, { x: start.x + at.x, y: start.y + at.y }];
 }
 
 export type VectorMark = { geometry: paper.PathItem; fill: PaintInk; stroke: PaintInk; strokeWidth: number };
 
-export function createVectorMark(scope: paper.PaperScope, tool: DrawingTool, points: readonly VectorPoint[], style: VectorStyle, modifiers: VectorModifiers): VectorMark | null {
+export function createVectorMark(scope: paper.PaperScope, tool: DrawingTool, points: readonly VectorPoint[], style: VectorStyle, modifiers: VectorModifiers, resolution = 1): VectorMark | null {
   const start = points[0], end = points[points.length - 1];
   const fill = style.fillInk ?? style.fill, stroke = style.strokeInk ?? style.stroke;
   const strokeWidth = inkVisible(stroke) ? style.strokeWidth : 0;
@@ -162,9 +183,9 @@ export function createVectorMark(scope: paper.PaperScope, tool: DrawingTool, poi
   }
   if (tool === "line") {
     if (!strokeWidth || (start.x === end.x && start.y === end.y)) return null;
-    return { geometry: new scope.Path({ segments: [...lineEnds(start, end, modifiers)], insert: false }), fill: "none", stroke, strokeWidth };
+    return { geometry: new scope.Path({ segments: [...lineEnds(start, end, modifiers, resolution)], insert: false }), fill: "none", stroke, strokeWidth };
   }
-  const bounds = markBounds(start, end, modifiers);
+  const bounds = markBounds(start, end, modifiers, resolution);
   if (!bounds.width || !bounds.height || (!inkVisible(fill) && !strokeWidth)) return null;
   const shape = { rectangle: new scope.Rectangle(bounds), insert: false };
   return { geometry: tool === "rectangle" ? new scope.Path.Rectangle(shape) : new scope.Path.Ellipse(shape), fill, stroke, strokeWidth: style.strokeWidth };

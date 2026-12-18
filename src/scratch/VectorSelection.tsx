@@ -223,7 +223,7 @@ export function useVectorSelection({ surface, artwork, targetName, document, ena
     if (!document || !last || !moved && !duplicate) return { box };
     if (!transform) return { box: vectorBox(start, last), marquee: true };
     if (!box) return {};
-    const matrix = selectionMatrix(transform, box, start, last, modifiers, placement.pivot, 4 * uiPx);
+    const matrix = selectionMatrix(transform, box, start, last, modifiers, placement, 4 * uiPx);
     active.apply ??= prepareSelectionTransform(document, scope(), items, placement, duplicate);
     const revision = active.apply?.(matrix);
     return { box: revision?.bounds ?? box, revision: revision ?? undefined };
@@ -293,7 +293,7 @@ export function useVectorSelection({ surface, artwork, targetName, document, ena
       const step = (event.shiftKey ? 15 : 1) * placement.resolution;
       const delta = { x: step * arrow.x, y: step * arrow.y };
       const matrix = handle === "rotate" ? about(selectionCenter(box), new DOMMatrix().rotate((arrow.x || arrow.y) * (event.shiftKey ? 45 : 15)))
-        : handle ? selectionMatrix(handle, box, { x: 0, y: 0 }, delta, { shiftKey: false, altKey: event.altKey })
+        : handle ? selectionMatrix(handle, box, { x: 0, y: 0 }, delta, { shiftKey: false, altKey: event.altKey }, placement)
         : new DOMMatrix().translate(delta.x, delta.y);
       try { save(transformSelection(document, scope(), items, matrix, placement)); }
       catch (error) { report(error); }

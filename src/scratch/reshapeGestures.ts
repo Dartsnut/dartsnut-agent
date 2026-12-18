@@ -1,5 +1,5 @@
 import type paper from "paper";
-import { projectOctant, type VectorPoint } from "./vectorGeometry";
+import { vectorDelta, type VectorPoint } from "./vectorGeometry";
 import { editReshapePath, localDelta, pathContours, reshapePathData, type ReshapeChange, type ReshapeShape } from "./vectorReshape";
 
 export type Selection = ReadonlyMap<number, ReadonlySet<string>>;
@@ -110,12 +110,9 @@ export function editSelected(shapes: readonly ReshapeShape[], selection: Selecti
   return changes;
 }
 
-export function updateDrag(scope: paper.PaperScope, shapes: readonly ReshapeShape[], drag: Drag): Update {
+export function updateDrag(scope: paper.PaperScope, shapes: readonly ReshapeShape[], drag: Drag, resolution = 1): Update {
   const { hit, selected, before, modifiers, moved, start, current } = drag;
-  let delta = { x: current.x - start.x, y: current.y - start.y };
-  if (moved && modifiers.shiftKey && hit?.type !== "handle") {
-    delta = projectOctant(delta.x, delta.y);
-  }
+  const delta = vectorDelta(current.x - start.x, current.y - start.y, resolution, modifiers.shiftKey && hit?.type !== "handle");
   const moving = moved && (delta.x !== 0 || delta.y !== 0);
   if (!hit) {
     if (!moved) return { changes: [], selection: modifiers.shiftKey ? before : empty };

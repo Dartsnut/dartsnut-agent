@@ -1,5 +1,5 @@
 import type paper from "paper";
-import { createVectorMark, strokeOutline, strokeRegion, vectorParts, type VectorModifiers, type VectorPoint, type VectorStyle, type VectorTool } from "./vectorGeometry";
+import { createVectorMark, snapVectorPoint, strokeOutline, strokeRegion, vectorParts, type VectorModifiers, type VectorPoint, type VectorStyle, type VectorTool } from "./vectorGeometry";
 import { copyVector, exportVector, newVectorElement, setVectorTransform, UnsafeVectorEdit, vectorTransform, type VectorDocument, type VectorFile, type VectorPlacement } from "./vectorSvg";
 import { applyVectorSelectionStyle, keepVectorInk, readVectorInk, writeVectorInk, writeVectorStrokeWidth } from "./vectorInk";
 import { inkVisible, splitInk } from "./paintInk";
@@ -307,7 +307,9 @@ export function applyVectorGesture(document: VectorDocument, scope: paper.PaperS
     const hit = hitVector(vectorObjects(document, scope), scope, points[0]);
     if (!hit) return null;
     const ink = style.fillInk ?? style.fill;
-    if (!hit.hole) return applyVectorSelectionStyle(document, [hit.object], { [hit.channel]: ink }, placement, hit.at);
+    const at = typeof ink !== "string" && ink.kind === "radial"
+      ? hit.object.toSource.inverse().transformPoint(snapVectorPoint(points[0], placement)) : hit.at;
+    if (!hit.hole) return applyVectorSelectionStyle(document, [hit.object], { [hit.channel]: ink }, placement, at);
     if (!inkVisible(ink)) return null;
     const draft = copyVector(document);
     const ordinal = Array.from(document.root.querySelectorAll("*")).indexOf(hit.object.element);
@@ -320,14 +322,14 @@ export function applyVectorGesture(document: VectorDocument, scope: paper.PaperS
     const opacity = styleValue(ring as SVGElement, "opacity");
     if (opacity) fill.setAttribute("opacity", opacity);
     ring.before(fill);
-    writeVectorInk(draft, fill, "fill", ink, hit.hole.bounds, undefined, hit.at);
+    writeVectorInk(draft, fill, "fill", ink, hit.hole.bounds, undefined, at);
     return exportVector(draft, placement);
   }
   if (tool === "eraser") {
     const draft = copyVector(document);
     return eraseVector(draft, scope, points, style.eraserSize, selected) ? exportVector(draft, placement) : null;
   }
-  const mark = createVectorMark(scope, tool, points, style, modifiers);
+  const mark = createVectorMark(scope, tool, points, style, modifiers, placement.resolution);
   if (!mark) return null;
   const draft = copyVector(document);
   if (tool === "brush" && typeof mark.fill === "string") mark.geometry = mergeBrush(draft, scope, mark.geometry, mark.fill);

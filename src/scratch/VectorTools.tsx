@@ -29,6 +29,7 @@ export function VectorTools({ tool, style, onTool, onStyle, onSample, disabled, 
   const size = mode === "brush" ? "brushSize" : mode === "eraser" ? "eraserSize" : showStroke ? "strokeWidth" : null;
   const sizeLabel = size === "brushSize" ? "Brush size" : size === "eraserSize" ? "Eraser size" : "Stroke width";
   const sizeValue = size === "strokeWidth" && selectionStyle ? selectionStyle.strokeWidth : size ? style[size] : null;
+  const toolSize = (value: number) => Math.max(size === "strokeWidth" ? 0 : 1, Math.min(128, Math.round(value)));
   const colour = (channel: "fill" | "stroke", label: string) => <PaintColourControl label={label} gradients={mode !== "brush"}
     ink={selectionStyle ? selectionStyle[channel] : mode === "brush" ? style[channel] : style[channel === "fill" ? "fillInk" : "strokeInk"] ?? style[channel]}
     disabled={disabled} onSample={onSample} onChange={(ink) => {
@@ -52,12 +53,13 @@ export function VectorTools({ tool, style, onTool, onStyle, onSample, disabled, 
           onChange={(event) => {
             if (selectionStyle) return;
             const next = event.currentTarget.valueAsNumber;
-            if (Number.isFinite(next)) onStyle({ [size]: Math.max(size === "strokeWidth" ? 0 : 1, Math.min(128, next)) });
+            if (Number.isFinite(next)) onStyle({ [size]: toolSize(next) });
           }}
           onBlur={(event) => {
             const next = event.currentTarget.valueAsNumber;
             if (!Number.isFinite(next)) { event.currentTarget.value = sizeValue === null ? "" : String(sizeValue); return; }
-            const value = Math.max(size === "strokeWidth" ? 0 : 1, Math.min(128, next));
+            if (selectionStyle && next === sizeValue) return;
+            const value = toolSize(next);
             event.currentTarget.value = String(value);
             if (size === "strokeWidth" && selectionStyle) {
               onStyle({ strokeWidth: value });

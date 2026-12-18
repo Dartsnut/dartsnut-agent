@@ -130,7 +130,7 @@ export function VectorPathReshape({ document, scope, surface, bounds, image, dis
     drag.moved ||= distance(drag.client, { x: event.clientX, y: event.clientY }) >= 2;
     drag.separate ||= drag.moved && event.altKey && drag.hit?.type === "handle";
     drag.modifiers = event;
-    const update = updateDrag(scope, shapes, drag);
+    const update = updateDrag(scope, shapes, drag, appearance.bitmapResolution);
     if (done) {
       const { hit } = drag;
       click.current = !drag.double && !drag.moved && (hit?.type === "node" || hit?.type === "body")
@@ -154,7 +154,7 @@ export function VectorPathReshape({ document, scope, surface, bounds, image, dis
     if (active && changedModifier) {
       active.modifiers = event;
       active.separate ||= active.moved && event.altKey && active.hit?.type === "handle";
-      if (active.moved) setPreview(updateDrag(scope, shapes, active));
+      if (active.moved) setPreview(updateDrag(scope, shapes, active, appearance.bitmapResolution));
       return;
     }
     if (event.type !== "keydown") return;
@@ -167,7 +167,8 @@ export function VectorPathReshape({ document, scope, surface, bounds, image, dis
     else if (selection.size && (event.key === "Delete" || event.key === "Backspace")) commitUpdate({ changes: editSelected(shapes, selection, "delete"), selection: empty });
     else if (selection.size && arrow[event.key]) {
       const [x, y] = arrow[event.key];
-      commitUpdate({ changes: editSelected(shapes, selection, "move", { x: x * unit, y: y * unit }), selection });
+      const step = appearance.bitmapResolution;
+      commitUpdate({ changes: editSelected(shapes, selection, "move", { x: x * step, y: y * step }), selection });
     } else if ((event.key === "[" || event.key === "]" || event.code === "BracketLeft" || event.code === "BracketRight") && shapes.length) {
       const candidates = Array.from(selection.size ? selection.keys() : shapes.keys()).flatMap((shape) => pathContours(shapes[shape].geometry)
         .flatMap((path, contour) => path.segments.map((_, index) => ({ shape, node: { contour, index } }))));
