@@ -1,0 +1,58 @@
+.sb-vector-selection-actions { gap: 5px; }
+.sb-vector-selection-surface--moving { cursor: grabbing; }
+.sb-vector-selection-box {
+  position: absolute;
+  pointer-events: none;
+  outline: var(--vector-ui-px) solid var(--color-focus-ring-border);
+  box-shadow: 0 0 0 calc(2 * var(--vector-ui-px)) var(--color-bg-page);
+}
+.sb-vector-selection-box--marquee {
+  outline-style: dashed;
+  box-shadow: none;
+  background: color-mix(in srgb, var(--color-focus-ring-border) 11%, transparent);
+}
+.sb-vector-selection-handle {
+  position: absolute;
+  transform: translate(calc(-100% * var(--handle-x, 0.5)), calc(-100% * var(--handle-y, 0.5)));
+  width: calc(16 * var(--vector-ui-px));
+  height: calc(16 * var(--vector-ui-px));
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--color-focus-ring-border);
+  pointer-events: auto;
+}
+.sb-vector-selection-handle::after {
+  content: "";
+  position: absolute;
+  left: calc(100% * var(--handle-x, 0.5));
+  top: calc(100% * var(--handle-y, 0.5));
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  width: calc(7 * var(--vector-ui-px));
+  height: calc(7 * var(--vector-ui-px));
+  box-shadow: 0 0 0 var(--vector-ui-px) currentColor;
+  background: var(--color-bg-page);
+}
+.sb-vector-selection-handle:focus-visible { outline: calc(2 * var(--vector-ui-px)) solid currentColor; }
+.sb-vector-selection-handle--nw, .sb-vector-selection-handle--se { cursor: nwse-resize; }
+.sb-vector-selection-handle--ne, .sb-vector-selection-handle--sw { cursor: nesw-resize; }
+.sb-vector-selection-handle--n, .sb-vector-selection-handle--s { cursor: ns-resize; }
+.sb-vector-selection-handle--w, .sb-vector-selection-handle--e { cursor: ew-resize; }
+.sb-vector-selection-handle--rotate { margin-top: calc(22 * var(--vector-ui-px)); cursor: grab; }
+.sb-vector-selection-handle--rotate::after { border-radius: 50%; }
+.sb-vector-selection-handle--rotate::before {
+  content: "";
+  position: absolute;
+  bottom: calc(50% + 4 * var(--vector-ui-px));
+  left: 50%;
+  height: calc(18 * var(--vector-ui-px));
+  width: var(--vector-ui-px);
+  background: currentColor;
+  pointer-events: none;
+}
+.sb-vector-selection-handle[aria-disabled="true"] { pointer-events: none; }
+.sb-vector-selection-box--dragging .sb-vector-selection-handle { opacity: 0; pointer-events: none; }
+@media (pointer: coarse) {
+  .sb-vector-selection-handle { width: calc(26 * var(--vector-ui-px)); height: calc(26 * var(--vector-ui-px)); }
+}

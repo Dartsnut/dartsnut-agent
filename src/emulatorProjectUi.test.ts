@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { canStartOrReloadEmulator, isResolvedEmulatorWorkspace, isRunningProcessWorkspaceMismatch, isWidgetConfigForWorkspace, resolveEmulatorProjectType, shouldShowWidgetParams, shouldShowWorkspaceFaultLabel } from "./emulatorProjectUi";
+import { canStartOrReloadEmulator, emulatorFrameFeed, isResolvedEmulatorWorkspace, isRunningProcessWorkspaceMismatch, isWidgetConfigForWorkspace, resolveEmulatorProjectType, shouldShowWidgetParams, shouldShowWorkspaceFaultLabel } from "./emulatorProjectUi";
 
 describe("emulator project UI", () => {
+  it("shows a changed Scratch target locally even while the old device feed stays active", () => {
+    expect(emulatorFrameFeed(true, "128x160", "128x160")).toBe("device");
+    expect(emulatorFrameFeed(true, "64x32", "128x160")).toBe("local");
+    expect(emulatorFrameFeed(true, "64x32", "64x32")).toBe("device");
+    expect(emulatorFrameFeed(false, "64x32", "64x32")).toBe("local");
+    expect(emulatorFrameFeed(true)).toBe("device");
+  });
+
   it("hides widget params for games despite a stale ready config", () => {
     expect(shouldShowWidgetParams("game", "ready")).toBe(false);
     expect(shouldShowWidgetParams("GAME", "ready")).toBe(false);

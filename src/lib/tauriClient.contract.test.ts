@@ -13,7 +13,7 @@ describe("Tauri client command contract", () => {
   it("exposes every frontend operation from desktop contracts", () => {
     const api = createTauriClient();
     const expectedTopLevel = [
-      "rendererReady", "reportRendererError", "openStartupLogs", "openWorkspaceFolder", "readScratchJson", "saveScratchJson", "importScratchAsset", "copyStartupDiagnostics",
+      "rendererReady", "reportRendererError", "openStartupLogs", "openWorkspaceFolder", "readScratchJson", "saveScratchJson", "setScratchRunTarget", "prepareScratchAsset", "readScratchArtwork", "copyStartupDiagnostics",
       "resetRendererState", "restartApp", "getBootstrapState", "getWorkspaceSessionSummary",
       "resetWorkspaceSession", "listProjects", "createProject", "removeProject", "selectProject",
       "createChat", "archiveChat", "generateChatTitle", "selectChat", "onProjectSwitchProgress", "onFlushBeforeQuit", "ackQuitFlush",
@@ -32,7 +32,8 @@ describe("Tauri client command contract", () => {
       "communityCancelGoogleLogin", "communityLogout", "communityGetLlmQuota", "communityListDeployDevices",
       "communityListMyGames", "communityGetPublishOptions", "communityListAppVersions", "communityCreateApp",
       "communityUploadNativeImage", "communitySubmitAppVersion", "communityUpdateWorkspaceVersion",
-      "onCommunitySubmitProgress", "communityWithdrawAppVersion", "getPathForFile", "pickImages"
+      "onCommunitySubmitProgress", "communityWithdrawAppVersion", "getPathForFile", "pickImages",
+      "prepareScratchSprite", "exportScratchArtwork",
     ];
     expect(Object.keys(api).sort()).toEqual(expectedTopLevel.sort());
   });

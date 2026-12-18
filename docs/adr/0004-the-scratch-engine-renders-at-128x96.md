@@ -1,5 +1,7 @@
 # 0004 — The scratch engine renders at 128×96 natively
 
+**Stage geometry superseded by [0009](0009-native-scratch-stage-and-run-targets.md).** The measurements below describe the former 3.75:1 reduction, not the native stage grid. The effects approximations are independent of that decision.
+
 The engine rasterises directly at the 128×96 **stage area** — a uniform 3.75:1 reduction of the 480×360 **stage** — rather than rendering the stage at full size and downsampling for the panel. Desktop and device run identical code at identical resolution, there is no second downsample to keep in step, and the cost is 12,288 pixels per frame instead of 172,800.
 
 *Considered options:* render internally at 480×360 and downsample on push, so that `touching color` and `touching sprite` sample at the resolution scratch-vm uses (rejected — a full-size render path whose only consumer is collision sampling, and after the revision it would still need the downsample that 0001's parity rule requires).

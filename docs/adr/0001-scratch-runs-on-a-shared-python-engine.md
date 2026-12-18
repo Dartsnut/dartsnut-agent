@@ -1,5 +1,7 @@
 # 0001 — Scratch projects run on a shared Python engine, and the vendored scratch-gui bundle goes
 
+The shared engine decision stands. [0009](0009-native-scratch-stage-and-run-targets.md) replaces the stage size and control band below; [0010](0010-independent-scratch-paint-editor.md) sets the shared font policy.
+
 Scratch workspaces ran through a vendored `scratch-gui` 4.0.4 (AGPL, React 16) in a same-origin iframe. That bundle was the app's only node dependency, a second runtime whose behaviour could disagree with the device firmware that actually ships Scratch projects, and the source of mid-session webview failures. We replace it with one Python **scratch engine**, pinned to a version the device firmware runs too, driving the existing emulator through the pydartsnut ABI: a 128×96 **stage area** at the top of the panel, a 3.75:1 uniform reduction of the 480×360 stage, with green-flag and stop beneath it.
 
 *Considered options:* keep the iframe as the authoring surface and use Python only for playback (rejected — leaves the node dependency and the drift in place); write a third implementation for the desktop and accept divergence from firmware (rejected — drift is permanent and invisible).

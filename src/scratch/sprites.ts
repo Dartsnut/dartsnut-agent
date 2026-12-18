@@ -15,28 +15,65 @@ const spriteMenuFields: Readonly<Record<string, string>> = {
 };
 const reservedNames = ["_mouse_", "_random_", "_myself_", "_edge_", "_stage_"];
 
-export function addSprite(manifest: ScratchManifest): string | null {
-  if (!Array.isArray(manifest.targets)) return null;
-  const names = new Set<unknown>();
+function spritePlacement(targets: readonly unknown[]) {
+  const names = new Set<unknown>(reservedNames);
   let layerOrder = 0;
-  for (const candidate of manifest.targets) {
+  let stageOrder: unknown[] | undefined;
+  for (const candidate of targets) {
     const target = asObject(candidate);
     if (!target) continue;
     names.add(target.name);
     if (target.isStage === true && Array.isArray(target.layerOrder)) {
-      for (const name of target.layerOrder) names.add(name);
+      stageOrder = target.layerOrder;
+      for (const name of stageOrder) names.add(name);
     } else if (typeof target.layerOrder === "number" && Number.isFinite(target.layerOrder)) {
       layerOrder = Math.max(layerOrder, target.layerOrder);
     }
   }
+  return { names, layerOrder: layerOrder + 1, stageOrder };
+}
+
+export function addSprite(manifest: ScratchManifest): string | null {
+  if (!Array.isArray(manifest.targets)) return null;
+  const { names, layerOrder } = spritePlacement(manifest.targets);
   let index = 1;
   while (names.has(`Sprite${index}`)) index += 1;
   const name = `Sprite${index}`;
   manifest.targets.push({
-    name, isStage: false, blocks: {}, comments: {}, broadcasts: {}, variables: {}, lists: {},
-    costumes: [], sounds: [], currentCostume: 0, volume: 100, layerOrder: layerOrder + 1,
+    name, dartsnutTargetId: crypto.randomUUID(), isStage: false, blocks: {}, comments: {}, broadcasts: {}, variables: {}, lists: {},
+    costumes: [], sounds: [], currentCostume: 0, volume: 100, layerOrder,
     visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: "all around",
   });
+  return name;
+}
+
+function renameSpriteMenuReferences(target: RecordValue, oldName: string, name: string) {
+  const blocks = asObject(target.blocks);
+  if (!blocks) return;
+  for (const entry of Object.values(blocks)) {
+    const block = asObject(entry);
+    if (typeof block?.opcode !== "string" || !Object.hasOwn(spriteMenuFields, block.opcode)) continue;
+    const value = asObject(block.fields)?.[spriteMenuFields[block.opcode]];
+    if (Array.isArray(value) && value[0] === oldName) value[0] = name;
+  }
+}
+
+/** Insert only the prepared target, not a manifest captured before importing. */
+export function insertImportedSprite(manifest: ScratchManifest, target: RecordValue): string | false {
+  if (!Array.isArray(manifest.targets) || typeof target.name !== "string") return false;
+  const { names, layerOrder, stageOrder } = spritePlacement(manifest.targets);
+  const oldName = target.name;
+  const requested = oldName.trim();
+  const base = !requested || reservedNames.includes(requested) ? "Sprite" : requested;
+  let name = base;
+  for (let suffix = 2; names.has(name); suffix += 1) name = `${base} ${suffix}`;
+  if (name !== oldName) renameSpriteMenuReferences(target, oldName, name);
+  Object.assign(target, { name, layerOrder, dartsnutTargetId: crypto.randomUUID() });
+  if (Array.isArray(target.costumes)) for (const costume of target.costumes) {
+    if (asObject(costume)) costume.dartsnutCostumeId = crypto.randomUUID();
+  }
+  stageOrder?.push(name);
+  manifest.targets.push(target);
   return name;
 }
 
@@ -51,14 +88,7 @@ export function renameSprite(manifest: ScratchManifest, oldName: string, name: s
     if (target.isStage === true && Array.isArray(target.layerOrder)) {
       target.layerOrder = target.layerOrder.map((entry) => entry === oldName ? name : entry);
     }
-    const blocks = asObject(target.blocks);
-    if (!blocks) continue;
-    for (const entry of Object.values(blocks)) {
-      const block = asObject(entry);
-      if (typeof block?.opcode !== "string" || !Object.hasOwn(spriteMenuFields, block.opcode)) continue;
-      const value = asObject(block.fields)?.[spriteMenuFields[block.opcode]];
-      if (Array.isArray(value) && value[0] === oldName) value[0] = name;
-    }
+    renameSpriteMenuReferences(target, oldName, name);
   }
   if (Array.isArray(manifest.monitors)) {
     for (const entry of manifest.monitors) {

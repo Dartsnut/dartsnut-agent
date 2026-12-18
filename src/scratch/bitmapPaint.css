@@ -1,0 +1,41 @@
+.sb-bitmap {
+  position: absolute;
+  inset: 0;
+}
+
+.sb-bitmap > img,
+.sb-bitmap__pixels canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+
+.sb-bitmap__pixels,
+.sb-bitmap__hit { position: absolute; }
+.sb-bitmap__pixels { pointer-events: none; }
+.sb-bitmap__hit { cursor: crosshair; touch-action: none; }
+.sb-bitmap__hit[aria-disabled="true"] { cursor: default; }
+.sb-bitmap__hit:focus-visible { outline: 2px solid var(--color-focus-ring-border); outline-offset: -2px; }
+
+.sb-bitmap__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-bg-page);
+}
+
+.sb-bitmap__toolbar > label { display: inline-flex; gap: 4px; align-items: center; }
+.sb-bitmap__toolbar > label > :is(input[type="number"], select) {
+  min-height: 28px;
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  background: var(--color-surface-elevated);
+  color: inherit;
+  font: inherit;
+}
+.sb-bitmap__toolbar > label > input[type="number"] { width: 4em; padding-inline: 4px; }
+.sb-bitmap__toolbar > label > :is(input, select):focus-visible { outline: 2px solid var(--color-focus-ring-border); }

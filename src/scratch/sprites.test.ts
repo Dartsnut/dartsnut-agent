@@ -23,7 +23,7 @@ describe("sprite edits", () => {
     expect(manifest.targets.slice(0, 3)).toEqual(oldTargets);
     expect(manifest.targets[3]).toMatchObject({ name: "Sprite2", layerOrder: 8 });
     const project = readProject(JSON.parse(serialize(manifest)));
-    expect(project.targets[3]).toMatchObject({ name: "Sprite2", isStage: false, blocks: {}, costumes: [] });
+    expect(project.targets[3]).toMatchObject({ name: "Sprite2", isStage: false, blocks: {}, appearances: { entries: [], active: undefined } });
   });
 
   it("renames authored sprite references without changing identical literal text or draw order", () => {

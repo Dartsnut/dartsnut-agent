@@ -13,9 +13,9 @@ export function DataControls({ data, variableBlocks, listBlocks, targetName, sta
   targetName: string;
   stageName?: string;
   disabled: boolean;
-  onCreate: (owner: string, kind: ScratchDataKind, name: string) => string | null;
-  onRename: (entry: ScratchData, name: string) => boolean;
-  onDelete: (entry: ScratchData) => void;
+  onCreate: (owner: string, kind: ScratchDataKind, name: string) => string | null | Promise<string | null>;
+  onRename: (entry: ScratchData, name: string) => boolean | Promise<boolean>;
+  onDelete: (entry: ScratchData) => void | Promise<boolean>;
   countReferences: (entry: ScratchData) => number;
   onDragStart: (spec: NewBlock) => React.PointerEventHandler;
 }) {
@@ -31,10 +31,10 @@ export function DataControls({ data, variableBlocks, listBlocks, targetName, sta
     setMode(nextMode);
   };
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (mode === "delete" && entry) {
-      onDelete(entry);
+      await onDelete(entry);
       setMessage(refs ? `Deleted ${entry.name}. ${referenceCount(refs)} it.` : `Deleted ${entry.name}.`);
       setMode(null);
       return;
@@ -45,7 +45,7 @@ export function DataControls({ data, variableBlocks, listBlocks, targetName, sta
       setMessage("Enter a name.");
       return;
     }
-    if (mode === "rename" && entry && entry.name !== name && !onRename(entry, name)) {
+    if (mode === "rename" && entry && entry.name !== name && !await onRename(entry, name)) {
       setMessage(`A ${entry.kind} named “${name}” is already in scope.`);
       return;
     }
@@ -119,8 +119,8 @@ export function DataControls({ data, variableBlocks, listBlocks, targetName, sta
           targetName={targetName}
           stageName={stageName}
           onCancel={() => setCreating(null)}
-          onCreate={(owner, name) => {
-            const id = onCreate(owner, creating, name);
+          onCreate={async (owner, name) => {
+            const id = await onCreate(owner, creating, name);
             if (id) {
               setSelectedKey(dataKey({ kind: creating, owner, id }));
               setCreating(null);

@@ -15,6 +15,7 @@
 
 import { blockDefinition } from "./vocabulary";
 import { transferDataError } from "./data";
+import { stringifyManifest } from "./manifestJson";
 import { compactReporter, uncoveredShadow, type ScratchField, type ScratchInput, type ScratchMutation } from "./project";
 
 /** A parsed `project.json`. Values are checked where they are used, as in `project.ts`. */
@@ -511,5 +512,5 @@ export function renameParameter(manifest: ScratchManifest, proccode: string, ind
 
 /** The manifest as the file holds it. */
 export function serialize(manifest: ScratchManifest): string {
-  return JSON.stringify(manifest);
+  return stringifyManifest(manifest);
 }

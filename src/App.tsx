@@ -113,6 +113,9 @@ import {
 import { DeployPanel } from "./DeployPanel";
 import { EmulatorPanel } from "./EmulatorPanel";
 import { ScratchEditor, type ScratchEditorHandle } from "./scratch/ScratchEditor";
+import { runAfterScratchSave } from "./scratch/editorSession";
+import type { ScratchProjectIdentity } from "./scratch/project";
+import type { ScratchRunTarget } from "./scratch/runTarget";
 import { resolveWorkspaceSurface, shouldShowEmulatorPane } from "./workspaceSurface";
 import { MyGamesPanel } from "./MyGamesPanel";
 import {
@@ -1018,6 +1021,7 @@ export function App() {
   // A block mid-drag means the script being written is not the script a run
   // would execute, so the flag waits for the drag to settle (#38).
   const [scratchDragging, setScratchDragging] = useState(false);
+  const [scratchSelection, setScratchSelection] = useState<{ projectId: string; runTarget: ScratchRunTarget } | null>(null);
   const [scratchSpriteHost, setScratchSpriteHost] = useState<HTMLDivElement | null>(null);
   const scratchFlushRef = useRef<ScratchEditorHandle | null>(null);
   const scratchTransition = useRef(false);
@@ -1222,6 +1226,7 @@ export function App() {
   const [communityAuthIntent, setCommunityAuthIntent] = useState<CommunityAuthIntent>("deploy-devices");
   const [communityAuthSkippedVersion, setCommunityAuthSkippedVersion] = useState(0);
   const [communitySessionVersion, setCommunitySessionVersion] = useState(0);
+  const [communityTargetRevision, setCommunityTargetRevision] = useState(0);
   const [llmQuota, setLlmQuota] = useState<CommunityLlmQuotaStatus | null>(null);
   const [llmQuotaLoading, setLlmQuotaLoading] = useState(false);
   const [llmQuotaError, setLlmQuotaError] = useState<string | null>(null);
@@ -1266,40 +1271,52 @@ export function App() {
 
   const api = tauriClient;
 
+  const attachScratchEditor = useCallback((editor: ScratchEditorHandle | null) => {
+    scratchFlushRef.current = editor;
+    if (scratchTransition.current) editor?.lock(true);
+  }, []);
+
   const withScratchSave = useCallback(async <T,>(action: () => T | Promise<T>): Promise<T | null> => {
     if (scratchTransition.current) return null;
     const editor = scratchFlushRef.current;
-    if (!editor) return action();
     scratchTransition.current = true;
     try {
-      editor.lock(true);
-      if (!(await editor.flush())) return null;
-      return await action();
+      editor?.lock(true);
+      return await runAfterScratchSave(editor?.flush, action);
     } finally {
-      editor.lock(false);
       scratchTransition.current = false;
+      scratchFlushRef.current?.lock(false);
     }
   }, []);
-  const scratchProjectId = bootstrap?.activeProjectId ?? undefined;
-  const saveScratchProject = useCallback((payload: { projectJson: string; fileName?: string }) =>
-    api.saveScratchJson({ ...payload, projectId: scratchProjectId }), [api, scratchProjectId]);
-  const importScratchAsset = useCallback((payload: { fileName: string; kind: "costume" | "sound"; targetName: string; bytesBase64: string }) =>
-    api.importScratchAsset({ ...payload, projectId: scratchProjectId }), [api, scratchProjectId]);
+
+  const changeScratchRunTarget = useCallback((identity: ScratchProjectIdentity, runTarget: ScratchRunTarget) =>
+    withScratchSave(async () => {
+      const path = bootstrap?.workspaceRoot;
+      if (!path) throw new Error("No workspace is selected.");
+      await api.setScratchRunTarget({ ...identity, runTarget });
+      setCommunityTargetRevision((revision) => revision + 1);
+      try {
+        const reply = await api.sendEmulatorCommand({ type: "reload_widget", path });
+        if (reply.ok) return {};
+      } catch {
+        // The metadata is already saved even if the command could not be queued.
+      }
+      return { previewError: "Preview could not restart. Use Start / Reload in the emulator." };
+    }), [api, bootstrap?.workspaceRoot, withScratchSave]);
 
   useEffect(() => api.onFlushBeforeQuit(() => {
     const reply = async () => {
       if (scratchTransition.current) return api.ackQuitFlush(false);
       const editor = scratchFlushRef.current;
-      if (!editor) return api.ackQuitFlush(true);
       scratchTransition.current = true;
       const unlock = () => {
-        editor.lock(false);
         scratchTransition.current = false;
+        scratchFlushRef.current?.lock(false);
         releaseScratchQuitLock.current = null;
       };
       try {
-        editor.lock(true);
-        const saved = await editor.flush();
+        editor?.lock(true);
+        const saved = editor ? await editor.flush() : true;
         if (saved) releaseScratchQuitLock.current = unlock;
         else unlock();
         await api.ackQuitFlush(saved);
@@ -2498,7 +2515,7 @@ export function App() {
   const communityWorkspaceRefreshKey = [
     bootstrap?.workspaceRoot ?? "",
     deployEligibility?.ok ? deployEligibility.appId : "",
-    deployEligibility?.ok ? deployEligibility.projectType : (deployEligibility?.reason ?? "")
+    deployEligibility?.ok ? deployEligibility.projectType : (deployEligibility?.reason ?? ""),
   ].join("|");
   const communityAuthSkipped = communityAuthSkippedVersion >= 0 && isCommunityAuthSkippedForSession();
   const gamesTabDisabled = !communitySession.loggedIn && communityAuthSkipped;
@@ -3232,6 +3249,7 @@ export function App() {
       onWidgetValuesChange={updateWidgetValues}
       onEmulatorConfigChange={acceptWidgetConfig}
       scratchDragging={scratchDragging}
+      scratchRunTarget={scratchSelection?.projectId === bootstrap?.activeProjectId ? scratchSelection?.runTarget : undefined}
       withScratchSave={withScratchSave}
       scratchSpriteHostRef={showScratchEditor ? setScratchSpriteHost : undefined}
     />
@@ -3546,10 +3564,15 @@ export function App() {
           <ScratchEditor
             key={bootstrap?.activeProjectId ?? "no-workspace"}
             readProject={api.readScratchJson}
-            saveProject={saveScratchProject}
-            importAsset={importScratchAsset}
+            saveProject={api.saveScratchJson}
+            changeRunTarget={changeScratchRunTarget}
+            onSelectedRunTarget={setScratchSelection}
+            prepareAsset={api.prepareScratchAsset}
+            readArtwork={api.readScratchArtwork}
+            prepareSprite={api.prepareScratchSprite}
+            saveArtwork={api.exportScratchArtwork}
             onDraggingChange={setScratchDragging}
-            flushRef={scratchFlushRef}
+            attachHandle={attachScratchEditor}
             spriteHost={scratchSpriteHost}
           />
           {emulatorSplitter}
@@ -4053,6 +4076,7 @@ export function App() {
               <DeployPanel
                 active={deployDrawerOpen && deployPaneTab === "deploy"}
                 workspaceIdentity={bootstrap?.workspaceRoot ?? null}
+                scratchWorkspace={deployEligibility?.ok === true && deployEligibility.projectType === "scratch"}
                 showWidgetParams={deployPanelShowsWidgetParams}
                 widgetConfig={widgetConfigs.workspace}
                 widgetValuesByConfig={widgetValuesByConfig}
@@ -4061,6 +4085,7 @@ export function App() {
                 communitySessionVersion={communitySessionVersion + communityAuthSkippedVersion}
                 onCommunitySessionChange={refreshCommunitySession}
                 onAuthRequired={requestDeployCommunityAuth}
+                withScratchSave={withScratchSave}
               />
             </div>
             <div className={cn("flex min-h-0 flex-1 flex-col", deployPaneTab !== "games" && "hidden")}>
@@ -4069,9 +4094,11 @@ export function App() {
                 communitySession={communitySession}
                 communitySessionVersion={communitySessionVersion + communityAuthSkippedVersion}
                 communityWorkspaceRefreshKey={communityWorkspaceRefreshKey}
+                communityTargetRevision={communityTargetRevision}
                 onCommunitySessionChange={refreshCommunitySession}
                 onAuthRequired={requestMyGamesCommunityAuth}
                 onSubmitProgress={handleCommunitySubmitProgress}
+                withScratchSave={withScratchSave}
               />
             </div>
           </div>

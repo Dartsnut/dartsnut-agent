@@ -1,4 +1,5 @@
 import artifact from "./vocabulary.json";
+import { DEFAULT_SCRATCH_RUN_TARGET, SCRATCH_RUN_TARGETS, type ScratchRunTarget } from "./runTarget";
 
 /**
  * The block vocabulary: one generated table (scripts/gen-block-vocabulary.mjs,
@@ -34,6 +35,9 @@ export interface BlockDefinition {
   supported: boolean;
   /** The engine dispatches it. False means the block is a noop on this device. */
   implemented: boolean;
+  widgetInput?: "buttons" | "dart" | "microphone" | "text" | "audio" | "audio-wait";
+  pointerInput?: readonly [input: string, menuOpcode: string];
+  pointerMenu?: boolean;
 }
 
 export interface CategoryColour {
@@ -69,12 +73,14 @@ export function categoryColour(category: string): CategoryColour {
 }
 
 /** Every opcode the palette may offer, sorted so the UI does not reshuffle between loads. */
-export function paletteOpcodes(): string[] {
+export function paletteOpcodes(runTarget: ScratchRunTarget = DEFAULT_SCRATCH_RUN_TARGET): string[] {
+  const widget = SCRATCH_RUN_TARGETS[runTarget].role === "widget";
   // These menus are authored as shadows inside the blocks that own them.
   return Object.keys(blocks)
     .filter((opcode) => blocks[opcode].implemented && blocks[opcode].label.trim() !== ""
       && !opcode.endsWith("menu") && !opcode.startsWith("pen_menu_")
-      && !["sensing_keyoptions", "looks_costume", "looks_backdrops"].includes(opcode))
+      && !["sensing_keyoptions", "looks_costume", "looks_backdrops"].includes(opcode)
+      && !(widget && blocks[opcode].widgetInput))
     .sort();
 }
 

@@ -29,31 +29,71 @@ The Python implementation that loads a Scratch workspace's `.sb3`, executes it, 
 _Avoid_: python runtime (already the managed Python/uv toolchain), scratch-ui, scratch-vm, player
 
 **Scratch editor**:
-The app's own block editor for a Scratch workspace, drawn by the app: it edits scripts, and reads and writes the workspace's `.sb3`.
+The part of the app where authors edit scripts and artwork in a **Scratch workspace**.
 _Avoid_: scratch-ui, scratch-gui, iframe editor, blockly
+
+**Paint editor**:
+The part of the **Scratch editor** for drawing and editing **costumes** and **backdrops** in vector or bitmap mode.
+_Avoid_: costume-only editor, bitmap editor
+
+**Run target**:
+The role and native dimensions selected for preview and deployment. Changing a **Scratch workspace**'s run target leaves its scripts and artwork unchanged.
+_Avoid_: project kind, screen size, sprite target
+
+**Scratch game**:
+An interactive Scratch project with a 128×160 **stage area**, the default **run target** for a standalone `.sb3`. The entire main **panel** accepts dart hits.
+_Avoid_: full-screen widget
+
+**Scratch widget**:
+A silent, display-only Scratch project that starts automatically in its assigned slot. Its standalone **run targets** are 128×128, 128×64 and 64×32.
+_Avoid_: scaled game
 
 **Block vocabulary**:
 The single table of Scratch opcodes — shape, label, argument spec, whether the engine implements it, and which input it needs — that the engine's dispatch, the editor's palette and its **noop marks** are all generated from.
 _Avoid_: block definitions, palette config, opcode list
 
 **Stage**:
-A Scratch project's 480×360 canvas, origin at its centre, x spanning ±240 and y spanning ±180.
+The scene in a Scratch project where sprites move over a **backdrop**. Its origin is at the centre, with x increasing to the right and y increasing upwards.
 _Avoid_: screen, canvas, viewport
 
 **Stage unit**:
-One of the stage's 480×360 coordinate units — the space Scratch scripts, sprite positions and hitboxes are written in. The engine samples at 128×96, where one texel spans 3.75 stage units, so a distance quoted in stage units is 3.75 times the same distance in texels.
+A distance of one native **stage area** pixel along either axis, independent of **emulator** zoom.
 _Avoid_: pixel, stage pixel, point
 
 **Stage area**:
-The 128×96 region at the top of the panel that the stage is painted into, a uniform 3.75:1 reduction preserving the 4:3 aspect. It is the engine's render target, so collision and pixel sampling happen at this size, and it is what a project is authored for — not a preview of a 480×360 canvas. Art thinner than the 3.75 **stage units** one texel spans does not exist on it.
+The rectangular grid of native pixels on which the **stage** is drawn. A 128×160 **stage area** includes the lower-right 64×32 region that the **panel** cannot show.
 _Avoid_: render area, viewport, framebuffer, canvas size
 
+**Sprite**:
+An actor on the **stage** with its own scripts, position, size, direction, rotation style, visibility and **costumes**.
+_Avoid_: costume, image
+
+**Costume**:
+One of a **sprite**'s selectable appearances, with its own artwork and **rotation centre**.
+_Avoid_: sprite, skin
+
+**Rotation centre**:
+The point in a **costume** that sits at the **sprite**'s position on the **stage** and around which the artwork turns. It need not be the middle of the artwork.
+_Avoid_: image centre
+
+**Backdrop**:
+One of the **stage**'s selectable background images.
+_Avoid_: wallpaper, background sprite
+
+**Live artwork update**:
+A change to a **costume** or **backdrop** that appears in the **emulator** without restarting scripts or resetting **sprite** positions or variables.
+_Avoid_: reload, restart
+
+**Bitmap resolution**:
+The number of source bitmap pixels per **stage unit** along each axis at 100% size. A 64×64 **costume** at resolution 2 spans 32×32 **stage units**.
+_Avoid_: stage resolution, zoom
+
 **Panel**:
-The device's 128×160 display: a 128×128 main panel above a 64×32 bottom panel.
+The device's 128×128 main panel and 64×32 bottom panel. In a 128×160 frame, the main panel shows the top 128 rows and the bottom panel shows the left half of the last 32 rows.
 _Avoid_: screen, display, surface
 
 **Emulator**:
-The app's local stand-in for the device: Rust supervises one Python process and polls the framebuffer it publishes.
+The app's local stand-in for the device. Python and Scratch share the same main **panel** pixel scale, so a 128×64 widget occupies half its height.
 _Avoid_: shim, simulator
 
 **pydartsnut ABI**:

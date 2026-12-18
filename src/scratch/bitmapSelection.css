@@ -1,0 +1,59 @@
+.sb-bitmap-selection__commands {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 8px;
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--color-border);
+}
+
+.sb-bitmap-selection {
+  position: absolute;
+  outline: var(--bitmap-ui-px) dashed var(--color-focus-ring-border);
+  box-shadow: 0 0 0 var(--bitmap-ui-px) var(--color-bg-page);
+  pointer-events: none;
+}
+.sb-bitmap-selection:has(button) { pointer-events: auto; cursor: move; }
+.sb-bitmap-selection__handle {
+  position: absolute;
+  width: calc(18 * var(--bitmap-ui-px));
+  height: calc(18 * var(--bitmap-ui-px));
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-primary);
+}
+.sb-bitmap-selection__handle::after {
+  content: "";
+  display: block;
+  width: calc(8 * var(--bitmap-ui-px));
+  height: calc(8 * var(--bitmap-ui-px));
+  margin: auto;
+  box-shadow: 0 0 0 var(--bitmap-ui-px) currentColor;
+  background: var(--color-bg-page);
+}
+.sb-bitmap-selection__handle:focus-visible { outline: calc(2 * var(--bitmap-ui-px)) solid var(--color-focus-ring-border); }
+.sb-bitmap-selection__handle--nw { right: 100%; bottom: 100%; cursor: nwse-resize; }
+.sb-bitmap-selection__handle--ne { left: 100%; bottom: 100%; cursor: nesw-resize; }
+.sb-bitmap-selection__handle--sw { right: 100%; top: 100%; cursor: nesw-resize; }
+.sb-bitmap-selection__handle--se { left: 100%; top: 100%; cursor: nwse-resize; }
+.sb-bitmap-selection__handle--n { left: 50%; bottom: 100%; transform: translateX(-50%); cursor: ns-resize; }
+.sb-bitmap-selection__handle--s { left: 50%; top: 100%; transform: translateX(-50%); cursor: ns-resize; }
+.sb-bitmap-selection__handle--w { right: 100%; top: 50%; transform: translateY(-50%); cursor: ew-resize; }
+.sb-bitmap-selection__handle--e { left: 100%; top: 50%; transform: translateY(-50%); cursor: ew-resize; }
+.sb-bitmap-selection__handle--rotate {
+  left: 50%;
+  bottom: calc(100% + 12 * var(--bitmap-ui-px));
+  transform: translateX(-50%);
+  cursor: grab;
+}
+.sb-bitmap-selection__handle--rotate::after { border-radius: 50%; }
+.sb-bitmap-selection__handle--rotate::before {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  height: calc(12 * var(--bitmap-ui-px));
+  width: var(--bitmap-ui-px);
+  background: currentColor;
+  pointer-events: none;
+}

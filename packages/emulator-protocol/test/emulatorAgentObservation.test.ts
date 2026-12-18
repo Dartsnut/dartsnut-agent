@@ -83,12 +83,67 @@ describe("agent emulator observation helpers", () => {
     expect(observation.display.panels.map((panel) => panel.id)).toEqual(["surface", "main"]);
     expect(observation.display.panels[1]).toMatchObject({
       sourceRect: { x: 0, y: 0, width: 128, height: 64 },
-      hardwareRect: { x: 38, y: 38, width: 512, height: 512 },
+      hardwareRect: { x: 38, y: 38, width: 512, height: 256 },
+      stats: { pixelCount: 8192, nonBlackPixelRatio: 1 },
     });
     expect(observation.frame?.surfacePngBase64).toBe("surface");
     expect(observation.frame?.hardwarePngBase64).toBe("hardware");
     expect(observation.frame?.mainSurfacePngBase64).toBe("main-panel");
     expect(observation.frame?.bottomSurfacePngBase64).toBe("bottom-panel");
     expect(observation.display.panels[1].pngBase64).toBe("main-panel");
+  });
+
+  it.each([
+    {
+      width: 128, height: 128, panels: [
+        { id: "main", sourceRect: { x: 0, y: 0, width: 128, height: 128 },
+          hardwareRect: { x: 38, y: 38, width: 512, height: 512 },
+          stats: { nonBlackPixelCount: 2, nonBlackBounds: { x: 1, y: 1, width: 127, height: 127 } } },
+      ],
+    },
+    {
+      width: 64, height: 32, panels: [
+        { id: "secondary", sourceRect: { x: 0, y: 0, width: 64, height: 32 },
+          hardwareRect: { x: 123, y: 601, width: 342, height: 176 },
+          stats: { nonBlackPixelCount: 2, nonBlackBounds: { x: 1, y: 1, width: 63, height: 31 } } },
+      ],
+    },
+    {
+      width: 128, height: 160, panels: [
+        { id: "main", sourceRect: { x: 0, y: 0, width: 128, height: 128 },
+          hardwareRect: { x: 38, y: 38, width: 512, height: 512 },
+          stats: { nonBlackPixelCount: 2, nonBlackBounds: { x: 1, y: 1, width: 127, height: 127 } } },
+        { id: "secondary", sourceRect: { x: 0, y: 128, width: 64, height: 32 },
+          hardwareRect: { x: 123, y: 601, width: 342, height: 176 },
+          stats: {
+            nonBlackPixelCount: 2,
+            nonBlackBounds: { x: 0, y: 0, width: 64, height: 32 },
+            dominantColors: [
+              { hex: "#000000", count: 2046 }, { hex: "#0000ff", count: 1 }, { hex: "#00ff00", count: 1 },
+            ],
+          } },
+      ],
+    },
+  ])("reports only the visible panels for $width×$height", ({ width, height, panels }) => {
+    const observation = buildEmulatorObservationFromFrame({
+      frame: {
+        width,
+        height,
+        timestampMs: 1,
+        rgbBase64: rgb(width, height, (x, y) => {
+          if (y >= 128 && x >= 64) return [255, 0, 255];
+          if (x === 0 && y === 128) return [0, 255, 0];
+          if (x === 63 && y === 159) return [0, 0, 255];
+          if ((x === 1 && y === 1) || (x === width - 1 && y === Math.min(height - 1, 127))) return [255, 0, 0];
+          return [0, 0, 0];
+        }),
+      },
+      state: { widgetPath: "/tmp/app", running: true, fps: 30, status: "", audioMuted: false, widgetType: "scratch" },
+      logs: [],
+      includePngBase64: false,
+    });
+    expect(observation.display.panels.slice(1)).toMatchObject(panels);
+    expect(observation.display.panels[0].stats.nonBlackPixelCount).toBe(height === 160 ? 2052 : 2);
+    expect(observation.display.mapping).toBe(`${width}x${height}`);
   });
 });

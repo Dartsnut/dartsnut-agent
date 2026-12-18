@@ -19,6 +19,7 @@ pub mod proxy;
 pub mod rig_runtime;
 pub mod runtime;
 pub mod scratch;
+mod scratch_exchange;
 pub mod scratch_project;
 pub mod updates;
 pub mod workspace;
@@ -281,7 +282,11 @@ pub fn run() {
             commands::scratch_flush_ack,
             commands::read_scratch_json_for_editor,
             scratch_project::save_scratch_json,
-            scratch_project::import_scratch_asset,
+            scratch_project::set_scratch_run_target,
+            scratch_project::prepare_scratch_asset,
+            scratch_project::read_scratch_artwork,
+            scratch_exchange::prepare_scratch_sprite,
+            scratch_exchange::export_scratch_artwork,
             desktop_commands::copy_startup_diagnostics,
             desktop_commands::reset_renderer_state,
             desktop_commands::restart_app,

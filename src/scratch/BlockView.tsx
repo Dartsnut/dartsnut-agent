@@ -6,6 +6,7 @@ import { fieldText, inputValue, proccodeOf, stackFrom, substack, uncoveredShadow
 import type { BlockArgument, CategoryColour } from "./vocabulary";
 import { blockDefinition, categoryColour, isNoop, menuLabel, valueConnectionKind } from "./vocabulary";
 import { paletteBlockSpec } from "./paletteDefaults";
+import { NOOP_NOTICE, scriptBlockNotice, widgetMenuChoices, type BlockNotice } from "./blockRestrictions";
 import type { NewBlock } from "./edit";
 import greenFlag from "./media/green-flag.svg";
 import repeatArrow from "./media/repeat.svg";
@@ -66,8 +67,7 @@ export interface BlockEditor {
 
 export const EditorContext = createContext<BlockEditor | null>(null);
 
-export const NOOP_REASON = "The device skips blocks marked noop. They stay in the project.";
-
+export const WidgetSpritesContext = createContext<readonly string[] | null>(null);
 function colourStyle(colour: CategoryColour): React.CSSProperties {
   return {
     "--sb-fill": colour.primary,
@@ -168,10 +168,9 @@ function BlockSurface({
   const editor = useContext(EditorContext);
   const definition = blockDefinition(opcode);
   const custom = block ? proccodeOf(block) : "";
-  // A shadow block is part of the block that owns it — a menu, a number, a
-  // definition's prototype — so it is never executed on its own and saying the
-  // device skips it would be a lie about the block that does run.
-  const noop = isNoop(opcode) && !block?.shadow;
+  const widgetSprites = useContext(WidgetSpritesContext);
+  const notice = id && target && block ? scriptBlockNotice(target, block, widgetSprites !== null)
+    : isNoop(opcode) && !block?.shadow ? NOOP_NOTICE : undefined;
   const colour = categoryColour(definition?.category ?? "more");
   const shape = definition?.shape ?? "stack";
   const lines: BlockLine[] = definition && !custom
@@ -198,7 +197,7 @@ function BlockSurface({
     cBlock ? "sb-block--c" : "",
     inline ? "sb-block--inline" : "",
     block?.shadow ? "sb-block--shadow" : "",
-    noop ? "sb-block--noop" : "",
+    notice === NOOP_NOTICE ? "sb-block--noop" : "",
     id && editor?.carried?.has(id) ? "sb-block--carried" : "",
   ]
     .filter(Boolean)
@@ -206,7 +205,7 @@ function BlockSurface({
 
   let firstRow = true;
   return (
-    <div className={className} style={colourStyle(colour)} title={noop ? NOOP_REASON : undefined} data-opcode={opcode} data-block-id={id ?? undefined}>
+    <div className={className} style={colourStyle(colour)} title={notice?.reason} data-opcode={opcode} data-block-id={id ?? undefined}>
       {lines.map((line, index) => {
         if (line.kind === "mouth") {
           const inputName = line.arg.name ?? "";
@@ -264,7 +263,7 @@ function BlockSurface({
                 activeDrop={activeDrop}
               />
             ))}
-            {head && noop ? <span className="sb-noop">noop</span> : null}
+            {head && notice ? <span className="sb-noop">{notice.label}</span> : null}
             {head && !inline && editor && id ? (
               <button
                 type="button"
@@ -366,6 +365,7 @@ function ArgView({
   activeDrop?: string | null;
 }): ReactNode {
   const editor = useContext(EditorContext);
+  const widgetSprites = useContext(WidgetSpritesContext);
   if (arg.type.startsWith("field_")) {
     const name = arg.name ?? "";
     const text = block ? fieldText(block, name) : "";
@@ -395,7 +395,8 @@ function ArgView({
       const menu = arg.type === "field_variable" ? " sb-field--menu" : "";
       return <span className={`sb-field${menu}${warning}`}>{label}</span>;
     }
-    const options = (arg.options ?? []).filter(
+    const widgetChoices = widgetSprites && block && widgetMenuChoices(block.opcode, widgetSprites);
+    const options = widgetChoices || (arg.options ?? []).filter(
       (option): option is (string | null)[] => Array.isArray(option),
     );
     if (editor && block && blockId && options.length) {
@@ -407,7 +408,9 @@ function ArgView({
             aria-label={name}
             onChange={(event) => editor.setField(blockId, name, event.target.value)}
           >
-            {options.some((option) => option[1] === text) ? null : <option value={text}>{text}</option>}
+            {options.some((option) => option[1] === text) ? null : (
+              <option value={text} disabled={Boolean(widgetChoices)}>{menuLabel(arg.options, text)}</option>
+            )}
             {options.map((option, index) => (
               <option key={index} value={String(option[1] ?? option[0] ?? "")}>
                 {String(option[0] ?? "")}
@@ -511,7 +514,7 @@ function placeholderText(arg: BlockArgument): string {
   return "";
 }
 
-const PALETTE_TARGET: ScratchTarget = { name: "", isStage: false, blocks: {}, data: null, costumes: [], currentCostume: 0 };
+const PALETTE_TARGET: ScratchTarget = { name: "", isStage: false, blocks: {}, data: null, appearances: { entries: [], active: undefined } };
 
 export function PaletteBlock({ opcode, spec = paletteBlockSpec(opcode) }: { opcode: string; spec?: NewBlock }) {
   const { shadows, ...template } = spec;

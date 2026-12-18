@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { scratchPaintFonts } from "./scripts/scratch-paint-fonts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -24,7 +25,8 @@ export default defineConfig({
   },
   plugins: [
     react(),
-    tailwindcss()
+    tailwindcss(),
+    scratchPaintFonts(path.resolve(__dirname, "src-tauri/resources/scratch-engine"))
   ],
   resolve: {
     alias: {

@@ -4,8 +4,10 @@
 //! shared-memory ABI, frame polling, renderer events, and process cleanup.
 
 use base64::Engine;
+use crate::scratch::RunTarget;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::borrow::Cow;
 use std::collections::VecDeque;
 #[cfg(unix)]
 use std::ffi::CString;
@@ -15,14 +17,17 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc as std_mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncBufReadExt, AsyncRead};
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::sync::mpsc;
 use tokio::time::{timeout, MissedTickBehavior};
+
+mod preview_process;
+use preview_process::PreviewProcess;
 
 const PDI_WIDTH: usize = 128;
 const PDI_HEIGHT: usize = 160;
@@ -276,6 +281,8 @@ struct EmulatorState {
     #[serde(skip_serializing_if = "Option::is_none")]
     scratch_setup_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    scratch_run_target: Option<RunTarget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     last_capture_path: Option<String>,
     gif_recording: bool,
     gif_saving: bool,
@@ -294,6 +301,7 @@ impl Default for EmulatorState {
             audio_muted: false,
             last_error: None,
             scratch_setup_error: None,
+            scratch_run_target: None,
             last_capture_path: None,
             gif_recording: false,
             gif_saving: false,
@@ -348,6 +356,7 @@ struct Classification {
     /// The `.sb3` a Scratch workspace runs, kept from the scan that decided the
     /// kind so a launch never reads the archive a second time.
     payload: Option<PathBuf>,
+    scratch_run_target: Option<RunTarget>,
 }
 
 fn classify_workspace(path: &Path) -> Result<Classification, String> {
@@ -365,6 +374,7 @@ fn classify_workspace(path: &Path) -> Result<Classification, String> {
             config: Value::Object(Default::default()),
             app_id,
             payload: Some(payload),
+            scratch_run_target: Some(crate::scratch::read_run_target(path)?),
         });
     }
     let body = fs::read_to_string(path.join("pyproject.toml"))
@@ -410,6 +420,7 @@ fn classify_workspace(path: &Path) -> Result<Classification, String> {
             config: Value::Object(Default::default()),
             app_id: app_id.to_owned(),
             payload: None,
+            scratch_run_target: None,
         });
     }
     let conf: Value = serde_json::from_str(
@@ -423,6 +434,7 @@ fn classify_workspace(path: &Path) -> Result<Classification, String> {
             config: Value::Object(Default::default()),
             app_id: app_id.to_owned(),
             payload: None,
+            scratch_run_target: None,
         });
     }
     if !conf.is_object() || conf.get("size").is_none() || conf.get("fields").is_none() {
@@ -433,6 +445,7 @@ fn classify_workspace(path: &Path) -> Result<Classification, String> {
         config: conf,
         app_id: app_id.to_owned(),
         payload: None,
+        scratch_run_target: None,
     })
 }
 
@@ -495,9 +508,10 @@ async fn resolve_scratch_python(
     crate::runtime::ensure_scratch_engine(runtime, resources, app_data).await
 }
 
-/// Arguments for the Scratch game preview and its desktop control file (ADR-0005).
+/// Scratch previews share desktop controls, but only games attach to the game ABI.
 fn scratch_launch(
     payload: Option<&Path>,
+    target: RunTarget,
     shm: &str,
     data_store: Option<&Path>,
     python: PathBuf,
@@ -512,6 +526,10 @@ fn scratch_launch(
         "--shm".to_owned(),
         shm.to_owned(),
     ];
+    if target.is_widget() {
+        let (width, height) = target.dimensions();
+        args.extend(["--desktop-widget-size".to_owned(), width.to_string(), height.to_string()]);
+    }
     if let Some(path) = data_store {
         args.extend([
             "--data-store".to_owned(),
@@ -700,36 +718,6 @@ fn launch_env(runtime: &crate::runtime::ManagedRuntimePaths) -> Vec<(String, Str
     env.into_iter().collect()
 }
 
-async fn terminate_widget(child: &mut Child) {
-    let pid = child.id();
-    #[cfg(unix)]
-    if let Some(pid) = pid {
-        unsafe {
-            libc::kill(-(pid as libc::pid_t), libc::SIGTERM);
-        }
-    }
-    let exited = timeout(Duration::from_secs(2), child.wait()).await.is_ok();
-    if !exited {
-        #[cfg(unix)]
-        if let Some(pid) = pid {
-            unsafe {
-                libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
-            }
-        }
-        #[cfg(windows)]
-        if let Some(pid) = pid {
-            let mut command = Command::new("taskkill");
-            crate::runtime::configure_child_process(&mut command);
-            let _ = command
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .status()
-                .await;
-        }
-        let _ = child.kill().await;
-        let _ = timeout(Duration::from_secs(2), child.wait()).await;
-    }
-}
-
 struct EmulatorCore {
     workspace_root: PathBuf,
     runtime: crate::runtime::ManagedRuntimePaths,
@@ -749,7 +737,7 @@ struct EmulatorCore {
     /// is an impact, not a dart left on a board, so the same slot can be thrown
     /// again once the engine has had a frame to read it.
     transient_darts: Vec<(Instant, usize)>,
-    child: Option<Child>,
+    preview: Option<PreviewProcess>,
     pdi: SharedMemory,
     pdo: SharedMemory,
     log_tx: mpsc::UnboundedSender<WidgetLog>,
@@ -809,7 +797,7 @@ impl EmulatorCore {
             control: None,
             data_store_path: None,
             transient_darts: Vec::new(),
-            child: None,
+            preview: None,
             pdi,
             pdo,
             log_tx,
@@ -837,8 +825,8 @@ impl EmulatorCore {
     }
 
     fn snapshot(&mut self) -> EmulatorState {
-        if let Some(child) = self.child.as_mut() {
-            if let Ok(Some(status)) = child.try_wait() {
+        if let Some(preview) = self.preview.as_mut() {
+            if let Ok(Some(status)) = preview.child.try_wait() {
                 self.state.running = false;
                 self.state.status = "Widget exited".to_owned();
                 if !status.success()
@@ -856,7 +844,7 @@ impl EmulatorCore {
                             .collect(),
                     );
                 }
-                self.child = None;
+                self.preview = None;
             }
         }
         self.state.clone()
@@ -933,7 +921,7 @@ impl EmulatorCore {
             None
         };
         self.state.scratch_setup_error = None;
-        self.config = Some(classification.config.clone());
+        self.state.scratch_run_target = classification.scratch_run_target;
         self.state.widget_path = Some(path.to_string_lossy().into_owned());
         self.state.widget_id = Some(classification.app_id);
         self.state.widget_type = Some(classification.kind);
@@ -955,6 +943,7 @@ impl EmulatorCore {
                 }
             })
             .unwrap_or_else(|| "capture".to_owned());
+        self.config = Some(classification.config);
         self.state.status.clear();
         Ok(())
     }
@@ -999,9 +988,9 @@ impl EmulatorCore {
         if self.state.gif_recording {
             let _ = self.stop_gif();
         }
-        if let Some(mut child) = self.child.take() {
+        if let Some(preview) = self.preview.take() {
             self.queue_log("Stopping running widget process.", "stdout");
-            terminate_widget(&mut child).await;
+            preview.stop().await;
         }
         self.state.running = false;
         self.state.status = "Widget stopped".to_owned();
@@ -1022,10 +1011,9 @@ impl EmulatorCore {
         launch
     }
 
-    async fn start_widget(&mut self) -> Result<(), String> {
-        let path = self
-            .current_path
-            .clone()
+    async fn start_widget(&mut self, workspace: Option<PathBuf>) -> Result<(), String> {
+        let path = workspace
+            .or_else(|| self.current_path.clone())
             .ok_or_else(|| "No widget path is configured".to_owned())?;
         self.load_config(&path, self.current_params.clone())?;
         // `load_config` has already classified the workspace and resolved its payload.
@@ -1035,7 +1023,7 @@ impl EmulatorCore {
         };
         let params = serde_json::to_string(&self.current_params).map_err(|e| e.to_string())?;
         let seed = std::env::var("DARTSNUT_SCRATCH_SEED").ok();
-        let launch: Result<(PathBuf, Vec<String>), String> = if kind == "scratch" {
+        let launch: Result<(PathBuf, Vec<String>), String> = if let Some(target) = self.state.scratch_run_target {
             let python = match resolve_scratch_python(
                 &self.runtime,
                 &self.scratch_resources,
@@ -1052,6 +1040,7 @@ impl EmulatorCore {
             };
             scratch_launch(
                 self.payload_path.as_deref(),
+                target,
                 &self.pdi.name,
                 self.data_store_path.as_deref(),
                 python,
@@ -1109,40 +1098,28 @@ impl EmulatorCore {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         crate::runtime::configure_child_process(&mut command);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            unsafe {
-                command.as_std_mut().pre_exec(|| {
-                    if libc::setsid() == -1 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-        }
         self.queue_log(
             format!("launch command cwd={} argv={args:?}", path.display()),
             "stdout",
         );
-        let archive_stamp = self.payload_path.as_deref().and_then(ScratchArchiveStamp::read);
-        let mut child = command.spawn().map_err(|e| e.to_string())?;
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        self.spawn_reader(stdout, "stdout");
-        self.spawn_reader(stderr, "stderr");
-        let pid = child.id();
-        self.child = Some(child);
-        self.loaded_scratch_archive = archive_stamp;
-        // The engine boots with its project loaded and its hats silent; the flag
-        // is what runs them, so a start raises it once the process exists.
-        if drives_control_file(kind) {
-            if let Some(control) = self.control.as_mut() {
-                if let Err(error) = control.green_flag() {
-                    self.queue_log(format!("green flag failed: {error}"), "stderr");
-                }
-            }
+        // Replace a previous run's stop/sequence before the new engine can poll.
+        if let Some(control) = self.control.as_mut() {
+            control.green_flag()?;
         }
+        if self.state.scratch_run_target.is_some_and(RunTarget::is_widget) {
+            self.button_state = 0;
+            self.darts = [(-1, -1); 12];
+            self.transient_darts.clear();
+            self.write_button_state()?;
+            self.write_darts()?;
+        }
+        let archive_stamp = self.payload_path.as_deref().and_then(ScratchArchiveStamp::read);
+        let mut preview = PreviewProcess::spawn(&mut command).map_err(|e| e.to_string())?;
+        self.spawn_reader(preview.child.stdout.take(), "stdout");
+        self.spawn_reader(preview.child.stderr.take(), "stderr");
+        let pid = preview.child.id();
+        self.preview = Some(preview);
+        self.loaded_scratch_archive = archive_stamp;
         self.state.running = true;
         self.state.status.clear();
         self.state.last_error = None;
@@ -1242,20 +1219,18 @@ impl EmulatorCore {
                     ),
                     "stdout",
                 );
-                self.start_widget().await
+                let workspace = command.get("path").and_then(Value::as_str).map(PathBuf::from);
+                self.start_widget(workspace).await
             }
+            "set_audio_muted" | "set_button" | "throw_dart" | "remove_dart_at" | "clear_darts"
+                if self.state.scratch_run_target.is_some_and(RunTarget::is_widget) => Ok(()),
             "set_audio_muted" => {
                 let muted = command
                     .get("muted")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let running = self.child.is_some()
-                    && self
-                        .child
-                        .as_mut()
-                        .and_then(|child| child.try_wait().ok())
-                        .flatten()
-                        .is_none();
+                let running = self.preview.as_mut()
+                    .is_some_and(|preview| !matches!(preview.child.try_wait(), Ok(Some(_))));
                 self.state.audio_muted = muted;
                 self.state.status = if muted {
                     "Audio muted"
@@ -1268,7 +1243,7 @@ impl EmulatorCore {
                     "stdout",
                 );
                 if running {
-                    self.start_widget().await
+                    self.start_widget(None).await
                 } else {
                     Ok(())
                 }
@@ -1345,7 +1320,7 @@ impl EmulatorCore {
                     ScratchArchiveStamp::requires_reload(path, self.loaded_scratch_archive.as_ref())
                 }) =>
             {
-                self.start_widget().await
+                self.start_widget(None).await
             }
             "green_flag" => run_control(
                 self.state.widget_type.as_deref().unwrap_or(""),
@@ -1416,51 +1391,24 @@ impl EmulatorCore {
             .ok_or_else(|| "No frame available yet for screenshot capture".to_owned())?;
         let timestamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
         let mut dir = self.capture_dir()?;
-        let (surface, width, height) = resize_rgb(frame, self.frame_width, self.frame_height, zoom);
-        let path = dir.join(format!(
-            "{}_surface_{timestamp}.png",
-            self.capture_base_name
-        ));
-        let hardware = dir.join(format!("{}_{}.png", self.capture_base_name, timestamp));
-        let mockup = build_capture_canvas(
-            frame,
-            self.frame_width,
-            self.frame_height,
-            &self.workspace_root,
+        let mockup = build_capture_canvas(frame, self.frame_width, self.frame_height, &self.workspace_root);
+        let write = |dir: &Path| save_screenshot_images(
+            dir, &self.capture_base_name, &timestamp, (self.frame_width, self.frame_height), zoom, frame, &mockup,
         );
-        if let Err(first_error) = save_rgb_png(&path, &surface, width, height)
-            .and_then(|_| save_rgb_png(&hardware, &mockup, 588, 800))
-        {
-            let fallback = self.workspace_root.join("capture");
-            let _ = fs::remove_file(&path);
-            let _ = fs::remove_file(&hardware);
-            if dir != fallback {
+        let names = match write(&dir) {
+            Ok(names) => names,
+            Err(first_error) => {
+                let fallback = self.workspace_root.join("capture");
+                if dir == fallback {
+                    return Err(first_error);
+                }
                 fs::create_dir_all(&fallback).map_err(|_| first_error.clone())?;
                 dir = fallback;
-                let fallback_surface = dir.join(format!(
-                    "{}_surface_{timestamp}.png",
-                    self.capture_base_name
-                ));
-                let fallback_hardware =
-                    dir.join(format!("{}_{}.png", self.capture_base_name, timestamp));
-                save_rgb_png(&fallback_surface, &surface, width, height)
-                    .and_then(|_| save_rgb_png(&fallback_hardware, &mockup, 588, 800))
-                    .map_err(|_| first_error)?;
-            } else {
-                return Err(first_error);
+                write(&dir).map_err(|_| first_error)?
             }
-        }
-        let path = dir.join(format!(
-            "{}_surface_{timestamp}.png",
-            self.capture_base_name
-        ));
-        let hardware = dir.join(format!("{}_{}.png", self.capture_base_name, timestamp));
+        };
         self.state.last_capture_path = Some(dir.to_string_lossy().into_owned());
-        self.state.status = format!(
-            "Screenshot captured: {}, {}",
-            hardware.file_name().unwrap_or_default().to_string_lossy(),
-            path.file_name().unwrap_or_default().to_string_lossy()
-        );
+        self.state.status = format!("Screenshot captured: {}", names.join(", "));
         Ok(())
     }
 
@@ -1494,9 +1442,11 @@ impl EmulatorCore {
         let elapsed = started.elapsed();
         let target =
             ((elapsed.as_secs_f64() * GIF_FPS as f64).ceil() as usize).clamp(1, GIF_MAX_FRAMES);
-        if let Some(frame) = self.last_frame.clone() {
-            while self.gif_frames.len() < target {
-                self.gif_frames.push(frame.clone());
+        if (self.frame_width, self.frame_height) == (self.gif_width, self.gif_height) {
+            if let Some(frame) = &self.last_frame {
+                while self.gif_frames.len() < target {
+                    self.gif_frames.push(frame.clone());
+                }
             }
         }
         self.state.gif_elapsed_ms = elapsed.as_millis().min(30_000) as u64;
@@ -1529,42 +1479,17 @@ impl EmulatorCore {
         let source_height = self.gif_height;
         let zoom = self.gif_zoom;
         let base_name = self.capture_base_name.clone();
-        let specs = if source_width == 128 && source_height == 160 {
-            vec![("main", 0, 0, 128, 128), ("bottom", 0, 128, 64, 32)]
-        } else {
-            vec![("", 0, 0, source_width, source_height)]
-        };
         let (tx, rx) = std_mpsc::channel();
         let thread = std::thread::spawn(move || {
-            let result = (|| -> Result<Vec<String>, String> {
-                let mut names = Vec::new();
-                for (suffix, x, y, width, height) in specs {
-                    let filename = if suffix.is_empty() {
-                        format!("{}_{}.gif", base_name, timestamp)
-                    } else {
-                        format!("{}_{}_{}.gif", base_name, suffix, timestamp)
-                    };
-                    let path = dir.join(filename);
-                    save_gif(
-                        &path,
-                        &frames,
-                        source_width,
-                        source_height,
-                        x,
-                        y,
-                        width,
-                        height,
-                        zoom,
-                    )?;
-                    names.push(
-                        path.file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned(),
-                    );
-                }
-                Ok(names)
-            })();
+            let result = save_recorded_gifs(
+                &dir,
+                &frames,
+                source_width,
+                source_height,
+                zoom,
+                &base_name,
+                &timestamp,
+            );
             let _ = tx.send(result.map(|names| (names, dir)));
         });
         self.gif_started = None;
@@ -1608,7 +1533,10 @@ impl EmulatorCore {
         }
         let _ = self.pdi.write_byte(0, 2);
         let result = (|| {
-            let (width, height) = dimensions(self.config.as_ref())?;
+            let (width, height) = match self.state.scratch_run_target {
+                Some(target) => target.dimensions(),
+                None => dimensions(self.config.as_ref())?,
+            };
             let length = width
                 .checked_mul(height)
                 .and_then(|v| v.checked_mul(3))
@@ -1637,12 +1565,8 @@ impl EmulatorCore {
             self.stall_started = None;
             self.last_stall_warning = None;
         } else if self.state.running
-            && self
-                .child
-                .as_mut()
-                .and_then(|child| child.try_wait().ok())
-                .flatten()
-                .is_none()
+            && self.preview.as_mut()
+                .is_some_and(|preview| !matches!(preview.child.try_wait(), Ok(Some(_))))
             && self.pdi.byte(0) == Some(1)
         {
             let started = *self.stall_started.get_or_insert_with(Instant::now);
@@ -1686,46 +1610,153 @@ impl EmulatorCore {
     }
 }
 
-fn resize_rgb(source: &[u8], width: usize, height: usize, zoom: u32) -> (Vec<u8>, usize, usize) {
-    let zoom = zoom.max(1) as usize;
+fn resize_rgb(
+    source: &[u8],
+    stride: usize,
+    [x, y, width, height]: [usize; 4],
+    zoom: u32,
+) -> (Cow<'_, [u8]>, usize, usize) {
+    let zoom = zoom as usize;
+    if zoom == 1 && x == 0 && width == stride {
+        let start = y * stride * 3;
+        return (
+            Cow::Borrowed(&source[start..start + width * height * 3]),
+            width,
+            height,
+        );
+    }
     let output_width = width.saturating_mul(zoom);
     let output_height = height.saturating_mul(zoom);
     let mut output = vec![0; output_width.saturating_mul(output_height).saturating_mul(3)];
-    for y in 0..output_height {
-        for x in 0..output_width {
-            let source_x = x / zoom;
-            let source_y = y / zoom;
-            let source_index = (source_y * width + source_x) * 3;
-            let output_index = (y * output_width + x) * 3;
-            if source_index + 3 <= source.len() {
-                output[output_index..output_index + 3]
-                    .copy_from_slice(&source[source_index..source_index + 3]);
-            }
+    for row in 0..output_height {
+        let start = ((y + row / zoom) * stride + x) * 3;
+        for col in 0..output_width {
+            let source_index = start + (col / zoom) * 3;
+            let output_index = (row * output_width + col) * 3;
+            output[output_index..output_index + 3]
+                .copy_from_slice(&source[source_index..source_index + 3]);
         }
     }
-    (output, output_width, output_height)
+    (Cow::Owned(output), output_width, output_height)
 }
 
-fn resize_rgb_exact(
-    source: &[u8],
-    width: usize,
-    height: usize,
-    out_width: usize,
-    out_height: usize,
-) -> Vec<u8> {
-    let mut output = vec![0; out_width.saturating_mul(out_height).saturating_mul(3)];
-    for y in 0..out_height {
-        for x in 0..out_width {
-            let sx = x.saturating_mul(width) / out_width.max(1);
-            let sy = y.saturating_mul(height) / out_height.max(1);
-            let si = (sy * width + sx) * 3;
-            let di = (y * out_width + x) * 3;
-            if si + 3 <= source.len() {
-                output[di..di + 3].copy_from_slice(&source[si..si + 3]);
-            }
+fn save_screenshot_images(
+    dir: &Path,
+    name: &str,
+    timestamp: &str,
+    size: (usize, usize),
+    zoom: u32,
+    frame: &[u8],
+    hardware: &[u8],
+) -> Result<Vec<String>, String> {
+    let (width, height) = size;
+    let mut names = vec![format!("{name}_{timestamp}.png"), format!("{name}_surface_{timestamp}.png")];
+    let write = (|| {
+        save_rgb_png(&dir.join(&names[0]), hardware, CAPTURE_WIDTH, CAPTURE_HEIGHT)?;
+        save_rgb_png(&dir.join(&names[1]), frame, width, height)?;
+        if zoom > 1 {
+            names.push(format!("{name}_presentation_{zoom}x_{timestamp}.png"));
+            let (scaled, width, height) = resize_rgb(frame, width, [0, 0, width, height], zoom);
+            save_rgb_png(&dir.join(&names[2]), &scaled, width, height)?;
+        }
+        Ok(())
+    })();
+    if write.is_err() {
+        for name in &names {
+            let _ = fs::remove_file(dir.join(name));
         }
     }
-    output
+    write.map(|()| names)
+}
+
+const CAPTURE_WIDTH: usize = 588;
+const CAPTURE_HEIGHT: usize = 800;
+
+#[derive(Deserialize)]
+struct PixelRect {
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+}
+
+#[derive(Deserialize)]
+struct PanelCalibration {
+    main: PixelRect,
+    bottom: PixelRect,
+}
+
+static PANEL_CALIBRATION: LazyLock<PanelCalibration> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../packages/emulator-protocol/src/panelCalibration.json"))
+        .expect("valid built-in panel calibration")
+});
+
+struct CapturePanel {
+    source: [usize; 4],
+    hardware: [usize; 4],
+}
+
+fn capture_panels(width: usize, height: usize) -> impl Iterator<Item = CapturePanel> {
+    let game = (width, height) == (128, 160);
+    let calibration = &PANEL_CALIBRATION;
+    let PixelRect { x, y, width: hardware_width, height: hardware_height } = calibration.main;
+    let main = CapturePanel {
+        source: [0, 0, width, if game { 128 } else { height }],
+        hardware: [
+            x, y, hardware_width,
+            if (width, height) == (128, 64) { hardware_height / 2 } else { hardware_height },
+        ],
+    };
+    let bottom = |source_y| {
+        let PixelRect { x, y, width, height } = calibration.bottom;
+        CapturePanel { source: [0, source_y, 64, 32], hardware: [x, y, width, height] }
+    };
+    let (first, second) = match (width, height) {
+        (128, 160) => (main, Some(bottom(128))),
+        (64, 32) => (bottom(0), None),
+        _ => (main, None),
+    };
+    std::iter::once(first).chain(second)
+}
+
+fn blit_capture_panel(canvas: &mut [u8], frame: &[u8], stride: usize, panel: CapturePanel) {
+    let [sx, sy, sw, sh] = panel.source;
+    let [dx, dy, dw, dh] = panel.hardware;
+    for y in 0..dh {
+        // Match the preview's nearest-neighbour pixel centres, rounding exact ties down.
+        let row = sy + ((2 * y + 1) * sh - 1) / (2 * dh);
+        for x in 0..dw {
+            let col = sx + ((2 * x + 1) * sw - 1) / (2 * dw);
+            let from = (row * stride + col) * 3;
+            let to = ((dy + y) * CAPTURE_WIDTH + dx + x) * 3;
+            canvas[to..to + 3].copy_from_slice(&frame[from..from + 3]);
+        }
+    }
+    let darken = |pixel: &mut [u8]| {
+        for channel in pixel {
+            *channel = (u16::from(*channel) * 204 / 255) as u8;
+        }
+    };
+    // The main mockup keeps its calibrated grid even for legacy surfaces.
+    let (columns, rows) = if dw == 512 {
+        (dw / 4, dh / 4)
+    } else {
+        (sw, sh)
+    };
+    for col in 0..columns {
+        let x = dx + (col * dw + columns / 2) / columns;
+        for row in dy..dy + dh {
+            let p = (row * CAPTURE_WIDTH + x) * 3;
+            darken(&mut canvas[p..p + 3]);
+        }
+    }
+    for row in 0..rows {
+        let y = dy + (row * dh + rows / 2) / rows;
+        let p = (y * CAPTURE_WIDTH + dx) * 3;
+        for pixel in canvas[p..p + dw * 3].chunks_exact_mut(3) {
+            darken(pixel);
+        }
+    }
 }
 
 fn blend_rgba_over_rgb(base: &mut [u8], overlay: &[u8]) {
@@ -1739,61 +1770,9 @@ fn blend_rgba_over_rgb(base: &mut [u8], overlay: &[u8]) {
 }
 
 fn build_capture_canvas(frame: &[u8], width: usize, height: usize, workspace: &Path) -> Vec<u8> {
-    let mut canvas = vec![0u8; 588 * 800 * 3];
-    if width == 128 && height == 160 {
-        let (main, _, _) = resize_rgb(&frame[..128 * 128 * 3], 128, 128, 4);
-        blit_rgb(&mut canvas, 588, &main, 512, 512, 38, 38);
-        let bottom_src = &frame[128 * 128 * 3..128 * 160 * 3];
-        let bottom = resize_rgb_exact(bottom_src, 64, 32, 342, 176);
-        blit_rgb(&mut canvas, 588, &bottom, 342, 176, 123, 601);
-    } else {
-        let main = resize_rgb_exact(frame, width, height, 512, 512);
-        blit_rgb(&mut canvas, 588, &main, 512, 512, 38, 38);
-    }
-    // Match legacy capture grid overlay: one line per logical pixel, alpha 20%.
-    for i in 0..=128 {
-        let x = 38 + i * 4;
-        for y in 38..550 {
-            if x < 588 {
-                let p = (y * 588 + x) * 3;
-                for c in 0..3 {
-                    canvas[p + c] = ((canvas[p + c] as u16 * 204) / 255) as u8;
-                }
-            }
-        }
-        let y = 38 + i * 4;
-        if y < 800 {
-            for x in 38..550 {
-                let p = (y * 588 + x) * 3;
-                for c in 0..3 {
-                    canvas[p + c] = ((canvas[p + c] as u16 * 204) / 255) as u8;
-                }
-            }
-        }
-    }
-    if (width == 128 && height == 160) || (width == 64 && height == 32) {
-        for i in 0..=64 {
-            let x = 123 + ((i * 342 + 32) / 64);
-            for y in 601..777 {
-                if x < 588 {
-                    let p = (y * 588 + x) * 3;
-                    for c in 0..3 {
-                        canvas[p + c] = ((canvas[p + c] as u16 * 204) / 255) as u8;
-                    }
-                }
-            }
-        }
-        for i in 0..=32 {
-            let y = 601 + ((i * 176 + 16) / 32);
-            if y < 800 {
-                for x in 123..465 {
-                    let p = (y * 588 + x) * 3;
-                    for c in 0..3 {
-                        canvas[p + c] = ((canvas[p + c] as u16 * 204) / 255) as u8;
-                    }
-                }
-            }
-        }
+    let mut canvas = vec![0u8; CAPTURE_WIDTH * CAPTURE_HEIGHT * 3];
+    for panel in capture_panels(width, height) {
+        blit_capture_panel(&mut canvas, frame, width, panel);
     }
     if let Ok(bytes) = fs::read(workspace.join("PixelDarts.png")) {
         if let Ok(decoder) = png::Decoder::new(std::io::Cursor::new(bytes)).read_info() {
@@ -1804,8 +1783,8 @@ fn build_capture_canvas(frame: &[u8], width: usize, height: usize, workspace: &P
             let mut buf = vec![0; size];
             if let Ok(info) = reader.next_frame(&mut buf) {
                 let overlay = &buf[..info.buffer_size()];
-                if info.width == 588
-                    && info.height == 800
+                if info.width as usize == CAPTURE_WIDTH
+                    && info.height as usize == CAPTURE_HEIGHT
                     && info.color_type == png::ColorType::Rgba
                 {
                     blend_rgba_over_rgb(&mut canvas, overlay);
@@ -1814,24 +1793,6 @@ fn build_capture_canvas(frame: &[u8], width: usize, height: usize, workspace: &P
         }
     }
     canvas
-}
-
-fn blit_rgb(
-    dst: &mut [u8],
-    dst_width: usize,
-    src: &[u8],
-    src_width: usize,
-    src_height: usize,
-    x: usize,
-    y: usize,
-) {
-    for row in 0..src_height {
-        let from = row * src_width * 3;
-        let to = ((y + row) * dst_width + x) * 3;
-        if to + src_width * 3 <= dst.len() && from + src_width * 3 <= src.len() {
-            dst[to..to + src_width * 3].copy_from_slice(&src[from..from + src_width * 3]);
-        }
-    }
 }
 
 fn save_rgb_png(path: &Path, rgb: &[u8], width: usize, height: usize) -> Result<(), String> {
@@ -1881,67 +1842,52 @@ fn gif_frame_durations(frame_count: usize) -> Vec<u16> {
     durations
 }
 
-#[allow(clippy::too_many_arguments)]
-fn gif_scaled_crop(
-    source: &[u8],
+fn save_recorded_gifs(
+    dir: &Path,
+    frames: &[Vec<u8>],
     source_width: usize,
     source_height: usize,
-    crop_x: usize,
-    crop_y: usize,
-    crop_width: usize,
-    crop_height: usize,
     zoom: u32,
-) -> Result<(Vec<u8>, usize, usize), String> {
-    if source.len() < source_width.saturating_mul(source_height).saturating_mul(3)
-        || crop_x.saturating_add(crop_width) > source_width
-        || crop_y.saturating_add(crop_height) > source_height
+    base_name: &str,
+    timestamp: &str,
+) -> Result<Vec<String>, String> {
+    if frames
+        .iter()
+        .any(|frame| frame.len() < source_width * source_height * 3)
     {
         return Err("Invalid GIF frame".to_owned());
     }
-    let mut cropped = vec![0; crop_width.saturating_mul(crop_height).saturating_mul(3)];
-    for y in 0..crop_height {
-        let source_start = ((crop_y + y) * source_width + crop_x) * 3;
-        let target_start = y * crop_width * 3;
-        cropped[target_start..target_start + crop_width * 3]
-            .copy_from_slice(&source[source_start..source_start + crop_width * 3]);
-    }
-    Ok(resize_rgb(&cropped, crop_width, crop_height, zoom))
+    let suffixes = if (source_width, source_height) == (128, 160) {
+        ["_main", "_bottom"]
+    } else {
+        ["", ""]
+    };
+    capture_panels(source_width, source_height)
+        .zip(suffixes)
+        .map(|(panel, suffix)| {
+            let name = format!("{base_name}{suffix}_{timestamp}.gif");
+            save_gif(&dir.join(&name), frames, source_width, panel.source, zoom)?;
+            Ok(name)
+        })
+        .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn save_gif(
     path: &Path,
     frames: &[Vec<u8>],
     source_width: usize,
-    source_height: usize,
-    crop_x: usize,
-    crop_y: usize,
-    crop_width: usize,
-    crop_height: usize,
+    crop: [usize; 4],
     zoom: u32,
 ) -> Result<(), String> {
-    if frames.is_empty() {
+    let Some(first) = frames.first() else {
         return Err("Cannot save an empty GIF recording".to_owned());
-    }
-    let (_, width, height) = resize_rgb(
-        &vec![0; crop_width.saturating_mul(crop_height).saturating_mul(3)],
-        crop_width,
-        crop_height,
-        zoom,
-    );
+    };
+    let width = crop[2] * zoom as usize;
+    let height = crop[3] * zoom as usize;
     if width > u16::MAX as usize || height > u16::MAX as usize {
         return Err("GIF dimensions exceed format limit".to_owned());
     }
-    let (first, _, _) = gif_scaled_crop(
-        &frames[0],
-        source_width,
-        source_height,
-        crop_x,
-        crop_y,
-        crop_width,
-        crop_height,
-        zoom,
-    )?;
+    let (first, _, _) = resize_rgb(first, source_width, crop, 1);
     let mut palette = Vec::<[u8; 3]>::with_capacity(256);
     for pixel in first.chunks_exact(3) {
         let color = [pixel[0], pixel[1], pixel[2]];
@@ -1965,16 +1911,7 @@ fn save_gif(
     output.extend_from_slice(&[0x03, 0x01, 0x00, 0x00, 0x00]);
     let durations = gif_frame_durations(frames.len());
     for (frame_index, source) in frames.iter().enumerate() {
-        let (scaled, _, _) = gif_scaled_crop(
-            source,
-            source_width,
-            source_height,
-            crop_x,
-            crop_y,
-            crop_width,
-            crop_height,
-            zoom,
-        )?;
+        let (scaled, _, _) = resize_rgb(source, source_width, crop, zoom);
         let indices: Vec<u8> = scaled
             .chunks_exact(3)
             .map(|pixel| {
@@ -1995,6 +1932,7 @@ fn save_gif(
         output.extend_from_slice(&durations[frame_index].to_le_bytes());
         output.extend_from_slice(&[0x00, 0x00]);
         output.push(0x2c);
+        output.extend_from_slice(&[0; 4]); // Image left and top offsets.
         output.extend_from_slice(&(width as u16).to_le_bytes());
         output.extend_from_slice(&(height as u16).to_le_bytes());
         output.push(0);
@@ -2169,7 +2107,10 @@ impl EmulatorRuntime {
         allowed: Option<&Path>,
         mut command: Value,
     ) -> Result<(), String> {
-        if command.get("type").and_then(Value::as_str) == Some("set_path") {
+        let kind = command.get("type").and_then(Value::as_str);
+        if kind == Some("set_path")
+            || (kind == Some("reload_widget") && command.get("path").is_some())
+        {
             let raw = command.get("path").and_then(Value::as_str).unwrap_or("");
             let resolved = Self::validate_path(app, allowed, raw)?;
             command["path"] = Value::String(resolved.to_string_lossy().into_owned());
@@ -2216,6 +2157,103 @@ impl EmulatorRuntime {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    const BLACK: [u8; 3] = [0, 0, 0];
+    const RED: [u8; 3] = [255, 0, 0];
+    const GREEN: [u8; 3] = [0, 255, 0];
+    const BLUE: [u8; 3] = [0, 0, 255];
+    const MAGENTA: [u8; 3] = [255, 0, 255];
+
+    fn marked_frame(width: usize, height: usize) -> Vec<u8> {
+        (0..height)
+            .flat_map(|y| (0..width).flat_map(move |x| match (x, y) {
+                (64.., 128..) => MAGENTA,
+                (1, 4) => RED,
+                (127, 63 | 127) => RED,
+                (1, 129) => GREEN,
+                (60, 158) => BLUE,
+                (_, 6) => GREEN,
+                _ => BLACK,
+            }))
+            .collect()
+    }
+
+    fn pixel(rgb: &[u8], stride: usize, x: usize, y: usize) -> [u8; 3] {
+        let start = (y * stride + x) * 3;
+        rgb[start..start + 3].try_into().unwrap()
+    }
+
+    #[test]
+    fn capture_hardware_places_native_panels() {
+        let dir = std::env::temp_dir().join(format!("dartsnut-overlay-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        for (width, height) in [(128, 64), (128, 128), (64, 32), (128, 160)] {
+            let frame = marked_frame(width, height);
+            let capture = build_capture_canvas(&frame, width, height, &dir);
+            let at = |x, y| pixel(&capture, 588, x, y);
+            assert_eq!(at(44, 56), if width == 128 { RED } else { BLACK });
+            assert_eq!(at(44, 48), BLACK, "do not double the marker's y coordinate");
+            assert_eq!(at(44, 64), if width == 128 { GREEN } else { BLACK });
+            assert_eq!(at(548, 292), if width == 128 { RED } else { BLACK });
+            assert_eq!(at(548, 548), if height >= 128 { RED } else { BLACK });
+            assert_eq!(at(130, 625), if width == 64 { RED } else { BLACK });
+            assert_eq!(at(130, 609), if height == 160 { GREEN } else { BLACK });
+            assert_eq!(at(448, 767), if height == 160 { BLUE } else { BLACK });
+            assert_eq!(at(448, 771), if height == 160 { BLUE } else { BLACK });
+            assert!(!capture.chunks_exact(3).any(|p| p[0] != 0 && p[2] != 0));
+        }
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn capture_raw_surface_keeps_hidden_footer() {
+        let dir = std::env::temp_dir().join(format!("dartsnut-png-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        for (width, height) in [(128, 64), (128, 128), (64, 32), (128, 160)] {
+            let frame = marked_frame(width, height);
+            let hardware = build_capture_canvas(&frame, width, height, &dir);
+            save_screenshot_images(&dir, "game", "now", (width, height), 2, &frame, &hardware).unwrap();
+            let png = |name| png::Decoder::new(io::BufReader::new(fs::File::open(dir.join(name)).unwrap())).read_info().unwrap();
+            let mut raw = png("game_surface_now.png");
+            assert_eq!((raw.info().width, raw.info().height), (width as u32, height as u32));
+            let mut pixels = vec![0; frame.len()];
+            raw.next_frame(&mut pixels).unwrap();
+            assert_eq!(pixels, frame, "the native file retains every source pixel");
+            let presentation = png("game_presentation_2x_now.png");
+            assert_eq!((presentation.info().width, presentation.info().height), (2 * width as u32, 2 * height as u32));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn capture_gif_writes_native_panel_rectangles() {
+        let dir = std::env::temp_dir().join(format!("dartsnut-gif-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        for (width, height, expected) in [
+            (128, 64, &[(256, 128)][..]),
+            (128, 128, &[(256, 256)][..]),
+            (64, 32, &[(128, 64)][..]),
+            (128, 160, &[(256, 256), (128, 64)][..]),
+        ] {
+            let frame = marked_frame(width, height);
+            let names =
+                save_recorded_gifs(&dir, &[frame], width, height, 2, "frame", "test").unwrap();
+            assert_eq!(names.len(), expected.len());
+            for (name, &(w, h)) in names.iter().zip(expected) {
+                let bytes = fs::read(dir.join(name)).unwrap();
+                let dims = |offset| u16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
+                assert_eq!((dims(6), dims(8)), (w, h));
+                let descriptor = bytes
+                    .windows(5)
+                    .position(|v| v == [0, 0, 0x2c, 0, 0])
+                    .unwrap()
+                    + 2;
+                assert_eq!((dims(descriptor + 1), dims(descriptor + 3)), (0, 0));
+                assert_eq!((dims(descriptor + 5), dims(descriptor + 7)), (w, h));
+            }
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
 
     /// The renderer's `EmulatorCommand` union is the source of truth; this test
     /// exists because a command that the engine handles but this list refuses is
@@ -2466,6 +2504,7 @@ mod tests {
         let python = PathBuf::from("/engine/python");
         let (program, args) = scratch_launch(
             Some(Path::new("/ws/tracer/game.sb3")),
+            RunTarget::Game,
             "pdi_0123456789abcdef0123",
             Some(Path::new("/ws/user/guest/game")),
             python.clone(),
@@ -2488,6 +2527,86 @@ mod tests {
                 "7",
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "needs DARTSNUT_TEST_SCRATCH_PYTHON pointing to an installed candidate wheel"]
+    async fn scratch_run_target_changes_place_real_preview_frames() {
+        let python = PathBuf::from(std::env::var_os("DARTSNUT_TEST_SCRATCH_PYTHON").unwrap());
+        let root = std::env::temp_dir().join(format!("dartsnut-native-targets-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let payload = root.join("panels.sb3");
+        let archive = {
+            let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            let options = zip::write::SimpleFileOptions::default();
+            writer.start_file("project.json", options).unwrap();
+            writer.write_all(br#"{"targets":[{"name":"Stage","isStage":true,"costumes":[{"name":"Panels","md5ext":"panels.svg","rotationCenterX":64,"rotationCenterY":80}]}]}"#).unwrap();
+            writer.start_file("panels.svg", options).unwrap();
+            writer.write_all(br##"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="160"><rect width="128" height="160" fill="#ff0000"/><rect x="32" y="64" width="1" height="1" fill="#00ff00"/><rect x="1" y="129" width="1" height="1" fill="#0000ff"/></svg>"##).unwrap();
+            writer.finish().unwrap().into_inner()
+        };
+        fs::write(&payload, &archive).unwrap();
+
+        // The SDK's fixed input segment name must not touch a live emulator.
+        let input = SharedMemory::create(unique_pdi_name(), PDO_SIZE).unwrap();
+        input.write_bytes(1, &[255; 48]).unwrap();
+        fs::write(root.join("sitecustomize.py"), r#"import os
+from multiprocessing import shared_memory
+class SharedMemory(shared_memory.SharedMemory):
+    def __init__(self, name=None, *args, **kwargs):
+        super().__init__(os.environ["TEST_INPUT_SHM"] if name == "pdoshm" else name, *args, **kwargs)
+shared_memory.SharedMemory = SharedMemory
+"#).unwrap();
+
+        for (i, (target, width, height)) in [
+            (RunTarget::Game, 128, 160),
+            (RunTarget::Widget128x128, 128, 128),
+            (RunTarget::Widget128x64, 128, 64),
+            (RunTarget::Widget64x32, 64, 32),
+            (RunTarget::Game, 128, 160),
+        ].into_iter().enumerate() {
+            if i != 0 {
+                crate::scratch::write_run_target(&root, target).unwrap();
+            }
+            let classification = classify_workspace(&root).unwrap();
+            let selected = classification.scratch_run_target.unwrap();
+            assert_eq!(selected.dimensions(), (width, height));
+            let display = SharedMemory::create(unique_pdi_name(), PDI_SIZE).unwrap();
+            display.write_byte(0, 1).unwrap();
+            let (program, args) = scratch_launch(classification.payload.as_deref(), selected,
+                &display.name, Some(&root), python.clone(), None).unwrap();
+            crate::control_file::ControlFile::new(&root).green_flag().unwrap();
+            let mut process = PreviewProcess::spawn(Command::new(program).args(args).current_dir(&root)
+                .env("PYTHONPATH", &root).env("TEST_INPUT_SHM", &input.name)
+                .env("DARTSNUT_CONTROLLER_MODE", "off").env("SDL_AUDIODRIVER", "dummy")).unwrap();
+            timeout(Duration::from_secs(3), async {
+                while display.byte(0) != Some(0) {
+                    assert!(process.child.try_wait().unwrap().is_none(), "Scratch quit before publishing");
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }).await.expect("Scratch never published a frame");
+            display.write_byte(0, 2).unwrap();
+            let rgb = display.read(1, width * height * 3).unwrap();
+            let rendered = build_capture_canvas(rgb, width, height, &root);
+            let at = |x, y| pixel(&rendered, 588, x, y);
+            assert_eq!(at(40, 40), match target {
+                RunTarget::Widget64x32 => BLACK,
+                _ => RED,
+            });
+            assert_eq!(at(40, 548), if height >= 128 { RED } else { BLACK });
+            assert_eq!(at(130, 609), match target {
+                RunTarget::Game => BLUE,
+                RunTarget::Widget64x32 => RED,
+                _ => BLACK,
+            });
+            if target == RunTarget::Widget64x32 {
+                assert_eq!(pixel(rgb, width, 0, 0), GREEN);
+            }
+            process.stop().await;
+            assert_eq!(fs::read(&payload).unwrap(), archive);
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]

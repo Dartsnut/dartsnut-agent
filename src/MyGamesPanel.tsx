@@ -13,6 +13,7 @@ import type {
 import {
   communityProjectMatchesWorkspace,
   communityVersionState,
+  communityWidgetSizeMatchesWorkspace,
   hasBlockingCommunityVersion,
   hasCommunityVersionNumber
 } from "@dartsnut/desktop-contracts";
@@ -24,6 +25,7 @@ import {
   type CommunityApiFailure
 } from "./CommunityErrorSnackbar";
 import { cn } from "./cn";
+import { defaultForm, emptyWorkspace, refreshCommunityDraft, type PublishForm } from "./communityDraft";
 import { mergeCommunityVersionHistory, isSameCommunityVersion } from "./communityVersionHistory";
 import { tauriClient } from "./lib/tauriClient";
 
@@ -32,9 +34,11 @@ export type MyGamesPanelProps = {
   communitySession: CommunitySessionInfo;
   communitySessionVersion: number;
   communityWorkspaceRefreshKey: string;
+  communityTargetRevision: number;
   onCommunitySessionChange: () => Promise<void>;
   onAuthRequired: () => void;
   onSubmitProgress: (progress: CommunitySubmitProgress | null) => void;
+  withScratchSave: <T>(action: () => Promise<T>) => Promise<T | null>;
 };
 
 type Screen = "portfolio" | "project" | "submit";
@@ -46,49 +50,11 @@ type StagedImage = {
   existingUrl?: string;
 };
 
-type PublishForm = {
-  appName: string;
-  appId: string;
-  categoryId: string;
-  minPersonal: string;
-  maxPersonal: string;
-  controlValues: string[];
-  widgetSize: string;
-  version: string;
-  description: string;
-  fields: string;
-};
-
 type ApiErrorSnackbarState = { message: string; detail?: string };
 type VersionConflictState = { currentVersion: string; nextVersion: string };
 
-const emptyWorkspace: CommunityWorkspaceDefaults = {
-  eligible: false,
-  appId: "",
-  projectType: null,
-  appName: "",
-  version: "",
-  description: "",
-  widgetSize: ""
-};
-
 const inputClass = "ui-input h-10 min-h-10 w-full px-3 py-0 leading-none";
 const textAreaClass = "ui-input min-h-24 w-full resize-none px-3 py-2 leading-relaxed";
-
-function defaultForm(workspace: CommunityWorkspaceDefaults = emptyWorkspace): PublishForm {
-  return {
-    appName: workspace.appName || workspace.appId || "",
-    appId: workspace.appId || "",
-    categoryId: "",
-    minPersonal: "",
-    maxPersonal: "",
-    controlValues: [],
-    widgetSize: workspace.widgetSize || "",
-    version: workspace.version || "1.0.0",
-    description: workspace.description || "",
-    fields: ""
-  };
-}
 
 function projectKey(project: Pick<CommunityAppSummary, "projectType" | "id">): string {
   return `${project.projectType}:${String(project.id)}`;
@@ -142,14 +108,17 @@ export const MyGamesPanel = memo(function MyGamesPanel({
   communitySession,
   communitySessionVersion,
   communityWorkspaceRefreshKey,
+  communityTargetRevision,
   onCommunitySessionChange,
   onAuthRequired,
-  onSubmitProgress
+  onSubmitProgress,
+  withScratchSave
 }: MyGamesPanelProps) {
   const api = tauriClient;
   const stagedImagesRef = useRef<{ icon: StagedImage | null; previews: StagedImage[] }>({ icon: null, previews: [] });
   const optimisticVersionsRef = useRef(new Map<string, CommunityVersionSummary[]>());
   const lastWorkspaceRefreshKeyRef = useRef(communityWorkspaceRefreshKey);
+  const publishOptionsRequestRef = useRef(0);
 
   const [screen, setScreen] = useState<Screen>("portfolio");
   const [apps, setApps] = useState<CommunityAppSummary[]>([]);
@@ -203,12 +172,20 @@ export const MyGamesPanel = memo(function MyGamesPanel({
   }, [apps, currentWorkspaceProject]);
 
   const submissionProject = screen === "submit" ? selectedProject : null;
-  const submissionType = submissionProject?.projectType || workspace.projectType;
-  const isNewProject = !submissionProject;
+  const submissionType = workspace.projectType ?? submissionProject?.projectType ?? null;
+  const isNewProject = selectedProjectKey === null;
   const isWidget = submissionType === "widget";
+  const isScratch = Boolean(workspace.scratchRunTarget);
+  const usesSelectedWidgetSize = isScratch && isWidget;
+  const widgetSize = usesSelectedWidgetSize ? workspace.widgetSize : form.widgetSize;
   const categories = isWidget ? widgetCategories : gameCategories;
   const controls = isWidget ? widgetControls : gameControls;
   const workspaceMatchesSelection = communityProjectMatchesWorkspace(selectedProject, workspace);
+  const widgetSizeMismatch = selectedProject && workspaceMatchesSelection &&
+    !communityWidgetSizeMatchesWorkspace(selectedProject, workspace);
+  const widgetSizeMismatchMessage = selectedProject?.widgetSize
+    ? `Choose the listing’s ${selectedProject.widgetSize} run target in the Scratch editor to submit a version.`
+    : "Refresh the portfolio to check this widget listing’s size before submitting.";
   const blockingVersion = hasBlockingCommunityVersion(versions);
   const duplicateVersion = hasCommunityVersionNumber(versions, form.version);
 
@@ -259,7 +236,13 @@ export const MyGamesPanel = memo(function MyGamesPanel({
   }, [api, surfaceApiFailure]);
 
   const loadPublishOptions = useCallback(async () => {
-    if (!active || !api.communityGetPublishOptions || (!communitySession.loggedIn && isCommunityAuthSkippedForSession())) {
+    const request = ++publishOptionsRequestRef.current;
+    if (!active) {
+      setLoading(false);
+      return;
+    }
+    if (!api.communityGetPublishOptions || (!communitySession.loggedIn && isCommunityAuthSkippedForSession())) {
+      setLoading(false);
       setApps([]);
       setWorkspace(emptyWorkspace);
       setSelectedProjectKey(null);
@@ -269,14 +252,15 @@ export const MyGamesPanel = memo(function MyGamesPanel({
     setError(null);
     try {
       const res = await api.communityGetPublishOptions();
+      if (request !== publishOptionsRequestRef.current) return;
       if (!res.ok) {
         setApps([]);
+        setWorkspace(emptyWorkspace);
         if (isCommunityAuthFailure(res)) await surfaceApiFailure(res);
         else await surfaceApiFailure(res, "Failed to load community projects.");
         return;
       }
       const nextApps = [...res.games, ...res.widgets];
-      const currentProject = nextApps.find((project) => communityProjectMatchesWorkspace(project, res.workspace)) || null;
       setApps(nextApps);
       setWorkspace(res.workspace);
       setGameCategories(res.gameCategories);
@@ -284,38 +268,24 @@ export const MyGamesPanel = memo(function MyGamesPanel({
       setGameControls(res.gameControls);
       setWidgetControls(res.widgetControls);
       setWidgetSizes(res.widgetSizes);
-      setSelectedProjectKey((current) => {
-        if (current && nextApps.some((project) => projectKey(project) === current)) return current;
-        return currentProject ? projectKey(currentProject) : null;
-      });
-      setForm((current) => {
-        const base = defaultForm(res.workspace);
-        const projectType = res.workspace.projectType;
-        const nextCategories = projectType === "widget" ? res.widgetCategories : res.gameCategories;
-        const nextControls = projectType === "widget" ? res.widgetControls : res.gameControls;
-        const sameWorkspace = current.appId === base.appId;
-        return {
-          ...(sameWorkspace ? current : base),
-          appName: sameWorkspace ? current.appName : base.appName,
-          appId: base.appId,
-          version: sameWorkspace ? current.version : base.version,
-          description: sameWorkspace ? current.description : base.description,
-          categoryId: current.categoryId || String(nextCategories[0]?.id || ""),
-          controlValues: current.controlValues.length ? current.controlValues : nextControls[0]?.value ? [nextControls[0].value] : [],
-          widgetSize: current.widgetSize || base.widgetSize || String(res.widgetSizes[0]?.value || "")
-        };
-      });
+      const widget = res.workspace.projectType === "widget";
+      setForm((current) => refreshCommunityDraft(
+        current, res.workspace, widget ? res.widgetCategories : res.gameCategories,
+        widget ? res.widgetControls : res.gameControls, res.widgetSizes,
+      ));
     } catch (cause) {
+      if (request !== publishOptionsRequestRef.current) return;
       setApps([]);
+      setWorkspace(emptyWorkspace);
       setApiErrorSnackbar({ message: cause instanceof Error ? cause.message : String(cause) });
     } finally {
-      setLoading(false);
+      if (request === publishOptionsRequestRef.current) setLoading(false);
     }
   }, [active, api, communitySession.loggedIn, surfaceApiFailure]);
 
   useEffect(() => {
     void loadPublishOptions();
-  }, [loadPublishOptions, communitySessionVersion, communityWorkspaceRefreshKey]);
+  }, [loadPublishOptions, communitySessionVersion, communityWorkspaceRefreshKey, communityTargetRevision]);
 
   useEffect(() => {
     if (lastWorkspaceRefreshKeyRef.current === communityWorkspaceRefreshKey) return;
@@ -324,8 +294,10 @@ export const MyGamesPanel = memo(function MyGamesPanel({
     previews.forEach(revokeStaged);
     setIcon(null);
     setPreviews([]);
+    setWorkspace(emptyWorkspace);
     setForm(defaultForm());
     setScreen("portfolio");
+    setSelectedProjectKey(null);
     setError(null);
     setNotice(null);
     setApiErrorSnackbar(null);
@@ -398,7 +370,7 @@ export const MyGamesPanel = memo(function MyGamesPanel({
   }
 
   function openVersionSubmission(): void {
-    if (!selectedProject || !workspaceMatchesSelection) return;
+    if (!selectedProject || !workspaceMatchesSelection || widgetSizeMismatch) return;
     setVersionConflict(null);
     setVersionUpdateError(null);
     const previousVersion = versions.find((version) => version.preview.length > 0) || null;
@@ -418,21 +390,26 @@ export const MyGamesPanel = memo(function MyGamesPanel({
   }
 
   const submitDisabledReason = useMemo(() => {
+    if (loading) return "Loading workspace submission options…";
     if (!workspace.eligible || !submissionType) return "Open a valid game or widget workspace first.";
     if (!isNewProject && !communityProjectMatchesWorkspace(submissionProject, workspace)) return "Open this project’s workspace to submit a version.";
+    if (!isNewProject && widgetSizeMismatch) return widgetSizeMismatchMessage;
+    if (!isNewProject && versionsLoading) return "Loading version history…";
     if (!isNewProject && blockingVersion) return "Withdraw the current draft or review before submitting another version.";
     if (!isNewProject && duplicateVersion) return `Version ${form.version.trim()} already exists. Choose a new version before submitting.`;
-    if (!form.version.trim()) return "Set a version in conf.json.";
+    if (!form.version.trim()) return isScratch ? "Enter a release version." : "Set a version in conf.json.";
     if (!form.description.trim()) return "Add release notes.";
     if (!previews.length) return "Add at least one preview image.";
     if (isNewProject && (!form.appName.trim() || !form.appId.trim() || !form.categoryId.trim())) return "Complete the project details.";
     if (isNewProject && !form.controlValues.length) return "Choose at least one control type.";
-    if (isNewProject && isWidget && !form.widgetSize.trim()) return "Choose a widget size.";
+    if (isNewProject && usesSelectedWidgetSize && !widgetSizes.some((size) => size.value === widgetSize)) return "Community does not offer the selected Scratch widget size.";
+    if (isNewProject && isWidget && !widgetSize.trim()) return "Choose a widget size.";
     if (isNewProject && !icon) return "Choose a project icon.";
     return null;
-  }, [blockingVersion, duplicateVersion, form, icon, isNewProject, isWidget, previews.length, submissionProject, submissionType, workspace]);
+  }, [blockingVersion, duplicateVersion, form, icon, isNewProject, isScratch, isWidget, loading, previews.length, submissionProject, submissionType, usesSelectedWidgetSize, versionsLoading, widgetSize, widgetSizeMismatch, widgetSizeMismatchMessage, widgetSizes, workspace]);
 
   async function submitForReview(): Promise<void> {
+    if (submitting) return;
     setError(null);
     setNotice(null);
     if (submitDisabledReason || !submissionType) {
@@ -447,9 +424,9 @@ export const MyGamesPanel = memo(function MyGamesPanel({
     }
 
     setSubmitting(true);
-    let targetProject = submissionProject;
     const progress = (stage: CommunitySubmitProgress["stage"], message: string) => onSubmitProgress({ stage, message });
-    try {
+    const submitSavedWorkspace = async () => {
+      let targetProject = submissionProject;
       if (!targetProject) {
         progress("creating", "Uploading project icon...");
         const mainCover = icon ? await uploadImage(icon) : null;
@@ -464,7 +441,7 @@ export const MyGamesPanel = memo(function MyGamesPanel({
           minPersonal: isWidget ? null : minPersonal,
           maxPersonal: isWidget ? null : maxPersonal,
           control: form.controlValues,
-          widgetSize: isWidget ? form.widgetSize : undefined
+          widgetSize: isWidget ? widgetSize : undefined
         });
         if (!create.ok) {
           await surfaceApiFailure(create, `Failed to register ${projectLabel(submissionType).toLowerCase()} project.`);
@@ -482,16 +459,20 @@ export const MyGamesPanel = memo(function MyGamesPanel({
         return;
       }
 
+      progress("packaging", isScratch ? "Packaging the saved Scratch project..." : "Packaging the open workspace...");
       const submit = await api.communitySubmitAppVersion({
         projectType: submissionType,
         appSystemId: targetProject.id,
+        scratchRunTarget: workspace.scratchRunTarget,
         version: form.version.trim(),
         description: form.description.trim(),
-        fields: form.fields.trim(),
+        fields: usesSelectedWidgetSize ? "" : form.fields.trim(),
         preview: previewUrls.filter((url): url is string => Boolean(url))
       });
       if (!submit.ok) {
-        await surfaceApiFailure(submit, `Failed to submit ${projectLabel(submissionType).toLowerCase()} version for review.`);
+        await surfaceApiFailure(submit, submit.code === "package_failed"
+          ? submit.message
+          : `Failed to submit ${projectLabel(submissionType).toLowerCase()} version for review.`);
         return;
       }
 
@@ -533,6 +514,13 @@ export const MyGamesPanel = memo(function MyGamesPanel({
         await loadPublishOptions();
         await loadVersions(completedProject);
       })();
+    };
+    try {
+      if (await withScratchSave(submitSavedWorkspace) === null) {
+        setError("Submission stopped. Save your edits or finish the current workspace action, then try again.");
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       onSubmitProgress(null);
       setSubmitting(false);
@@ -582,7 +570,9 @@ export const MyGamesPanel = memo(function MyGamesPanel({
         await surfaceApiFailure(res, `Failed to withdraw version ${withdrawTarget.version}.`);
         return;
       }
-      setNotice(`Version ${withdrawTarget.version} withdrawn. Bump the version in conf.json before submitting again.`);
+      setNotice(`Version ${withdrawTarget.version} withdrawn. ${isScratch
+        ? "Enter a new version before submitting again."
+        : "Bump the version in conf.json before submitting again."}`);
       setWithdrawTarget(null);
       await loadVersions(selectedProject);
     } finally {
@@ -655,8 +645,10 @@ export const MyGamesPanel = memo(function MyGamesPanel({
                   </h3>
                   <p className="mt-1 text-xs text-[var(--color-text-subtle)]">
                     {workspace.eligible
-                      ? `${projectLabel(workspace.projectType)} · ${workspace.appId} · v${workspace.version || "unset"}`
-                      : "Open a project with a valid pyproject.toml to submit it."}
+                      ? `${projectLabel(workspace.projectType)} · ${workspace.appId}${workspace.scratchRunTarget
+                          ? ` · ${workspace.scratchRunTarget.replace("x", "×")}`
+                          : ` · v${workspace.version || "unset"}`}`
+                      : "Open a valid Python or Scratch workspace to submit it."}
                   </p>
                 </div>
                 {workspace.eligible ? <span className="community-workspace-pulse" aria-hidden /> : null}
@@ -666,6 +658,7 @@ export const MyGamesPanel = memo(function MyGamesPanel({
                   type="button"
                   className="ui-btn-primary mt-3 min-h-10 w-full px-3 text-[13px]"
                   onClick={() => currentWorkspaceProject ? openProject(currentWorkspaceProject) : openNewProjectSubmission()}
+                  disabled={loading}
                 >
                   {currentWorkspaceProject ? "Manage this project" : "Submit this workspace"}
                 </button>
@@ -726,7 +719,10 @@ export const MyGamesPanel = memo(function MyGamesPanel({
               <div className="min-w-0 flex-1">
                 <p className="truncate font-[family-name:var(--font-mono)] text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-hint)]">{selectedProject.appId}</p>
                 <p className="mt-1 text-xs leading-relaxed text-[var(--color-text-subtle)]">
-                  {workspaceMatchesSelection ? `Open workspace · v${workspace.version || "unset"}` : "Open this project’s workspace to upload another version."}
+                  {widgetSizeMismatch ? widgetSizeMismatchMessage
+                    : workspaceMatchesSelection
+                      ? isScratch ? `Open workspace · ${workspace.scratchRunTarget?.replace("x", "×")}` : `Open workspace · v${workspace.version || "unset"}`
+                      : "Open this project’s workspace to upload another version."}
                 </p>
               </div>
             </section>
@@ -735,7 +731,7 @@ export const MyGamesPanel = memo(function MyGamesPanel({
               <button
                 type="button"
                 className="ui-btn-primary mt-3 min-h-10 w-full px-3 text-[13px]"
-                disabled={versionsLoading || blockingVersion}
+                disabled={loading || versionsLoading || blockingVersion || Boolean(widgetSizeMismatch)}
                 onClick={openVersionSubmission}
               >
                 {blockingVersion ? "Submission already active" : "Submit new version"}
@@ -805,7 +801,11 @@ export const MyGamesPanel = memo(function MyGamesPanel({
                   <label className="col-span-2 flex flex-col gap-1 text-xs text-[var(--color-text-subtle)]">Project ID<input className={inputClass} value={form.appId} disabled /></label>
                   <label className="flex flex-col gap-1 text-xs text-[var(--color-text-subtle)]">Category<select className={inputClass} value={form.categoryId} onChange={(event) => setForm((current) => ({ ...current, categoryId: event.target.value }))}><option value="">Select</option>{categories.map((category) => <option key={String(category.id)} value={String(category.id)}>{category.name}</option>)}</select></label>
                   {isWidget ? (
-                    <label className="flex flex-col gap-1 text-xs text-[var(--color-text-subtle)]">Size<select className={inputClass} value={form.widgetSize} onChange={(event) => setForm((current) => ({ ...current, widgetSize: event.target.value }))}><option value="">Select</option>{widgetSizes.map((size) => <option key={size.value} value={size.value}>{size.label}</option>)}</select></label>
+                    <label className="flex flex-col gap-1 text-xs text-[var(--color-text-subtle)]">Size{usesSelectedWidgetSize ? (
+                      <input className={inputClass} value={widgetSize.replace("x", "×")} readOnly />
+                    ) : (
+                      <select className={inputClass} value={widgetSize} onChange={(event) => setForm((current) => ({ ...current, widgetSize: event.target.value }))}><option value="">Select</option>{widgetSizes.map((size) => <option key={size.value} value={size.value}>{size.label}</option>)}</select>
+                    )}</label>
                   ) : (
                     <label className="flex flex-col gap-1 text-xs text-[var(--color-text-subtle)]">Control<select className={inputClass} value={form.controlValues[0] || ""} onChange={(event) => setForm((current) => ({ ...current, controlValues: event.target.value ? [event.target.value] : [] }))}><option value="">Select</option>{controls.map((control) => <option key={control.value} value={control.value}>{control.label}</option>)}</select></label>
                   )}
@@ -834,15 +834,15 @@ export const MyGamesPanel = memo(function MyGamesPanel({
                 <p className="mt-1 text-xs leading-relaxed text-[var(--color-text-subtle)]">Publication is handled by the Dartsnut review team after approval.</p>
               </div>
               <div className="grid grid-cols-2 gap-2">
-                <label className="flex flex-col gap-1 text-xs text-[var(--color-text-subtle)]">Version<input className={inputClass} value={form.version} disabled /></label>
-                <div className="flex flex-col gap-1 text-xs text-[var(--color-text-subtle)]"><span>Source</span><div className="flex h-10 items-center rounded-md border border-edge bg-[var(--color-surface)] px-3 font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-text-muted)]">pyproject.toml · canonical</div></div>
+                <label className="flex flex-col gap-1 text-xs text-[var(--color-text-subtle)]">Version<input className={inputClass} value={form.version} disabled={!isScratch} maxLength={50} onChange={(event) => setForm((current) => ({ ...current, version: event.target.value }))} /></label>
+                <div className="flex flex-col gap-1 text-xs text-[var(--color-text-subtle)]"><span>Source</span><div className="flex h-10 items-center rounded-md border border-edge bg-[var(--color-surface)] px-3 font-[family-name:var(--font-mono)] text-[10px] text-[var(--color-text-muted)]">{isScratch ? "Saved Scratch project" : "pyproject.toml · canonical"}</div></div>
                 <label className="col-span-2 flex flex-col gap-1 text-xs text-[var(--color-text-subtle)]">Release notes<textarea className={textAreaClass} value={form.description} maxLength={2000} onChange={(event) => setForm((current) => ({ ...current, description: event.target.value }))} /></label>
-                <label className="col-span-2 flex flex-col gap-1 text-xs text-[var(--color-text-subtle)]">Optional fields<textarea className={cn(textAreaClass, "min-h-16")} value={form.fields} maxLength={2000} onChange={(event) => setForm((current) => ({ ...current, fields: event.target.value }))} /></label>
+                {!usesSelectedWidgetSize ? <label className="col-span-2 flex flex-col gap-1 text-xs text-[var(--color-text-subtle)]">Optional fields<textarea className={cn(textAreaClass, "min-h-16")} value={form.fields} maxLength={2000} onChange={(event) => setForm((current) => ({ ...current, fields: event.target.value }))} /></label> : null}
               </div>
               {duplicateVersion ? (
                 <div className="mt-3 rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-2.5 text-red-700 dark:text-red-200">
                   <p className="text-xs leading-relaxed">Version {form.version} already exists in project history. Choose a new version before submitting.</p>
-                  <button
+                  {!isScratch ? <button
                     type="button"
                     className="mt-2 min-h-8 rounded-md border border-red-500/35 bg-red-500/10 px-2.5 text-xs font-semibold hover:bg-red-500/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/70"
                     onClick={() => {
@@ -851,7 +851,7 @@ export const MyGamesPanel = memo(function MyGamesPanel({
                     }}
                   >
                     Change workspace version
-                  </button>
+                  </button> : null}
                 </div>
               ) : null}
               {blockingVersion ? <p className="mt-3 rounded-md border border-amber-400/30 bg-amber-400/10 px-2.5 py-2 text-xs text-amber-700 dark:text-amber-200">This project already has a draft or version under review. Withdraw it before uploading another version.</p> : null}

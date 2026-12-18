@@ -1,5 +1,7 @@
 # 0005 — Green flag and stop reach the engine through a control file
 
+[0011](0011-live-artwork-and-project-history.md) distinguishes live artwork updates from these commands. Neither a flag nor a reload is needed to repaint an edited costume.
+
 Every emulator command is handled by the Rust supervisor, and `reload_widget` relaunches the Python process; there is no in-process channel from the app to the process it runs. Green flag and stop must reset the *running* engine without restarting it (0001's parity rule, and the agreed behaviour that `stop all` leaves the process alive). So the pydartsnut ABI grows a control file: a small file in the data-store directory the supervisor already passes as `--data-store`, rewritten atomically by the app and polled by the engine each tick. It carries a monotonically increasing sequence number plus the current command — `greenflag` or `stop` — and the engine applies a command only when it sees a sequence number above the last one it applied.
 
 *Considered options:* relaunch the process on green flag (rejected — 1–2 s and an emulator status flash on a button users press constantly, and it contradicts the accepted `stop all` behaviour); a control byte in shared memory (rejected — PDO is a fixed 50-byte ABI and PDI is a single framebuffer; growing either is a coordinated firmware change for two words); desktop-only control file with the firmware left alone (rejected — the engines would diverge in exactly the way 0001 exists to prevent).

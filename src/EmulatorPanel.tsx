@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type MouseEvent, type Ref } from "react";
 import { Camera, Flag, List, LoaderCircle, RotateCw, Square, Video, Volume2, VolumeX, X, ZoomIn } from "lucide-react";
 import type { DeployFrameEvent, ProjectType, WidgetConfigSnapshot, WidgetFieldValues } from "@dartsnut/desktop-contracts";
 import {
+  EMULATOR_MAIN_PANEL_RECT,
   createHiddenVenvPrepDisplay,
+  emulatorPanelPlacements,
   nextVenvPrepDisplay,
   nextFrameRenderGeneration,
   shouldRenderFrameGeneration,
@@ -10,6 +12,7 @@ import {
   VENV_PREP_STATUS_PREFIX,
   type EmulatorFrame,
   type EmulatorLogEntry,
+  type EmulatorRect,
   type EmulatorStateSnapshot,
   type VenvPrepDisplay,
 } from "@dartsnut/emulator-protocol";
@@ -25,6 +28,7 @@ import {
 } from "./emulatorCapture";
 import {
   canStartOrReloadEmulator,
+  emulatorFrameFeed,
   isRunningProcessWorkspaceMismatch,
   isWidgetConfigForWorkspace,
   resolveEmulatorProjectType,
@@ -32,6 +36,7 @@ import {
   shouldShowWorkspaceFaultLabel,
 } from "./emulatorProjectUi";
 import { canControlScratchRun } from "./scratchRunControls";
+import { DEFAULT_SCRATCH_RUN_TARGET, SCRATCH_RUN_TARGETS, type ScratchRunTarget } from "./scratch/runTarget";
 import { WorkspaceFaultLabel } from "./WorkspaceFaultLabel";
 import type { WorkspaceFaultReason } from "./workspaceFaultCopy";
 import { applyWidgetParamsAndReload, type WidgetValueStore } from "./widgetParams";
@@ -126,6 +131,7 @@ export type EmulatorPanelProps = {
   onEmulatorConfigChange: (snapshot: WidgetConfigSnapshot) => void;
   /** The block editor is mid-drag: the flag would start a run of a script still being written. */
   scratchDragging?: boolean;
+  scratchRunTarget?: ScratchRunTarget;
   withScratchSave?: <T>(action: () => Promise<T>) => Promise<T | null>;
   scratchSpriteHostRef?: Ref<HTMLDivElement>;
 };
@@ -142,6 +148,7 @@ export function EmulatorPanel({
   onWidgetValuesChange,
   onEmulatorConfigChange,
   scratchDragging = false,
+  scratchRunTarget,
   withScratchSave = (action) => action(),
   scratchSpriteHostRef,
 }: EmulatorPanelProps) {
@@ -163,6 +170,8 @@ export function EmulatorPanel({
   const [captureFolder, setCaptureFolder] = useState<string | null>(null);
   const [venvPrepDisplay, setVenvPrepDisplay] = useState<VenvPrepDisplay>(() => createHiddenVenvPrepDisplay());
   const [frameRenderError, setFrameRenderError] = useState(false);
+  const [deviceActive, setDeviceActive] = useState(false);
+  const [deviceTarget, setDeviceTarget] = useState<ScratchRunTarget>();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const zoomCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const logsBodyRef = useRef<HTMLDivElement | null>(null);
@@ -172,7 +181,6 @@ export function EmulatorPanel({
   const frameRenderGenerationRef = useRef(0);
   const nextWorkerSequenceRef = useRef(0);
   const activeWorkerSequenceRef = useRef<number | null>(null);
-  const latestFrameMetaRef = useRef<{ width: number; height: number } | null>(null);
   // Set once a frame has actually been presented; survives the workspace going
   // faulty so the frozen frame can be labelled stale instead of silently kept.
   const framePresentedRef = useRef(false);
@@ -183,13 +191,13 @@ export function EmulatorPanel({
   const backgroundRef = useRef<HTMLImageElement | null>(null);
   const currentDartIndexRef = useRef<number>(0);
   const lastRightClickMsRef = useRef<number>(0);
-  const zoomOpenRef = useRef(false);
   const captureToastTimerRef = useRef<number | null>(null);
   const lastCaptureToastStatusRef = useRef<string | null>(null);
   const venvPrepDisplayRef = useRef<VenvPrepDisplay>(createHiddenVenvPrepDisplay());
   const venvPrepHideTimerRef = useRef<number | null>(null);
   const stateRef = useRef<EmulatorStateSnapshot>(defaultState);
-  const remoteSideloadActiveRef = useRef(false);
+  const frameFeedRef = useRef<"local" | "device">("local");
+  const latestFrames = useRef<Partial<Record<"local" | "device", EmulatorFrame>>>({});
   const restartFrameWorkerRef = useRef<(() => void) | null>(null);
   const normalizedWidgetType = state.widgetType?.toLowerCase() ?? null;
   const activeProjectType = resolveEmulatorProjectType(
@@ -207,13 +215,18 @@ export function EmulatorPanel({
     widgetConfig.status === "ready" &&
     configIsRelevant &&
     shouldShowWidgetParams(activeProjectType, widgetConfig.status);
-  // A Scratch project takes darts too: on device they stand in for the pointer.
-  const showDartLegend = activeProjectType === "game" || activeProjectType === "scratch";
   const runningProcessWorkspaceMismatch = isRunningProcessWorkspaceMismatch(
     state.running,
     state.widgetPath,
     workspacePath,
   );
+  // Before the preview starts (or while it restarts), use the workspace's selection.
+  // An emulator still running another workspace instead follows that process.
+  const selectedTarget = runningProcessWorkspaceMismatch ? undefined : scratchRunTarget;
+  const scratchWidgetPreview = activeProjectType === "scratch"
+    && SCRATCH_RUN_TARGETS[selectedTarget ?? state.scratchRunTarget ?? DEFAULT_SCRATCH_RUN_TARGET]?.role === "widget";
+  const frameFeed = emulatorFrameFeed(deviceActive, scratchRunTarget, deviceTarget);
+  const showDartLegend = activeProjectType === "game" || (activeProjectType === "scratch" && !scratchWidgetPreview);
   const projectKindLabel =
     activeProjectType === "widget"
       ? "Widget"
@@ -252,10 +265,6 @@ export function EmulatorPanel({
   const [askingAgentToFix, setAskingAgentToFix] = useState(false);
 
   useEffect(() => {
-    zoomOpenRef.current = zoomOpen;
-  }, [zoomOpen]);
-
-  useEffect(() => {
     const body = logsBodyRef.current;
     if (!logsOpen || logsPaused || !body) {
       return;
@@ -274,28 +283,19 @@ export function EmulatorPanel({
     };
   }, []);
 
-  /** Pixels match `drawFrameToCanvas` placement so the LCD area is black after reset. */
-  function fillEmulatorScreenBlack(
-    ctx: CanvasRenderingContext2D,
-    frame: { width: number; height: number } | null,
-    scaleMultiplier: number,
-  ) {
-    const sx = scaleMultiplier;
-    ctx.fillStyle = "#000000";
-    if (!frame) {
-      ctx.fillRect(38 * sx, 38 * sx, 512 * sx, 512 * sx);
-      ctx.fillRect(123 * sx, 601 * sx, 342 * sx, 176 * sx);
-      return;
-    }
-    if (frame.width === 128 && frame.height === 160) {
-      ctx.fillRect(38 * sx, 38 * sx, 512 * sx, 512 * sx);
-      ctx.fillRect(123 * sx, 601 * sx, 342 * sx, 176 * sx);
-    } else if (frame.width === 64 && frame.height === 32) {
-      ctx.fillRect(123 * sx, 601 * sx, 342 * sx, 176 * sx);
-    } else if (frame.width === 128 && frame.height === 128) {
-      ctx.fillRect(38 * sx, 38 * sx, 512 * sx, 512 * sx);
-    } else {
-      ctx.fillRect(38 * sx, 38 * sx, 512 * sx, 512 * sx);
+  function drawZoomedFrame(): boolean {
+    const canvas = zoomCanvasRef.current;
+    if (!canvas) return true;
+    const source = canvasRef.current;
+    try {
+      const ctx = canvas.getContext("2d");
+      if (!ctx || !source) return false;
+      ctx.imageSmoothingEnabled = false;
+      // The preview already contains the grid and the device artwork.
+      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -305,120 +305,95 @@ export function EmulatorPanel({
     ctx.fillRect(0, 0, width, height);
   }
 
-  function drawBackgroundOnly(
-    canvas: HTMLCanvasElement | null,
-    frameMeta: { width: number; height: number } | null = null,
-    scaleMultiplier = 1,
-  ): boolean {
-    if (!canvas) return false;
+  function drawBackgroundOnly() {
+    const canvas = canvasRef.current;
     try {
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return false;
+      const ctx = canvas?.getContext("2d");
+      if (!canvas || !ctx) return;
       ctx.imageSmoothingEnabled = false;
       paintCanvasBlackBase(ctx, canvas.width, canvas.height);
       if (backgroundRef.current) {
         ctx.drawImage(backgroundRef.current, 0, 0, canvas.width, canvas.height);
-        return true;
       }
-      fillEmulatorScreenBlack(ctx, frameMeta, scaleMultiplier);
-      return true;
+      if (!drawZoomedFrame()) setFrameRenderError(true);
     } catch {
       setFrameRenderError(true);
-      return false;
     }
   }
 
   /** Clear last frame and pending work so the preview does not show a stale capture after stop. */
   function wipePreviewCanvas() {
-    const meta = latestFrameMetaRef.current;
     frameRenderGenerationRef.current = nextFrameRenderGeneration(frameRenderGenerationRef.current);
     activeWorkerSequenceRef.current = null;
     pendingFrameRef.current = null;
-    latestFrameMetaRef.current = null;
     framePresentedRef.current = false;
     setFrameSize(null);
     setFrameRenderError(false);
     workerBusyRef.current = false;
     setDartCoords(Array.from({ length: 12 }, () => null));
-    drawBackgroundOnly(canvasRef.current, meta, 1);
-    drawBackgroundOnly(zoomCanvasRef.current, meta, 2);
+    drawBackgroundOnly();
   }
 
-  function getGridOverlay(frameWidth: number, frameHeight: number, scaleMultiplier: number) {
-    const key = `${frameWidth}x${frameHeight}@${scaleMultiplier}`;
+  function getGridOverlay(frameWidth: number, frameHeight: number) {
+    const key = `${frameWidth}x${frameHeight}`;
     const cached = gridOverlayCacheRef.current.get(key);
     if (cached) return cached;
 
     const overlay = document.createElement("canvas");
-    overlay.width = CANVAS_BASE_WIDTH * scaleMultiplier;
-    overlay.height = CANVAS_BASE_HEIGHT * scaleMultiplier;
+    overlay.width = CANVAS_BASE_WIDTH;
+    overlay.height = CANVAS_BASE_HEIGHT;
     const g = overlay.getContext("2d");
     if (!g) return null;
-    g.clearRect(0, 0, overlay.width, overlay.height);
     g.fillStyle = "rgba(0, 0, 0, 0.20)";
 
-    const mainX = 38 * scaleMultiplier;
-    const mainY = 38 * scaleMultiplier;
-    const mainStep = 4 * scaleMultiplier;
-    const mainSize = 512 * scaleMultiplier;
-    for (let i = 0; i <= 128; i += 1) {
-      const x = mainX + i * mainStep;
-      const y = mainY + i * mainStep;
-      g.fillRect(x, mainY, 1, mainSize);
-      g.fillRect(mainX, y, mainSize, 1);
-    }
+    const drawGrid = (rect: EmulatorRect, columns: number, rows: number) => {
+      const { x, y, width, height } = rect;
+      for (let col = 0; col < columns; col += 1) {
+        g.fillRect(x + Math.round((col * width) / columns), y, 1, height);
+      }
+      for (let row = 0; row < rows; row += 1) {
+        g.fillRect(x, y + Math.round((row * height) / rows), width, 1);
+      }
+    };
 
-    if ((frameWidth === 128 && frameHeight === 160) || (frameWidth === 64 && frameHeight === 32)) {
-      const secX = 123 * scaleMultiplier;
-      const secY = 601 * scaleMultiplier;
-      const secW = 342 * scaleMultiplier;
-      const secH = 176 * scaleMultiplier;
-      const stepX = secW / 64;
-      const stepY = secH / 32;
-      for (let i = 0; i <= 64; i += 1) {
-        const x = Math.round(secX + i * stepX);
-        g.fillRect(x, secY, 1, secH);
-      }
-      for (let i = 0; i <= 32; i += 1) {
-        const y = Math.round(secY + i * stepY);
-        g.fillRect(secX, y, secW, 1);
-      }
+    const panels = emulatorPanelPlacements(frameWidth, frameHeight);
+    for (const { sourceRect, hardwareRect } of panels) {
+      drawGrid(hardwareRect, sourceRect.width, sourceRect.height);
     }
+    if (panels.length === 0) drawGrid(EMULATOR_MAIN_PANEL_RECT, 128, 128);
     gridOverlayCacheRef.current.set(key, overlay);
     return overlay;
   }
 
-  function drawFrameToCanvas(
-    canvas: HTMLCanvasElement | null,
-    bitmap: ImageBitmap,
-    frame: { width: number; height: number },
-    scaleMultiplier = 1,
-  ): boolean {
+  function drawFrameToCanvas(bitmap: ImageBitmap, width: number, height: number): boolean {
+    const canvas = canvasRef.current;
     if (!canvas) return false;
     try {
       const ctx = canvas.getContext("2d");
       if (!ctx) return false;
       ctx.imageSmoothingEnabled = false;
       paintCanvasBlackBase(ctx, canvas.width, canvas.height);
-      const sx = scaleMultiplier;
-      if (frame.width === 128 && frame.height === 160) {
-        ctx.drawImage(bitmap, 0, 0, 128, 128, 38 * sx, 38 * sx, 512 * sx, 512 * sx);
-        ctx.drawImage(bitmap, 0, 128, 64, 32, 123 * sx, 601 * sx, 342 * sx, 176 * sx);
-      } else if (frame.width === 64 && frame.height === 32) {
-        ctx.drawImage(bitmap, 0, 0, 64, 32, 123 * sx, 601 * sx, 342 * sx, 176 * sx);
-      } else if (frame.width === 128 && frame.height === 128) {
-        ctx.drawImage(bitmap, 0, 0, 128, 128, 38 * sx, 38 * sx, 512 * sx, 512 * sx);
-      } else {
-        ctx.drawImage(bitmap, 0, 0, frame.width, frame.height, 38 * sx, 38 * sx, 512 * sx, 512 * sx);
+      const panels = emulatorPanelPlacements(width, height);
+      for (const { sourceRect: src, hardwareRect: dst } of panels) {
+        // Put exact half-pixel ties on the same side as the rounded grid edges.
+        const inset = dst.width % src.width || dst.height % src.height ? 1 / 64 : 0;
+        ctx.drawImage(
+          bitmap, src.x, src.y, src.width, src.height,
+          dst.x + inset, dst.y + inset, dst.width, dst.height,
+        );
       }
-      const overlay = getGridOverlay(frame.width, frame.height, scaleMultiplier);
+      if (panels.length === 0) {
+        const { x, y, width: w, height: h } = EMULATOR_MAIN_PANEL_RECT;
+        ctx.drawImage(bitmap, x, y, w, h);
+      }
+      const overlay = getGridOverlay(width, height);
       if (overlay) {
-        ctx.drawImage(overlay, 0, 0, canvas.width, canvas.height);
+        ctx.drawImage(overlay, 0, 0);
       }
       if (backgroundRef.current) {
         ctx.drawImage(backgroundRef.current, 0, 0, canvas.width, canvas.height);
       }
-      return true;
+      return drawZoomedFrame();
     } catch {
       return false;
     }
@@ -445,6 +420,26 @@ export function EmulatorPanel({
     worker.postMessage({ ...job, sequence });
   }
 
+  function enqueueFrame(frame: EmulatorFrame) {
+    const now = performance.now();
+    captureTimesRef.current.push(now);
+    updateNormalizedFps(now);
+    if (!frameWorkerRef.current) return;
+    const job = { ...frame, generation: frameRenderGenerationRef.current };
+    if (workerBusyRef.current) pendingFrameRef.current = job;
+    else postFrameJob(job);
+  }
+
+  useEffect(() => {
+    if (frameFeedRef.current === frameFeed) return;
+    frameFeedRef.current = frameFeed;
+    wipePreviewCanvas();
+    const latest = latestFrames.current[frameFeed];
+    if (latest) enqueueFrame(latest);
+  }, [frameFeed]);
+
+  useEffect(() => { setDeviceTarget(undefined); }, [scratchRunTarget]);
+
   function postPendingFrameJob() {
     const pending = pendingFrameRef.current;
     if (!pending || !frameWorkerRef.current) return;
@@ -455,14 +450,12 @@ export function EmulatorPanel({
     frameRenderGenerationRef.current = nextFrameRenderGeneration(frameRenderGenerationRef.current);
     activeWorkerSequenceRef.current = null;
     pendingFrameRef.current = null;
-    latestFrameMetaRef.current = null;
     workerBusyRef.current = false;
     gridOverlayCacheRef.current.clear();
     setFrameSize(null);
     setFrameRenderError(false);
     restartFrameWorkerRef.current?.();
-    drawBackgroundOnly(canvasRef.current, null, 1);
-    drawBackgroundOnly(zoomCanvasRef.current, null, 2);
+    drawBackgroundOnly();
   }
 
   useEffect(() => {
@@ -501,10 +494,7 @@ export function EmulatorPanel({
       if (disposed) return;
       setFrameRenderError(true);
       gridOverlayCacheRef.current.clear();
-      drawBackgroundOnly(canvasRef.current, latestFrameMetaRef.current, 1);
-      if (zoomOpenRef.current) {
-        drawBackgroundOnly(zoomCanvasRef.current, latestFrameMetaRef.current, 2);
-      }
+      drawBackgroundOnly();
       restartFrameWorker();
       postPendingFrameJob();
     }
@@ -543,21 +533,12 @@ export function EmulatorPanel({
         postPendingFrameJob();
         return;
       }
-      latestFrameMetaRef.current = { width: payload.width, height: payload.height };
       setFrameSize((current) =>
         current?.width === payload.width && current.height === payload.height
           ? current
           : { width: payload.width, height: payload.height }
       );
-      let rendered = drawFrameToCanvas(canvasRef.current, payload.bitmap, { width: payload.width, height: payload.height }, 1);
-      if (rendered && zoomOpenRef.current) {
-        rendered = drawFrameToCanvas(
-          zoomCanvasRef.current,
-          payload.bitmap,
-          { width: payload.width, height: payload.height },
-          2,
-        );
-      }
+      const rendered = drawFrameToCanvas(payload.bitmap, payload.width, payload.height);
       closeBitmap(payload.bitmap);
       if (!rendered) {
         workerBusyRef.current = false;
@@ -585,14 +566,10 @@ export function EmulatorPanel({
           img.onerror = () => {};
           img.onload = () => {
             backgroundRef.current = img;
-            const meta = latestFrameMetaRef.current;
-            drawBackgroundOnly(canvasRef.current, meta, 1);
-            if (zoomOpenRef.current) {
-              drawBackgroundOnly(zoomCanvasRef.current, meta, 2);
-            }
+            drawBackgroundOnly();
           };
         } else {
-          drawBackgroundOnly(canvasRef.current, latestFrameMetaRef.current, 1);
+          drawBackgroundOnly();
         }
       } catch {
         setFrameRenderError(true);
@@ -619,8 +596,9 @@ export function EmulatorPanel({
           venvPrepHideTimerRef.current = null;
         }, hideDelayMs);
       }
-      if (!remoteSideloadActiveRef.current && !nextState.running && nextState.widgetPath == null) {
-        wipePreviewCanvas();
+      if (!nextState.running && nextState.widgetPath == null) {
+        delete latestFrames.current.local;
+        if (frameFeedRef.current === "local") wipePreviewCanvas();
       }
       const isCaptureComplete =
         typeof nextState.status === "string" &&
@@ -641,43 +619,20 @@ export function EmulatorPanel({
     });
 
     const stopFrame = tauriClient.onEmulatorFrame((frame: EmulatorFrame) => {
-      if (remoteSideloadActiveRef.current || stateRef.current.widgetPath == null) {
-        return;
-      }
-      const now = performance.now();
-      captureTimesRef.current.push(now);
-      updateNormalizedFps(now);
-      if (!frameWorkerRef.current) return;
-      const job: PendingFrameJob = {
-        ...frame,
-        generation: frameRenderGenerationRef.current,
-      };
-      if (workerBusyRef.current) {
-        pendingFrameRef.current = job;
-        return;
-      }
-      postFrameJob(job);
+      if (stateRef.current.widgetPath == null) return;
+      latestFrames.current.local = frame;
+      if (frameFeedRef.current === "local") enqueueFrame(frame);
     });
 
     const stopDeployFrame = tauriClient.onDeployFrame?.((event: DeployFrameEvent) => {
-      remoteSideloadActiveRef.current = event.active;
+      setDeviceActive(event.active);
       if (!event.active) {
-        if (!stateRef.current.running) wipePreviewCanvas();
+        delete latestFrames.current.device;
+        setDeviceTarget(undefined);
         return;
       }
-      const now = performance.now();
-      captureTimesRef.current.push(now);
-      updateNormalizedFps(now);
-      if (!frameWorkerRef.current) return;
-      const job: PendingFrameJob = {
-        ...event.frame,
-        generation: frameRenderGenerationRef.current,
-      };
-      if (workerBusyRef.current) {
-        pendingFrameRef.current = job;
-        return;
-      }
-      postFrameJob(job);
+      latestFrames.current.device = event.frame;
+      if (frameFeedRef.current === "device") enqueueFrame(event.frame);
     });
 
     const stopLog = tauriClient.onEmulatorLog((entry: EmulatorLogEntry) => {
@@ -725,45 +680,35 @@ export function EmulatorPanel({
   }, []);
 
   useEffect(() => {
-    if (!zoomOpen) return;
-    try {
-      const latest = latestFrameMetaRef.current;
-      if (latest) {
-        const canvas = zoomCanvasRef.current;
-        if (canvas && canvasRef.current) {
-          const ctx = canvas.getContext("2d");
-          if (ctx) {
-            ctx.imageSmoothingEnabled = false;
-            ctx.clearRect(0, 0, canvas.width, canvas.height);
-            ctx.drawImage(canvasRef.current, 0, 0, canvas.width, canvas.height);
-            const overlay = getGridOverlay(latest.width, latest.height, 2);
-            if (overlay) {
-              ctx.drawImage(overlay, 0, 0, canvas.width, canvas.height);
-            }
-          }
-        }
-      } else {
-        drawBackgroundOnly(zoomCanvasRef.current, null, 2);
-      }
-    } catch {
-      setFrameRenderError(true);
-    }
+    if (zoomOpen && !drawZoomedFrame()) setFrameRenderError(true);
   }, [zoomOpen]);
 
   useEffect(() => {
+    if (scratchWidgetPreview) setDartCoords(Array.from({ length: 12 }, () => null));
+  }, [scratchWidgetPreview]);
+
+  useEffect(() => {
+    if (scratchWidgetPreview) return;
+    type PanelButton = (typeof EMULATOR_BUTTON_KEYS)[string];
+    const heldKeys = new Map<string, PanelButton>();
+    const isHeld = (button: PanelButton) => {
+      for (const active of heldKeys.values()) if (active === button) return true;
+      return false;
+    };
     const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
-      if (event.repeat) return;
+      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.target instanceof Element) {
+        if (event.target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false]), [data-scratch-inspector]")) return;
+        if (event.key === " " && event.target.closest("button, a[href]")) return;
+      }
       const key = event.key.toLowerCase();
-      if (EMULATOR_BUTTON_KEYS[key]) {
+      const button = EMULATOR_BUTTON_KEYS[key];
+      if (button) {
         // Space would otherwise scroll the panel.
         event.preventDefault();
-        void tauriClient.sendEmulatorCommand({
-          type: "set_button",
-          button: EMULATOR_BUTTON_KEYS[key],
-          pressed: true,
-        });
+        const alreadyHeld = isHeld(button);
+        heldKeys.set(event.code || key, button);
+        if (!alreadyHeld) void tauriClient.sendEmulatorCommand({ type: "set_button", button, pressed: true });
       }
       const dartIndex = resolveDartShortcut(event.key, stateRef.current.widgetType);
       if (dartIndex !== null) {
@@ -773,15 +718,10 @@ export function EmulatorPanel({
       }
     };
     const onKeyUp = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
-      const key = event.key.toLowerCase();
-      if (EMULATOR_BUTTON_KEYS[key]) {
-        void tauriClient.sendEmulatorCommand({
-          type: "set_button",
-          button: EMULATOR_BUTTON_KEYS[key],
-          pressed: false,
-        });
+      const key = event.code || event.key.toLowerCase();
+      const button = heldKeys.get(key);
+      if (button && heldKeys.delete(key) && !isHeld(button)) {
+        void tauriClient.sendEmulatorCommand({ type: "set_button", button, pressed: false });
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -790,7 +730,7 @@ export function EmulatorPanel({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, []);
+  }, [scratchWidgetPreview]);
 
   /**
    * A control the backend refuses must not look like a dead button: the
@@ -907,6 +847,12 @@ export function EmulatorPanel({
 
   return (
     <section className="flex h-full min-h-0 flex-col bg-[var(--color-emulator-bg)] text-[var(--color-emulator-text)]">
+      {deviceActive && scratchRunTarget && (
+        <div className="flex shrink-0 items-center gap-1 px-2 py-1" role="group" aria-label="Emulator frame source">
+          <button type="button" className={emuToolbarBtn} aria-pressed={frameFeed === "local"} onClick={() => setDeviceTarget(undefined)}>Local preview</button>
+          <button type="button" className={emuToolbarBtn} aria-pressed={frameFeed === "device"} onClick={() => setDeviceTarget(scratchRunTarget)}>Device feed</button>
+        </div>
+      )}
       {showWorkspaceFault && workspaceFaultReason ? (
         <WorkspaceFaultLabel
           reason={workspaceFaultReason}
@@ -1014,6 +960,7 @@ export function EmulatorPanel({
               height={CANVAS_BASE_HEIGHT}
               onContextMenu={(e) => e.preventDefault()}
               onMouseDown={(event) => {
+                if (scratchWidgetPreview) return;
                 const coord = toCanvasCoord(event);
                 if (!coord) return;
                 const dartCoord = toDartCoord(coord.x, coord.y);
@@ -1164,11 +1111,12 @@ export function EmulatorPanel({
             <button
               type="button"
               className={emuToolbarIconBtn}
+              disabled={scratchWidgetPreview}
               onClick={() => void tauriClient.sendEmulatorCommand({ type: "set_audio_muted", muted: !state.audioMuted })}
-              aria-label={audioToggleLabel}
+              aria-label={scratchWidgetPreview ? "Widgets are silent" : audioToggleLabel}
               data-analytics-id="emulator_audio_toggle"
               data-analytics-area="emulator"
-              title={audioToggleLabel}
+              title={scratchWidgetPreview ? "Widgets are silent" : audioToggleLabel}
             >
               {state.audioMuted ? <VolumeX size={16} aria-hidden /> : <Volume2 size={16} aria-hidden />}
             </button>
@@ -1250,7 +1198,11 @@ export function EmulatorPanel({
             />
           </div>
         ) : null}
-        {showDartLegend ? (
+        {scratchWidgetPreview ? (
+          <p className="mb-3.5 px-3 text-center text-xs text-[var(--color-text-muted)]">
+            Display-only widget · no darts, buttons, or audio
+          </p>
+        ) : showDartLegend ? (
           <div
             className="mb-3.5 box-border grid w-full shrink-0 grid-cols-6 justify-items-center gap-2 px-2 pb-2"
             aria-label="Dart indexes"

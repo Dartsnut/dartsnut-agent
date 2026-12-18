@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   communityProjectMatchesWorkspace,
+  communityWidgetSizeMatchesWorkspace,
   communityVersionState,
   hasBlockingCommunityVersion,
   hasCommunityVersionNumber
@@ -67,4 +68,32 @@ it("matches projects to the open workspace by type and app id", () => {
   };
   expect(communityProjectMatchesWorkspace(project, workspace)).toBe(true);
   expect(communityProjectMatchesWorkspace({ ...project, projectType: "widget" }, workspace)).toBe(false);
+});
+
+it("finds the existing listing for a Scratch widget without offering a replacement for a different size", () => {
+  const workspace: CommunityWorkspaceDefaults = {
+    eligible: true,
+    appId: "demo",
+    projectType: "widget",
+    appName: "Demo",
+    version: "1.0.0",
+    description: "",
+    widgetSize: "128x64",
+    scratchRunTarget: "128x64"
+  };
+  const widget: CommunityAppSummary = {
+    id: 2,
+    appId: "demo",
+    appName: "Demo",
+    projectType: "widget",
+    widgetSize: "64x32",
+    mainCover: "",
+    description: "",
+    status: "1",
+    createdAt: null
+  };
+  expect(communityProjectMatchesWorkspace(widget, workspace)).toBe(true);
+  expect(communityWidgetSizeMatchesWorkspace(widget, workspace)).toBe(false);
+  expect(communityWidgetSizeMatchesWorkspace({ ...widget, widgetSize: "128x64" }, workspace)).toBe(true);
+  expect(communityProjectMatchesWorkspace({ ...widget, projectType: "game" }, workspace)).toBe(false);
 });

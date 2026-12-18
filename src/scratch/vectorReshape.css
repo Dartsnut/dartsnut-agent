@@ -1,0 +1,9 @@
+.sb-reshape-tools { gap: 5px; }
+.sb-reshape-count { color: var(--color-text-muted); margin-inline-start: 4px; }
+.sb-reshape-overlay { --reshape-ink: var(--color-focus-ring-border); }
+.sb-reshape-overlay :is(path, line, circle, rect) { vector-effect: non-scaling-stroke; }
+.sb-reshape-outline, .sb-reshape-tangent { fill: none; stroke: var(--reshape-ink); stroke-width: 1.5; }
+.sb-reshape-hover { opacity: 0.65; stroke-dasharray: 4 3; }
+.sb-reshape-handle, .sb-reshape-node { fill: var(--color-surface-elevated); stroke: var(--reshape-ink); stroke-width: 1.5; }
+.sb-reshape-node--picked > .sb-reshape-node { fill: var(--reshape-ink); stroke: var(--color-surface-elevated); }
+.sb-reshape-marquee { fill: color-mix(in srgb, var(--reshape-ink), transparent 86%); stroke: var(--reshape-ink); stroke-dasharray: 4 3; }

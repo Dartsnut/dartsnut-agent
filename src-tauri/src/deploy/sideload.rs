@@ -93,12 +93,27 @@ struct SideloadState {
     reconnect: bool,
 }
 
+impl SideloadState {
+    fn finish(&mut self, session_id: &str) -> Option<String> {
+        if self.session_id.as_deref() != Some(session_id) {
+            return None;
+        }
+        self.session_id = None;
+        self.app_id.take()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SideloadCapabilities {
     pub protocol_version: u32,
     pub supported_sizes: Vec<String>,
     pub heartbeat_interval_seconds: u64,
     pub heartbeat_expiry_seconds: u64,
+}
+
+pub(crate) enum SideloadPayload<'a> {
+    Scratch(&'a Path),
+    Python(Value),
 }
 
 enum WorkerCommand {
@@ -139,37 +154,26 @@ impl SideloadClient {
         self.state.lock().ok().and_then(|s| s.capabilities.clone())
     }
 
-    pub fn start(
+    pub(crate) fn start(
         &self,
         app: &AppHandle,
         workspace: &Path,
         app_id: &str,
         size: [u32; 2],
-        params: Value,
+        payload: SideloadPayload<'_>,
     ) -> Result<String, String> {
         let session_id = uuid::Uuid::new_v4().to_string();
-        let files = list_workspace_files(workspace)?;
-        let _ = app.emit(
-            "deploy:log",
-            format!("Uploading {} sideload file(s)...", files.len()),
-        );
-        for relative in files {
-            let bytes = std::fs::read(workspace.join(&relative)).map_err(|e| e.to_string())?;
-            self.request(json!({
-                "action":"sideload_upload",
-                "session_id":session_id,
-                "app_id":app_id,
-                "relative_path":relative,
-                "file_data":base64::engine::general_purpose::STANDARD.encode(bytes)
-            }))?;
-        }
-        self.request(json!({
-            "action":"sideload_start",
-            "session_id":session_id,
-            "app_id":app_id,
-            "size":size,
-            "params":params
-        }))?;
+        send_launch(
+            workspace,
+            &session_id,
+            app_id,
+            size,
+            payload,
+            |count| {
+                let _ = app.emit("deploy:log", format!("Uploading {count} sideload file(s)..."));
+            },
+            |request| self.request(request).map(|_| ()),
+        )?;
         {
             let mut state = self
                 .state
@@ -273,11 +277,11 @@ impl SideloadClient {
         reason: &str,
         exit_code: Option<i64>,
     ) {
-        if let Ok(mut state) = self.state.lock() {
-            state.session_id = None;
+        let app_id = self.state.lock().ok().and_then(|mut s| s.finish(session_id));
+        if let Some(app_id) = app_id {
+            let _ = app.emit("deploy:exit", json!({"sessionId":session_id,"appId":app_id,"exitCode":exit_code,"reason":reason}));
+            let _ = app.emit("deploy:frame", json!({"active": false}));
         }
-        let _ = app.emit("deploy:exit", json!({"sessionId":session_id,"appId":self.state.lock().ok().and_then(|s|s.app_id.clone()).unwrap_or_default(),"exitCode":exit_code,"reason":reason}));
-        let _ = app.emit("deploy:frame", json!({"active": false}));
     }
 
     fn spawn_heartbeat(&self, app: AppHandle, session_id: String) {
@@ -510,10 +514,14 @@ fn handle_worker_message(
             }
         }
         "sideload_exit" => {
+            if state.lock().ok().and_then(|mut s| s.finish(session_id)).is_none() {
+                return;
+            }
+            let replaced = message.get("reason").and_then(Value::as_str) == Some("replaced");
             let _ = app.emit("deploy:exit", message);
-            let _ = app.emit("deploy:frame", json!({"active": false}));
-            if let Ok(mut guard) = state.lock() {
-                guard.session_id = None;
+            // Keep showing the last frame until the replacement publishes.
+            if !replaced {
+                let _ = app.emit("deploy:frame", json!({"active": false}));
             }
         }
         _ => {}
@@ -613,7 +621,60 @@ fn set_read_timeout(
     }
 }
 
-fn list_workspace_files(root: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn send_launch(
+    workspace: &Path,
+    session_id: &str,
+    app_id: &str,
+    size: [u32; 2],
+    payload: SideloadPayload<'_>,
+    announce_upload: impl FnOnce(usize),
+    mut request: impl FnMut(Value) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut upload = |relative: &str, path: &Path| {
+        let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+        request(json!({
+            "action":"sideload_upload",
+            "session_id":session_id,
+            "app_id":app_id,
+            "relative_path":relative,
+            "file_data":base64::engine::general_purpose::STANDARD.encode(bytes)
+        }))
+    };
+    let params = match payload {
+        SideloadPayload::Scratch(archive) => {
+            // The archive is self-contained. No local metadata or launcher belongs on the wire.
+            let name = archive
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|name| !name.contains('\\'))
+                .ok_or_else(|| "Unsupported Scratch archive name for sideload".to_owned())?;
+            let guarded = crate::workspace::WorkspaceRoot::open(workspace)
+                .and_then(|root| root.resolve(name))
+                .map_err(|error| error.to_string())?;
+            announce_upload(1);
+            upload(name, &guarded)?;
+            json!({})
+        }
+        SideloadPayload::Python(params) => {
+            let guard = crate::workspace::WorkspaceRoot::open(workspace).map_err(|error| error.to_string())?;
+            let files = list_workspace_files(&guard)?;
+            announce_upload(files.len());
+            for (relative, path) in files {
+                upload(&relative, &path)?;
+            }
+            params
+        }
+    };
+    request(json!({
+        "action":"sideload_start",
+        "session_id":session_id,
+        "app_id":app_id,
+        "size":size,
+        "params":params
+    }))
+}
+
+fn list_workspace_files(root: &crate::workspace::WorkspaceRoot) -> Result<Vec<(String, std::path::PathBuf)>, String> {
     const EXCLUDED: &[&str] = &[
         ".git",
         ".dartsnut",
@@ -630,9 +691,9 @@ fn list_workspace_files(root: &Path) -> Result<Vec<String>, String> {
     ];
     let mut files = Vec::new();
     fn visit(
-        root: &Path,
+        root: &crate::workspace::WorkspaceRoot,
         dir: &Path,
-        files: &mut Vec<String>,
+        files: &mut Vec<(String, std::path::PathBuf)>,
         excluded: &[&str],
     ) -> Result<(), String> {
         let mut entries = std::fs::read_dir(dir)
@@ -647,20 +708,26 @@ fn list_workspace_files(root: &Path) -> Result<Vec<String>, String> {
                 continue;
             }
             let path = entry.path();
-            if path.is_dir() {
-                visit(root, &path, files, excluded)?;
-            } else if path.is_file() {
-                files.push(
-                    path.strip_prefix(root)
-                        .map_err(|e| e.to_string())?
-                        .to_string_lossy()
-                        .replace('\\', "/"),
-                );
+            let kind = entry.file_type().map_err(|error| error.to_string())?;
+            let relative = path.strip_prefix(root.path()).map_err(|error| error.to_string())?;
+            let checked = root.resolve(relative).map_err(|error| error.to_string())?;
+            if kind.is_dir() && checked == path {
+                visit(root, &checked, files, excluded)?;
+            } else if kind.is_file() || kind.is_symlink() {
+                if !checked.is_file() {
+                    return Err(format!("Sideload requires a regular file: {}", relative.display()));
+                }
+                if checked.strip_prefix(root.path()).is_ok_and(|path| path.components().any(|component|
+                    component.as_os_str().to_str().is_some_and(|name| excluded.contains(&name))
+                )) {
+                    continue;
+                }
+                files.push((relative.to_string_lossy().replace('\\', "/"), checked));
             }
         }
         Ok(())
     }
-    visit(root, root, &mut files, EXCLUDED)?;
+    visit(root, root.path(), &mut files, EXCLUDED)?;
     files.sort();
     Ok(files)
 }

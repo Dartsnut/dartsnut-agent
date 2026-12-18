@@ -20,7 +20,7 @@ export function DataDialog({
   targetName: string;
   stageName?: string;
   onCancel: () => void;
-  onCreate: (owner: string, name: string) => string | null;
+  onCreate: (owner: string, name: string) => string | null | Promise<string | null>;
 }) {
   const [name, setName] = useState("");
   const [local, setLocal] = useState(false);
@@ -40,7 +40,7 @@ export function DataDialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [onCancel]);
 
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = name.trim();
     if (!trimmed) {
@@ -49,7 +49,7 @@ export function DataDialog({
       return;
     }
     const owner = scoped && local ? targetName : stageName ?? targetName;
-    if (!onCreate(owner, trimmed)) {
+    if (!await onCreate(owner, trimmed)) {
       setError(`A ${kind} named “${trimmed}” is already in scope.`);
       inputRef.current?.select();
     }

@@ -49,7 +49,16 @@ describe("reading a project manifest", () => {
     const ball = project.targets[1];
     expect(ball.blocks.move.opcode).toBe("motion_movesteps");
     expect(ball.blocks.comment).toBeUndefined();
-    expect(ball.costumes).toEqual([{ name: "ball-a" }]);
+    expect(ball.appearances.active?.name).toBe("ball-a");
+  });
+
+  it("uses the authored sprite and stage artwork even with missing entries before the active costume", () => {
+    const { targets } = readProject({ targets: [
+      { name: "Bird", currentCostume: 2, costumes: [{ name: "Rest", md5ext: "rest.png" }, null, { name: "Fly", assetId: "fly", dataFormat: "svg" }] },
+      { name: "Stage", isStage: true, currentCostume: 9, costumes: [{ name: "Sky", md5ext: "sky.png" }] },
+      { name: "Blank", costumes: [] },
+    ] });
+    expect(targets.map((target) => target.appearances.active?.memberName)).toEqual(["fly.svg", "sky.png", undefined]);
   });
 
   it("is not thrown by a file with no targets at all", () => {

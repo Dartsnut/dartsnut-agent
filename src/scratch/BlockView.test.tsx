@@ -1,8 +1,8 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { BlockStack, EditorContext, PaletteBlock } from "./BlockView";
-import { readProject } from "./project";
+import { BlockStack, EditorContext, PaletteBlock, WidgetSpritesContext } from "./BlockView";
+import { readProject, scriptsOf } from "./project";
 
 const manifest = {
   targets: [
@@ -47,6 +47,38 @@ describe("drawing a stack", () => {
     expect(markup).toMatch(/data-opcode="looks_show"/);
     expect(markup).not.toMatch(/sb-block--noop"[^>]*data-opcode="looks_show"/);
   });
+});
+
+it("explains widget-only behavior on imported scripts without dropping their blocks", () => {
+  const imported = { targets: [{ name: "Stage", isStage: true, blocks: {
+    flag: { opcode: "event_whenflagclicked", topLevel: true, next: "repeat" },
+    repeat: { opcode: "control_repeat", parent: "flag", inputs: { TIMES: [1, [6, 2]], SUBSTACK: [2, "sound"] } },
+    sound: { opcode: "sound_playuntildone", parent: "repeat", next: "move", inputs: { SOUND_MENU: [1, [10, "Imported chime"]] } },
+    move: { opcode: "motion_movesteps", parent: "sound", next: "unsupported", inputs: { STEPS: [1, [4, 17]] } },
+    unsupported: { opcode: "music_playDrumForBeats", parent: "move", inputs: { BEATS: [1, [4, 3]] } },
+    key: { opcode: "event_whenkeypressed", topLevel: true, fields: { KEY_OPTION: ["space", null] }, y: 200 },
+    timer: { opcode: "event_whengreaterthan", topLevel: true, fields: { WHENGREATERTHANMENU: ["TIMER", null] }, y: 300 },
+    loudness: { opcode: "event_whengreaterthan", topLevel: true, fields: { WHENGREATERTHANMENU: ["LOUDNESS", null] }, y: 400 },
+    touching: { opcode: "event_whentouchingobject", topLevel: true, inputs: { TOUCHINGOBJECTMENU: [1, "mouse"] }, y: 500 },
+    mouse: { opcode: "sensing_touchingobjectmenu", shadow: true, parent: "touching", fields: { TOUCHINGOBJECTMENU: ["_mouse_", null] } },
+  } }] };
+  const before = JSON.stringify(imported);
+  const target = readProject(imported).targets[0];
+  const stacks = scriptsOf(target).map(({ id }) => <BlockStack key={id} target={target} headId={id} />);
+  const widget = renderToStaticMarkup(<WidgetSpritesContext.Provider value={[]}>{stacks}</WidgetSpritesContext.Provider>);
+  const game = renderToStaticMarkup(stacks);
+  const blockIds = (html: string) => [...html.matchAll(/data-block-id="([^"]+)"/g)].map((match) => match[1]);
+  expect(blockIds(widget)).toEqual(["flag", "repeat", "sound", "move", "unsupported", "key", "timer", "loudness", "touching", "mouse"]);
+  expect(blockIds(game)).toEqual(blockIds(widget));
+  expect(widget).toContain("still waits for the sound’s duration.");
+  expect(widget).toContain("Widgets receive no button presses.");
+  expect(widget).toContain("Widgets have no microphone input.");
+  expect(widget).toContain("Widgets receive no dart hits");
+  expect(widget).toContain("Imported chime");
+  expect(game).not.toContain("still waits for the sound");
+  expect(game).toContain("The device skips blocks marked noop.");
+  expect(widget).toContain("The device skips blocks marked noop.");
+  expect(JSON.stringify(imported)).toBe(before);
 });
 
 describe("opening a gap for a drop", () => {
